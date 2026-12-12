@@ -107,7 +107,12 @@ pub fn read_session(path: &Path) -> io::Result<Trajectory> {
 
 /// Read one file. `is_subagent` keeps sidechain records instead of skipping them.
 pub fn read_file(path: &Path, is_subagent: bool) -> io::Result<Trajectory> {
-    let bytes = fs::read(path)?;
+    Ok(parse(path, &fs::read(path)?, is_subagent))
+}
+
+/// Read a file's bytes (all of them, or a prefix the caller read). `path` only names the
+/// trajectory.
+pub fn parse(path: &Path, bytes: &[u8], is_subagent: bool) -> Trajectory {
     let mut b = Builder::new(path, is_subagent);
     let mut offset = 0usize;
     let mut line_no = 0u32;
@@ -125,7 +130,7 @@ pub fn read_file(path: &Path, is_subagent: bool) -> io::Result<Trajectory> {
         }
         offset = end + 1;
     }
-    Ok(b.finish())
+    b.finish()
 }
 
 fn memchr(needle: u8, hay: &[u8]) -> Option<usize> {

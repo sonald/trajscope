@@ -11,8 +11,9 @@ use clap::{Parser, Subcommand};
 use tscope_adapters::claude_code;
 use tscope_model::{EventKind, IngestCounts, Trajectory, Usage};
 use tscope_service::dump::{DumpOpts, dump};
-use tscope_service::reader::{turn_counts, verify};
+use tscope_service::reader::{numbering, steps_in, turn_counts, verify};
 use tscope_service::{ReaderOpts, Rules, build, is_subagent_path, open};
+use tscope_store::{Locked, Store};
 
 #[derive(Parser)]
 #[command(name = "tscope", version, about = "TrajScope：看、查、分析智能体轨迹")]
@@ -59,6 +60,15 @@ enum Cmd {
     },
     /// Read every session under a directory and print record counts (no content).
     Check { root: PathBuf },
+    /// Bring the index up to date with the sessions on this machine.
+    Index {
+        /// Claude Code projects root. Default: ~/.claude/projects
+        #[arg(long)]
+        claude: Option<PathBuf>,
+        /// Where the index lives. Default: TSCOPE_DATA_DIR, else ~/.local/share/trajscope
+        #[arg(long)]
+        data: Option<PathBuf>,
+    },
     /// Per-turn call, segment and round counts as TSV (no content), for scripts/seg-compare.sh.
     SegCounts {
         /// Session files, or directories to search.
@@ -108,6 +118,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Check { root } => check(&root),
+        Cmd::Index { claude, data } => index(claude, data),
         Cmd::SegCounts { paths } => {
             let rules = Rules::builtin();
             println!("file\tturn\tcalls\tsegments\trounds");
@@ -311,6 +322,73 @@ fn verify_reader(t: &Trajectory, subagent: bool, turns: &mut usize, bad: &mut us
     opts.flat_turns = (0..=n).collect();
     let (_, b) = verify(t, &rules, &opts);
     *bad += b.len();
+    // The index stores turn and step numbers; they must be the ones the reader shows.
+    let numbers = numbering(t, &rules, subagent);
+    let m = build(t, &rules, &opts);
+    for turn in &m.turns {
+        let wrong_prompt = turn.prompt_seq.is_some_and(|s| numbers[s as usize] != (turn.index as u32, 0));
+        let wrong_steps =
+            steps_in(turn).iter().filter(|s| numbers[s.seq as usize] != (turn.index as u32, s.n as u32)).count();
+        if wrong_prompt || wrong_steps > 0 {
+            *bad += 1;
+        }
+    }
+}
+
+fn index(claude: Option<PathBuf>, data: Option<PathBuf>) -> Result<ExitCode> {
+    let data = data.or_else(tscope_service::index::default_root).context("找不到放索引的目录，用 --data 指定")?;
+    let claude = match claude {
+        Some(c) => c,
+        None => PathBuf::from(std::env::var_os("HOME").context("没有 HOME")?).join(".claude/projects"),
+    };
+    let mut store = match Store::open_writer(&data) {
+        Ok(s) => s,
+        Err(e) if e.downcast_ref::<Locked>().is_some() => {
+            eprintln!("另一个进程正在写索引（{}），这次不写", data.display());
+            return Ok(ExitCode::from(3));
+        }
+        Err(e) => return Err(e),
+    };
+    let r = tscope_service::index::index_claude(&mut store, &claude)?;
+    print_report(&r);
+    Ok(if r.failed == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+fn print_report(r: &tscope_service::index::Report) {
+    println!(
+        "索引：{} 个文件，新的 {}，追加 {}，重读 {}，没变 {}，移除 {}，失败 {}；用时 {} ms",
+        r.files, r.new, r.appended, r.rebuilt, r.unchanged, r.removed, r.failed, r.ms
+    );
+}
+
+/// Index a root into a throwaway directory and compare every file's segments with a fresh
+/// read. Never touches the real index.
+fn check_index(root: &Path) -> Result<(usize, usize)> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open_writer(dir.path())?;
+    let r = tscope_service::index::index_claude(&mut store, root)?;
+    print_report(&r);
+    let again = tscope_service::index::index_claude(&mut store, root)?;
+    let rules = Rules::builtin();
+    let (mut checked, mut bad) = (0usize, r.failed);
+    for f in tscope_service::index::claude_files(root) {
+        let bytes = std::fs::read(&f)?;
+        let done = &bytes[..bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1)];
+        let doc = tscope_service::index::claude_doc(&f, done, &rules);
+        checked += 1;
+        // A file still being written may have grown since it was indexed; compare only what
+        // was indexed then.
+        let stored = store.steps(&f)?;
+        let fresh = tscope_store::rows::step_rows(&doc);
+        if stored.len() > fresh.len() || stored[..] != fresh[..stored.len()] {
+            bad += 1;
+        }
+    }
+    println!(
+        "索引核对：{checked} 个文件的段和直接读的结果对照，不一致 {bad} 个；第二遍没变 {} 个、追加 {} 个，用时 {} ms",
+        again.unchanged, again.appended, again.ms
+    );
+    Ok((checked, bad))
 }
 
 fn check(root: &Path) -> Result<ExitCode> {
@@ -428,7 +506,9 @@ fn check(root: &Path) -> Result<ExitCode> {
         side_usage.input, side_usage.output
     );
     println!("原始写法：查了 {literals} 个工具调用，切出的字节不在原行里或解析后对不上的 {bad_literals} 个");
+    let (_, bad_index) = check_index(root)?;
     let ok = bad == 0
+        && bad_index == 0
         && total.conserved()
         && raw == total.lines as usize
         && bad_turns == 0

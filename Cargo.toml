@@ -4,6 +4,7 @@ members = [
     "crates/tscope-model",
     "crates/tscope-payload",
     "crates/tscope-adapters",
+    "crates/tscope-store",
     "crates/tscope-service",
     "crates/tscope-cli",
     "fixtures/gen",
@@ -15,6 +16,7 @@ default-members = [
     "crates/tscope-model",
     "crates/tscope-payload",
     "crates/tscope-adapters",
+    "crates/tscope-store",
     "crates/tscope-service",
     "crates/tscope-cli",
     "fixtures/gen",
@@ -40,6 +42,7 @@ dom_query = "0.27"
 tscope-model = { path = "crates/tscope-model" }
 tscope-payload = { path = "crates/tscope-payload" }
 tscope-adapters = { path = "crates/tscope-adapters" }
+tscope-store = { path = "crates/tscope-store" }
 tscope-service = { path = "crates/tscope-service" }
 
 [profile.release]

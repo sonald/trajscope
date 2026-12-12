@@ -1,0 +1,119 @@
+//! Building the index (02 §5) from the sources on this machine. One call walks a source,
+//! brings each file's segments up to date and drops files that are gone.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use anyhow::Result;
+use tscope_adapters::claude_code;
+use tscope_store::{Change, Doc, Store};
+
+use crate::{Rules, is_subagent_path, reader};
+
+/// Where the index lives: `$TSCOPE_DATA_DIR`, else `$XDG_DATA_HOME/trajscope`, else
+/// `~/.local/share/trajscope` (macOS: `~/Library/Application Support/trajscope`).
+pub fn default_root() -> Option<PathBuf> {
+    if let Some(d) = std::env::var_os("TSCOPE_DATA_DIR") {
+        return Some(PathBuf::from(d));
+    }
+    if let Some(d) = std::env::var_os("XDG_DATA_HOME").filter(|d| !d.is_empty()) {
+        return Some(PathBuf::from(d).join("trajscope"));
+    }
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    if cfg!(target_os = "macos") {
+        Some(home.join("Library/Application Support/trajscope"))
+    } else {
+        Some(home.join(".local/share/trajscope"))
+    }
+}
+
+/// Counts from one pass over a source.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    pub files: usize,
+    pub new: usize,
+    pub appended: usize,
+    /// Truncated, replaced or rotated: read again from the start.
+    pub rebuilt: usize,
+    pub unchanged: usize,
+    pub removed: usize,
+    pub failed: usize,
+    pub ms: u128,
+}
+
+impl Report {
+    fn add(&mut self, c: Change) {
+        match c {
+            Change::New => self.new += 1,
+            Change::Appended => self.appended += 1,
+            Change::Truncated | Change::Replaced | Change::Rotated => self.rebuilt += 1,
+            Change::Unchanged => self.unchanged += 1,
+            Change::Removed => self.removed += 1,
+        }
+    }
+}
+
+/// The document for one Claude Code file: a main session or one of its subagents.
+pub fn claude_doc(path: &Path, bytes: &[u8], rules: &Rules) -> Doc {
+    let subagent = is_subagent_path(path);
+    let traj = claude_code::parse(path, bytes, subagent);
+    let numbering = reader::numbering(&traj, rules, subagent);
+    let stem = |p: &Path| p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    if subagent {
+        // <session>/subagents/agent-<id>.jsonl
+        let session = path.parent().and_then(Path::parent).map(stem).unwrap_or_default();
+        let file = stem(path);
+        let agent = file.strip_prefix("agent-").unwrap_or(&file).to_string();
+        Doc {
+            traj,
+            native_id: format!("{session}/{file}"),
+            parent_native_id: Some(session),
+            agent_id: Some(agent),
+            numbering,
+        }
+    } else {
+        Doc { traj, native_id: stem(path), parent_native_id: None, agent_id: None, numbering }
+    }
+}
+
+/// Every Claude Code file under a projects root: sessions and their subagents.
+pub fn claude_files(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for f in claude_code::discover(root) {
+        out.extend(claude_code::subagent_files(&f));
+        out.push(f);
+    }
+    out
+}
+
+pub const CLAUDE: &str = "claude_code";
+
+/// Bring the index up to date with a Claude Code projects root.
+pub fn index_claude(store: &mut Store, root: &Path) -> Result<Report> {
+    let start = Instant::now();
+    let rules = Rules::builtin();
+    let files = claude_files(root);
+    let mut r = Report { files: files.len(), ..Report::default() };
+    for f in &files {
+        match store.sync(f, CLAUDE, |b| vec![claude_doc(f, b, &rules)]) {
+            Ok(c) => r.add(c),
+            Err(_) => r.failed += 1,
+        }
+    }
+    // Only files under this root are pruned; another root's files stay.
+    let keep: HashSet<PathBuf> = files.into_iter().collect();
+    let gone: Vec<PathBuf> = store
+        .files()?
+        .into_iter()
+        .filter(|f| f.source == CLAUDE)
+        .map(|f| PathBuf::from(f.path))
+        .filter(|p| p.starts_with(root) && !keep.contains(p))
+        .collect();
+    for p in gone {
+        store.remove(&p)?;
+        r.removed += 1;
+    }
+    r.ms = start.elapsed().as_millis();
+    Ok(r)
+}
