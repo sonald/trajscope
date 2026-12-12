@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use tscope_model::TurnOrigin;
+use tscope_service::detail::{RawView, StepDetail};
 use tscope_service::nav::{Page, ReaderNav, Row, RowKind};
-use tscope_service::reader::duration_text;
+use tscope_service::reader::{StepVm, duration_text};
 
 use crate::theme::{Palette, Theme};
 
@@ -22,6 +23,10 @@ pub struct ReaderView {
     dark: bool,
     forced_dark: Option<bool>,
     measure: Option<Measure>,
+    /// Worked out when the state changes, not on every frame.
+    header: Option<(String, String)>,
+    detail: Option<(usize, StepVm, Result<StepDetail, String>)>,
+    raw: Option<Result<RawView, String>>,
 }
 
 /// Frame timing for `scripts/bench.sh` (05 M1-8): time to the first frame, and optionally
@@ -94,7 +99,21 @@ impl ReaderView {
             }
         })
         .detach();
-        ReaderView { nav, focus, list, rows, theme, dark, forced_dark, measure: None }
+        let mut v = ReaderView {
+            nav,
+            focus,
+            list,
+            rows,
+            theme,
+            dark,
+            forced_dark,
+            measure: None,
+            header: None,
+            detail: None,
+            raw: None,
+        };
+        v.cache();
+        v
     }
 
     pub fn set_measure(&mut self, m: Measure) {
@@ -169,14 +188,66 @@ impl ReaderView {
 
     fn refresh(&mut self) {
         let rows = self.nav.rows();
-        if rows.len() != self.rows.len() || rows.iter().zip(self.rows.iter()).any(|(a, b)| a.key != b.key) {
-            self.list.reset(rows.len());
+        // Tell the list only about the rows that changed, so folding one round re-lays out
+        // that part and keeps the scroll position and the other rows' measured heights.
+        let old = &self.rows;
+        let head = rows.iter().zip(old.iter()).take_while(|(a, b)| a == b).count();
+        let max_tail = rows.len().min(old.len()) - head;
+        let tail = rows.iter().rev().zip(old.iter().rev()).take(max_tail).take_while(|(a, b)| a == b).count();
+        if head + tail < old.len().max(rows.len()) {
+            self.list.splice(head..old.len() - tail, rows.len() - head - tail);
         }
         let focused = rows.iter().position(|r| r.focused);
         self.rows = Rc::new(rows);
+        self.cache();
         if let Some(ix) = focused {
             self.list.scroll_to_reveal_item(ix);
         }
+    }
+
+    /// The turn header, the open step's detail and the raw page, read once per change.
+    fn cache(&mut self) {
+        self.header = self.nav.current().map(|turn| {
+            let who = match turn.prompt_seq {
+                None => "开场",
+                _ if self.nav.model.subagent => "主代理",
+                _ if turn.origin == TurnOrigin::System => "系统",
+                _ => "你",
+            };
+            let mut facts = vec![format!("第 {} 回合 · {who}", turn.index)];
+            if let Some(c) = &turn.clock {
+                facts.push(c.clone());
+            }
+            let mut sub = Vec::new();
+            if let Some(d) = turn.duration_ms {
+                sub.push(format!("做了 {}", duration_text(d)));
+            }
+            if turn.rounds_shown {
+                sub.push(format!("分 {} 轮", turn.n_rounds));
+            }
+            sub.push(format!("{} 步", turn.n_steps));
+            sub.extend(turn.tags.iter().cloned());
+            if turn.flat {
+                sub.push("逐条（按 v 切回）".into());
+            }
+            (facts.join(" · "), sub.join("，"))
+        });
+        self.detail = match (self.nav.selected(), self.nav.selected_step()) {
+            (Some((turn_index, _)), Some(step)) => {
+                let d = self.nav.detail().map(|r| r.map_err(|e| e.to_string())).unwrap_or(Err(String::new()));
+                Some((turn_index, step.clone(), d))
+            }
+            _ => None,
+        };
+        self.raw = match self.nav.page {
+            Page::Raw => self.nav.raw().map(|r| r.map_err(|e| e.to_string())),
+            Page::Convo => None,
+        };
+    }
+
+    /// Where the conversation list is scrolled to (for tests).
+    pub fn scroll_top(&self) -> ListOffset {
+        self.list.logical_scroll_top()
     }
 
     fn click_row(&mut self, key: &str, cx: &mut Context<Self>) {
@@ -367,32 +438,7 @@ impl ReaderView {
         let t = self.theme.clone();
         let rows = self.rows.clone();
         let view = cx.entity().downgrade();
-        let turn = self.nav.current().cloned();
-        let header = turn.map(|turn| {
-            let who = match turn.prompt_seq {
-                None => "开场",
-                _ if self.nav.model.subagent => "主代理",
-                _ if turn.origin == TurnOrigin::System => "系统",
-                _ => "你",
-            };
-            let mut facts = vec![format!("第 {} 回合 · {who}", turn.index)];
-            if let Some(c) = &turn.clock {
-                facts.push(c.clone());
-            }
-            let mut sub = Vec::new();
-            if let Some(d) = turn.duration_ms {
-                sub.push(format!("做了 {}", duration_text(d)));
-            }
-            if turn.rounds_shown {
-                sub.push(format!("分 {} 轮", turn.n_rounds));
-            }
-            sub.push(format!("{} 步", turn.n_steps));
-            sub.extend(turn.tags.iter().cloned());
-            if turn.flat {
-                sub.push("逐条（按 v 切回）".into());
-            }
-            (facts.join(" · "), sub.join("，"))
-        });
+        let header = self.header.clone();
         let list = list(self.list.clone(), move |ix, _window, _cx| {
             let r = &rows[ix];
             row_element(r, ix, &t, p, header.clone(), view.clone()).into_any_element()
@@ -408,8 +454,8 @@ impl ReaderView {
     }
 
     fn detail(&self, p: Palette) -> Option<Stateful<Div>> {
-        let step = self.nav.selected_step()?.clone();
-        let (turn_index, _) = self.nav.selected()?;
+        let (turn_index, step, detail) = self.detail.as_ref()?;
+        let turn_index = *turn_index;
         let t = &self.theme;
         let mono = t.mono.clone();
         let mut col = div()
@@ -457,8 +503,8 @@ impl ReaderView {
             facts.push(duration_text(d));
         }
         col = col.child(failure_text(&facts.join(" · "), p).text_size(px(t.small)).text_color(p.muted));
-        match self.nav.detail() {
-            Some(Ok(d)) => {
+        match detail {
+            Ok(d) => {
                 let code = |s: String| {
                     div()
                         .bg(p.code)
@@ -518,8 +564,8 @@ impl ReaderView {
                         .child(div().flex().items_center().gap(px(6.)).child("在原文里打开").child(kbd("o", p))),
                 );
             }
-            Some(Err(e)) => col = col.child(div().text_color(p.bad).child(format!("读不了这一步：{e}"))),
-            None => {}
+            Err(e) if e.is_empty() => {}
+            Err(e) => col = col.child(div().text_color(p.bad).child(format!("读不了这一步：{e}"))),
         }
         Some(col)
     }
@@ -537,7 +583,7 @@ impl ReaderView {
             .flex()
             .flex_col()
             .gap(px(16.));
-        match self.nav.raw() {
+        match &self.raw {
             Some(Ok(v)) => {
                 let file = std::path::Path::new(&v.path)
                     .file_name()
@@ -641,8 +687,11 @@ fn row_element(
     let indent = px(30. * r.depth as f32);
     let key = r.key.clone();
     let clickable = r.focusable;
-    let base =
-        div().w_full().pl(indent).when(r.focused, |d| d.border_l_2().border_color(p.accent)).when(clickable, |d| {
+    let base = div()
+        .w_full()
+        .pl(indent)
+        .when(r.focused && !matches!(r.kind, RowKind::Step | RowKind::Reads), |d| d.border_l_2().border_color(p.accent))
+        .when(clickable, |d| {
             d.cursor_pointer().on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 view.update(cx, |v, cx| v.click_row(&key, cx)).ok();
             })
@@ -692,43 +741,47 @@ fn row_element(
                     .child(failure_text(&r.fact, p).text_color(if r.failed { p.bad } else { p.muted })),
             )
             .child(div().flex_none().text_size(px(13.)).text_color(p.faint).child(r.right.clone())),
-        RowKind::Step | RowKind::Reads => base
-            .py(px(7.))
-            .px(px(8.))
-            .rounded(px(6.))
-            .when(r.selected, |d| d.bg(p.sel))
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .child(div().flex_none().w(px(36.)).text_size(px(13.)).text_color(p.faint).child(r.lead.clone()))
-            .child(div().flex_none().w(px(44.)).text_size(px(13.)).text_color(p.muted).child(r.tag.clone()))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .gap(px(10.))
-                    .text_size(px(14.5))
-                    .child(div().flex_shrink(1.).min_w_0().truncate().child(r.title.clone()))
-                    .children(r.detail.clone().map(|d| {
-                        div()
-                            .flex_shrink(1.)
-                            .min_w_0()
-                            .truncate()
-                            .font_family(t.mono.clone())
-                            .text_size(px(13.))
-                            .text_color(p.faint)
-                            .child(d)
-                    })),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(13.))
-                    .text_color(if r.failed { p.bad } else { p.muted })
-                    .child(r.fact.clone()),
-            )
-            .child(div().flex_none().w(px(48.)).text_size(px(13.)).text_color(p.faint).child(r.right.clone())),
+        // The selection background and focus bar start at the indent, inside the row.
+        RowKind::Step | RowKind::Reads => base.child(
+            div()
+                .py(px(7.))
+                .px(px(8.))
+                .rounded(px(6.))
+                .when(r.selected, |d| d.bg(p.sel))
+                .when(r.focused, |d| d.border_l_2().border_color(p.accent))
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(div().flex_none().w(px(36.)).text_size(px(13.)).text_color(p.faint).child(r.lead.clone()))
+                .child(div().flex_none().w(px(44.)).text_size(px(13.)).text_color(p.muted).child(r.tag.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .gap(px(10.))
+                        .text_size(px(14.5))
+                        .child(div().flex_shrink(1.).min_w_0().truncate().child(r.title.clone()))
+                        .children(r.detail.clone().map(|d| {
+                            div()
+                                .flex_shrink(1.)
+                                .min_w_0()
+                                .truncate()
+                                .font_family(t.mono.clone())
+                                .text_size(px(13.))
+                                .text_color(p.faint)
+                                .child(d)
+                        })),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(13.))
+                        .text_color(if r.failed { p.bad } else { p.muted })
+                        .child(r.fact.clone()),
+                )
+                .child(div().flex_none().w(px(48.)).text_size(px(13.)).text_color(p.faint).child(r.right.clone())),
+        ),
         RowKind::Text => base
             .py(px(6.))
             .pl(indent + px(78.))

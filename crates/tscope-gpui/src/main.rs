@@ -4,7 +4,7 @@
 //! - `TSCOPE_THEME=dark|light` forces a theme (default: follow the system, light if unknown);
 //! - `TSCOPE_KEYS="enter j enter"` presses these keys after opening;
 //! - `TSCOPE_QUIT_AFTER=3` quits after this many seconds;
-//! - `TSCOPE_UTC_OFFSET=+08:00` shows clock times at this offset;
+//! - `TSCOPE_UTC_OFFSET=+08:00` shows clock times at this offset (default: the system's);
 //! - `TSCOPE_REPORT=file` writes the time to the first frame there; with
 //!   `TSCOPE_SCROLL_SECS=N` it also scrolls the conversation for N seconds, writes frame counts and
 //!   quits (`scripts/bench.sh`).
@@ -27,12 +27,25 @@ fn offset_minutes(s: &str) -> i32 {
     sign * (h.parse::<i32>().unwrap_or(0) * 60 + m.parse::<i32>().unwrap_or(0))
 }
 
+/// The system's current offset from UTC, in minutes (0 if unknown).
+fn local_offset_minutes() -> i32 {
+    // SAFETY: localtime_r writes into the tm we pass and reads the process time zone.
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&now, &mut tm).is_null() {
+            return 0;
+        }
+        (tm.tm_gmtoff / 60) as i32
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     let started = std::time::Instant::now();
     let path =
         PathBuf::from(std::env::args().nth(1).ok_or_else(|| anyhow::anyhow!("usage: tscope-gpui <session.jsonl>"))?);
     let traj = tscope_service::open(&path).map_err(|e| anyhow::anyhow!("读不了 {}：{e}", path.display()))?;
-    let tz = std::env::var("TSCOPE_UTC_OFFSET").map(|s| offset_minutes(&s)).unwrap_or(0);
+    let tz = std::env::var("TSCOPE_UTC_OFFSET").map(|s| offset_minutes(&s)).unwrap_or_else(|_| local_offset_minutes());
     let nav = ReaderNav::new(traj, tscope_service::is_subagent_path(&path), tz);
     let opened = started.elapsed();
     let forced_dark = match std::env::var("TSCOPE_THEME").as_deref() {

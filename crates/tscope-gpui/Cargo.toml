@@ -17,6 +17,7 @@ tscope-service.workspace = true
 gpui-kit = "=0.13.0"
 serde_json.workspace = true
 anyhow.workspace = true
+libc = "0.2"
 
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.16", features = ["test-support"] }

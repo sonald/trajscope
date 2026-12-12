@@ -77,3 +77,31 @@ fn reader_keys(cx: &mut TestAppContext) {
     assert!(!help);
     assert_eq!(after, text);
 }
+
+/// Opening a round far down a long turn must not jump the list back to the top (05 M1-7:
+/// folding re-lays out only that part).
+#[gpui::test]
+fn folding_keeps_the_scroll_position(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    fixtures_gen::write_all(dir.path(), &fixtures_gen::long_turn(1, 1500)).unwrap();
+    let path = dir.path().join("long-turn.jsonl");
+    let nav = ReaderNav::new(open(&path).unwrap(), false, 0);
+    let theme = Rc::new(Theme::load(&[]));
+    let (view, cx) = cx.add_window_view(|window, cx| ReaderView::new(nav, theme, Some(false), window, cx));
+    let rounds = view.read_with(cx, |v, _| v.rows().iter().filter(|r| r.open.is_some()).count());
+    assert!(rounds > 80, "the long turn has many rounds: {rounds}");
+    for _ in 0..60 {
+        cx.simulate_keystrokes("j");
+    }
+    cx.run_until_parked();
+    let before = view.read_with(cx, |v, _| v.scroll_top().item_ix);
+    assert!(before > 20, "moving down scrolled the list: top item {before}");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let (after, opened) = view.read_with(cx, |v, _| {
+        let f = v.rows().iter().find(|r| r.focused).unwrap();
+        (v.scroll_top().item_ix, f.open)
+    });
+    assert_eq!(opened, Some(true));
+    assert!(after + 5 >= before, "list jumped from item {before} to {after}");
+}
