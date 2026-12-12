@@ -378,6 +378,13 @@ impl ReaderView {
         shown
     }
 
+    /// Go back to a remembered place: a turn, and the step open in it.
+    pub fn go_to_place(&mut self, turn: usize, step: Option<usize>, cx: &mut Context<Self>) {
+        self.nav.go_to_place(turn, step);
+        self.refresh();
+        cx.notify();
+    }
+
     /// `/` was pressed: the search box takes the keys.
     fn start_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search.update(cx, |s, cx| s.focus(window, cx));

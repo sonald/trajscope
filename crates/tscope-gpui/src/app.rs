@@ -1,6 +1,6 @@
-//! The app shell (03 §12.2): the first open (board Home-first), the home page, searching
-//! every session (board Sessions, 05 M2-6) and the reader. Started without a file. The home
-//! page is a stub until 05 M2-7: the latest sessions in the index, each opening the reader.
+//! The app shell (03 §12.2): the first open (board Home-first), then the main navigation
+//! with the home page (board Home, 05 M2-7) and searching every session (board Sessions,
+//! 05 M2-6), and the reader. Started without a file.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -8,10 +8,11 @@ use std::time::Duration;
 
 use gpui_kit::base::input::InputEvent;
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::{Icon, IconName};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use tscope_service::find::{Hit, SessionHits};
-use tscope_service::home::RecentRow;
+use tscope_service::home::{HomeVm, Place, RecentRow};
 use tscope_service::index::{Job, JobState, SourceState};
 use tscope_service::nav::ReaderNav;
 use tscope_service::sources;
@@ -55,9 +56,16 @@ pub struct AppView {
     job: Job,
     pub job_state: JobState,
     poll: Option<Task<()>>,
-    pub recent: Vec<RecentRow>,
-    /// The home page row the keys are on.
+    /// The home page.
+    pub home: HomeVm,
+    /// Every session, for the search page before anything is typed.
+    pub all: Vec<RecentRow>,
+    /// The home page row the keys are on, shown once a key has moved it.
     pub cursor: usize,
+    keyed: bool,
+    /// The session in the reader, to remember where you were in it.
+    reading: Option<(PathBuf, String)>,
+    _quit: Option<Subscription>,
     reader: Option<Entity<ReaderView>>,
     /// Where the reader's back key returns to.
     back_to: Screen,
@@ -74,6 +82,10 @@ pub struct AppView {
 }
 
 const POLL: Duration = Duration::from_millis(100);
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
 
 impl AppView {
     pub fn new(o: AppOpts, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -94,6 +106,10 @@ impl AppView {
         cx.subscribe_in(&query, window, |this, input, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change => {
                 let q = input.read(cx).value().to_string();
+                // Typing in the home page's box goes on in the search page.
+                if this.screen == Screen::Home && !q.trim().is_empty() {
+                    this.screen = Screen::Sessions;
+                }
                 this.search(&q, cx);
             }
             InputEvent::PressEnter { .. } => this.open_hit_at(this.hit_cursor, window, cx),
@@ -108,8 +124,12 @@ impl AppView {
             job_state: job.state(),
             job,
             poll: None,
-            recent: Vec::new(),
+            home: HomeVm::default(),
+            all: Vec::new(),
             cursor: 0,
+            keyed: false,
+            reading: None,
+            _quit: None,
             reader: None,
             back_to: Screen::Home,
             notice: None,
@@ -122,6 +142,11 @@ impl AppView {
         };
         v.load_recent();
         v.watch_job(window, cx);
+        // Closing the app keeps the place in the session being read.
+        v._quit = Some(cx.on_app_quit(|v, cx| {
+            v.save_place(cx);
+            async {}
+        }));
         if let Some(q) = v.o.start_search.clone().filter(|_| !first) {
             v.query.update(cx, |s, cx| s.set_value(q.clone(), window, cx));
             v.enter_sessions(window, cx);
@@ -159,9 +184,33 @@ impl AppView {
         finished
     }
 
-    fn load_recent(&mut self) {
-        self.recent = tscope_service::home::recent(&self.o.data, 30, self.o.tz_offset_min).unwrap_or_default();
-        self.cursor = self.cursor.min(self.recent.len().saturating_sub(1));
+    pub fn load_recent(&mut self) {
+        let now = now_ms();
+        self.home = tscope_service::home::home(&self.o.data, now, 8, self.o.tz_offset_min).unwrap_or_default();
+        self.all = tscope_service::home::recent(&self.o.data, 500, self.o.tz_offset_min).unwrap_or_default();
+        self.cursor = self.cursor.min(self.home.recent.len().saturating_sub(1));
+    }
+
+    /// Remember where the reader is in its session (接着看 on the home page). Inside a
+    /// subagent nothing is kept: the place is the session's that opened it.
+    fn save_place(&mut self, cx: &App) {
+        let (Some((path, title)), Some(r)) = (&self.reading, &self.reader) else { return };
+        let nav = &r.read(cx).nav;
+        if nav.depth() > 0 {
+            return;
+        }
+        let (turn, step) = nav.place();
+        let p = Place { path: path.to_string_lossy().into_owned(), title: title.clone(), turn, step };
+        let _ = tscope_service::home::save_place(&self.o.data, &p);
+    }
+
+    /// 接着看: open the session where you left it.
+    pub fn resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((p, _)) = self.home.resume.clone() else { return };
+        self.open_session(Path::new(&p.path), window, cx);
+        if let Some(r) = &self.reader {
+            r.update(cx, |r, cx| r.go_to_place(p.turn, p.step, cx));
+        }
     }
 
     /// Add a folder (from the folder picker): remember it and index it.
@@ -238,7 +287,7 @@ impl AppView {
         let asked = q.clone();
         let work = cx.background_spawn(async move {
             let mut store = tscope_service::index::open_store_reader(&data)?;
-            tscope_service::find::search(&mut store, &asked, tz)
+            tscope_service::find::search(&mut store, &asked, now_ms(), tz)
         });
         self.searching = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -288,6 +337,7 @@ impl AppView {
 
     /// Back from the reader: to the page it was opened from.
     fn back_from_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_place(cx);
         if self.back_to == Screen::Sessions {
             self.screen = Screen::Sessions;
             self.query.update(cx, |s, cx| s.focus(window, cx));
@@ -299,6 +349,7 @@ impl AppView {
 
     /// Open a session in the reader; its back key comes back here.
     pub fn open_session(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_place(cx);
         let (traj, follower) = match tscope_service::follow::Follower::open(path) {
             Ok(x) => x,
             Err(e) => {
@@ -308,13 +359,18 @@ impl AppView {
             }
         };
         let nav = ReaderNav::new(traj, tscope_service::is_subagent_path(path), self.o.tz_offset_min);
+        self.reading = Some((path.to_path_buf(), nav.model.title.clone()));
         let (theme, forced) = (self.o.theme.clone(), self.o.forced_dark);
         let shell = cx.entity().downgrade();
         let reader = cx.new(|cx| {
             let mut r = ReaderView::new(nav, theme, forced, window, cx);
             r.follow(follower, true, window, cx);
             r.set_on_back(Rc::new(move |window, cx| {
-                let _ = shell.update(cx, |v, cx| v.back_from_reader(window, cx));
+                // After the reader's own update: going back reads where it is.
+                let shell = shell.clone();
+                window.defer(cx, move |window, cx| {
+                    let _ = shell.update(cx, |v, cx| v.back_from_reader(window, cx));
+                });
             }));
             r
         });
@@ -332,9 +388,16 @@ impl AppView {
     pub fn press(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match (self.screen, key) {
             (Screen::First, "enter") => self.enter_home(window, cx),
-            (Screen::Home, "j" | "down") => self.cursor = (self.cursor + 1).min(self.recent.len().saturating_sub(1)),
-            (Screen::Home, "k" | "up") => self.cursor = self.cursor.saturating_sub(1),
-            (Screen::Home, "/") => self.enter_sessions(window, cx),
+            (Screen::Home, "j" | "down") => {
+                self.cursor =
+                    if self.keyed { (self.cursor + 1).min(self.home.recent.len().saturating_sub(1)) } else { 0 };
+                self.keyed = true;
+            }
+            (Screen::Home, "k" | "up") => {
+                self.cursor = self.cursor.saturating_sub(1);
+                self.keyed = true;
+            }
+            (Screen::Home, "/") => self.query.update(cx, |s, cx| s.focus(window, cx)),
             (Screen::Sessions, "down") => {
                 self.hit_cursor = (self.hit_cursor + 1).min(self.hits_shown().len().saturating_sub(1));
             }
@@ -348,7 +411,7 @@ impl AppView {
                 }
             }
             (Screen::Home, "enter") => {
-                if let Some(r) = self.recent.get(self.cursor) {
+                if let Some(r) = self.home.recent.get(self.cursor) {
                     let path = PathBuf::from(&r.path);
                     self.open_session(&path, window, cx);
                 }
@@ -547,105 +610,235 @@ impl AppView {
         )
     }
 
+    /// The main navigation on the left (board app shell). 数据集, 统计 and 设置 come in M3.
+    fn nav(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        let item = |id: &'static str, icon: IconName, name: &'static str, on: bool, ready: bool| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .h(px(40.))
+                .px(px(12.))
+                .rounded(px(8.))
+                .when(on, |d| d.bg(p.sel).font_weight(FontWeight::MEDIUM))
+                .text_color(if on {
+                    p.ink
+                } else if ready {
+                    p.muted
+                } else {
+                    p.faint
+                })
+                .when(ready && !on, |d| d.cursor_pointer().hover(|s| s.text_color(p.ink)))
+                .child(Icon::new(icon).size(px(18.)).text_color(if on { p.ink } else { p.faint }))
+                .child(name)
+        };
+        div()
+            .flex_none()
+            .w(px(220.))
+            .h_full()
+            .bg(p.side)
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .px(px(12.))
+            .py(px(20.))
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap(px(8.))
+                    .px(px(12.))
+                    .pb(px(20.))
+                    .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child("TrajScope"))
+                    .child(div().text_size(px(13.)).text_color(p.faint).child("轨迹镜")),
+            )
+            .child(
+                item("nav-home", IconName::LayoutDashboard, "主页", self.screen == Screen::Home, true)
+                    .on_click(cx.listener(|this, _, window, cx| this.enter_home(window, cx))),
+            )
+            .child(
+                item("nav-sessions", IconName::Inbox, "会话", self.screen == Screen::Sessions, true)
+                    .on_click(cx.listener(|this, _, window, cx| this.enter_sessions(window, cx))),
+            )
+            .child(item("nav-data", IconName::Folder, "数据集", false, false))
+            .child(item("nav-stats", IconName::ChartPie, "统计", false, false))
+            .child(div().flex_1())
+            .child(item("nav-settings", IconName::Settings, "设置", false, false))
+    }
+
+    /// The search box, big, as on both pages.
+    fn search_box(&self, p: Palette) -> Div {
+        let t = &self.o.theme;
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .h(px(48.))
+            .px(px(14.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(p.line2)
+            .bg(p.card)
+            .child(Icon::new(IconName::Search).size(px(18.)).text_color(p.faint))
+            .child(div().flex_1().min_w_0().text_size(px(16.)).child(Input::new(&self.query).appearance(false)))
+            .child(kbd("/", p, t))
+    }
+
+    /// The content column of a page: centred, with generous room.
+    fn column(max_w: f32) -> Stateful<Div> {
+        div().id("page").w_full().max_w(px(max_w)).px(px(56.)).py(px(40.)).flex().flex_col().overflow_y_scroll()
+    }
+
     fn home(&self, p: Palette, cx: &mut Context<Self>) -> Div {
         let t = &self.o.theme;
         let indexing = !self.job_state.finished;
         let done: usize = self.job_state.sources.iter().map(|s| s.done).sum();
         let total: usize = self.job_state.sources.iter().map(|s| s.total).sum();
         let rows: Vec<Stateful<Div>> = self
+            .home
             .recent
             .iter()
             .enumerate()
             .map(|(i, r)| {
                 let path = PathBuf::from(&r.path);
-                let on = i == self.cursor;
-                let mut meta = vec![r.harness.to_string()];
-                if !r.project.is_empty() {
-                    meta.push(r.project.clone());
-                }
-                meta.push(format!("{} 个回合 · {} 步", r.turns, r.steps));
-                div()
-                    .id(("recent", i))
-                    .cursor_pointer()
-                    .px(px(14.))
-                    .py(px(12.))
-                    .rounded(px(8.))
-                    .when(on, |d| d.bg(p.sel))
-                    .hover(|s| s.bg(p.sel))
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_session(&path, window, cx)))
-                    .flex()
-                    .items_baseline()
-                    .gap(px(16.))
-                    .child(div().flex_1().min_w_0().truncate().child(r.title.clone()))
-                    .child(div().flex_none().text_size(px(t.small)).text_color(p.muted).child(meta.join(" · ")))
-                    .when(r.errors > 0, |d| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .text_size(px(t.small))
-                                .text_color(p.bad)
-                                .child(format!("报错 {}", r.errors)),
-                        )
-                    })
-                    .child(
-                        div().flex_none().w(px(96.)).text_size(px(t.small)).text_color(p.faint).child(r.when.clone()),
-                    )
+                list_row(
+                    ("recent", i),
+                    r.live.then(|| live_dot(p)),
+                    &r.title,
+                    &r.sub,
+                    &r.when,
+                    r.errors > 0,
+                    self.keyed && i == self.cursor,
+                    p,
+                    t,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| this.open_session(&path, window, cx)))
             })
             .collect();
-        div().flex_1().flex().flex_col().min_h_0().child(self.brand(p)).child(
-            div().flex_1().min_h_0().flex().justify_center().child(
+        let resume = self.home.resume.clone().map(|(place, text)| {
+            div()
+                .id("resume")
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap(px(20.))
+                .px(px(24.))
+                .py(px(20.))
+                .rounded(px(12.))
+                .bg(p.card)
+                .border_1()
+                .border_color(p.line)
+                .hover(|s| s.border_color(p.line2))
+                .on_click(cx.listener(|this, _, window, cx| this.resume(window, cx)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(div().text_size(px(13.)).text_color(p.faint).child("接着看"))
+                        .child(div().truncate().text_size(px(18.)).font_weight(FontWeight::MEDIUM).child(place.title))
+                        .child(div().text_color(p.muted).child(text)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_color(p.accent)
+                        .font_weight(FontWeight::MEDIUM)
+                        .child("继续")
+                        .child(Icon::new(IconName::ChevronRight).size(px(16.)).text_color(p.accent)),
+                )
+        });
+        let w = &self.home.week;
+        let stat = |n: String, what: &'static str| {
+            div()
+                .child(div().text_size(px(26.)).font_weight(FontWeight::SEMIBOLD).line_height(relative(1.3)).child(n))
+                .child(div().text_size(px(13.)).text_color(p.faint).child(what))
+        };
+        let cost = if w.cost_usd >= 10.0 { format!("${:.0}", w.cost_usd) } else { format!("${:.2}", w.cost_usd) };
+        let week = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
                 div()
-                    .id("home-list")
-                    .w_full()
-                    .max_w(px(t.body_max + 160.))
-                    .px(px(32.))
                     .flex()
-                    .flex_col()
-                    .gap(px(16.))
-                    .overflow_y_scroll()
+                    .gap(px(28.))
+                    .child(stat(w.sessions.to_string(), "个会话"))
+                    .child(stat(tscope_service::reader::duration_text(w.active_ms), "运行"))
+                    .child(stat(cost, "花费")),
+            )
+            .when(w.without_cost > 0, |d| {
+                d.child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(p.faint)
+                        .child(format!("其中 {} 个会话没有记花费", w.without_cost)),
+                )
+            });
+        let left = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap(px(12.))
+                    .child(section_label("最近的会话", p))
+                    .when(indexing && total > 0, |d| {
+                        d.child(
+                            div().text_size(px(13.)).text_color(p.faint).child(format!("正在建索引 {done} / {total}")),
+                        )
+                    })
+                    .child(div().flex_1())
                     .child(
                         div()
-                            .flex()
-                            .items_baseline()
-                            .gap(px(12.))
-                            .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child("最近的会话"))
-                            .when(indexing && total > 0, |d| {
-                                d.child(
-                                    div()
-                                        .text_size(px(t.small))
-                                        .text_color(p.faint)
-                                        .child(format!("正在建索引 {done} / {total}")),
-                                )
-                            })
-                            .child(div().flex_1())
-                            .child(
-                                div()
-                                    .id("to-sessions")
-                                    .cursor_pointer()
-                                    .text_size(px(t.small))
-                                    .text_color(p.muted)
-                                    .hover(|s| s.text_color(p.ink))
-                                    .on_click(cx.listener(|this, _, window, cx| this.enter_sessions(window, cx)))
-                                    .child("搜索全部会话  /"),
-                            ),
-                    )
-                    .when_some(self.notice.clone().or(self.job_state.error.clone()), |d, n| {
-                        d.child(div().text_color(p.bad).child(n))
-                    })
-                    .when(self.recent.is_empty(), |d| {
-                        d.child(div().text_color(p.muted).child(if indexing {
-                            "索引还没建好，会话会陆续出现。"
-                        } else {
-                            "还没有会话。可以在第一次打开的页面添加目录。"
-                        }))
-                    })
-                    .child(div().flex().flex_col().children(rows)),
-            ),
+                            .id("all")
+                            .cursor_pointer()
+                            .text_size(px(13.))
+                            .text_color(p.accent)
+                            .on_click(cx.listener(|this, _, window, cx| this.enter_sessions(window, cx)))
+                            .child("全部"),
+                    ),
+            )
+            .when(self.home.recent.is_empty(), |d| {
+                d.child(div().py(px(12.)).text_color(p.muted).child(if indexing {
+                    "索引还没建好，会话会陆续出现。"
+                } else {
+                    "还没有会话。"
+                }))
+            })
+            .child(div().flex().flex_col().children(rows));
+        let right = div()
+            .flex_none()
+            .w(px(300.))
+            .flex()
+            .flex_col()
+            .gap(px(40.))
+            .child(div().flex().flex_col().gap(px(6.)).child(section_label("数据集", p)).child(
+                div().py(px(8.)).text_size(px(14.)).text_color(p.faint).child("打开 HuggingFace 数据集（还没做）"),
+            ))
+            .child(div().flex().flex_col().gap(px(12.)).child(section_label("这一周", p)).child(week));
+        div().flex_1().min_h_0().flex().justify_center().child(
+            Self::column(1120.)
+                .gap(px(32.))
+                .child(self.search_box(p))
+                .when_some(self.notice.clone().or(self.job_state.error.clone()), |d, n| {
+                    d.child(div().text_color(p.bad).child(n))
+                })
+                .children(resume)
+                .child(div().flex().items_start().gap(px(56.)).child(left).child(right)),
         )
     }
-}
 
-impl AppView {
     fn sessions(&self, p: Palette, cx: &mut Context<Self>) -> Div {
         let t = &self.o.theme;
         let total = self.found_total;
@@ -656,59 +849,45 @@ impl AppView {
             .enumerate()
             .map(|(gi, s)| {
                 let r = &s.session;
-                let mut meta = vec![r.harness.to_string()];
-                if !r.project.is_empty() {
-                    meta.push(r.project.clone());
-                }
-                meta.push(r.when.clone());
                 let hits: Vec<Stateful<Div>> = s
                     .hits
                     .iter()
                     .map(|h| {
                         let i = flat;
                         flat += 1;
-                        let on = i == self.hit_cursor;
                         div()
                             .id(("hit", i))
                             .cursor_pointer()
                             .flex()
                             .items_baseline()
-                            .gap(px(16.))
-                            .px(px(14.))
-                            .py(px(6.))
+                            .gap(px(20.))
+                            .min_h(px(44.))
+                            .py(px(10.))
+                            .pl(px(28.))
+                            .pr(px(8.))
                             .rounded(px(6.))
-                            .when(on, |d| d.bg(p.sel))
+                            .when(i == self.hit_cursor, |d| d.bg(p.sel))
                             .hover(|d| d.bg(p.sel))
                             .on_click(cx.listener(move |this, _, window, cx| this.open_hit_at(i, window, cx)))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .w(px(184.))
-                                    .truncate()
-                                    .text_size(px(t.small))
-                                    .text_color(p.muted)
-                                    .child(h.label.clone()),
-                            )
-                            .child(excerpt(h, p, t.small).flex_1().min_w_0().truncate())
+                            .child(excerpt(h, p).flex_1().min_w_0())
+                            .child(div().flex_none().text_size(px(13.5)).text_color(p.faint).child(h.label.clone()))
                     })
                     .collect();
                 let more = s.more;
                 let first = flat - s.hits.len();
                 div()
-                    .py(px(16.))
                     .border_b_1()
                     .border_color(p.line)
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
+                    .pb(px(6.))
                     .child(
                         div()
                             .id(("session", gi))
                             .cursor_pointer()
-                            .px(px(14.))
                             .flex()
                             .items_baseline()
-                            .gap(px(16.))
+                            .gap(px(14.))
+                            .pt(px(16.))
+                            .pb(px(4.))
                             .on_click(cx.listener(move |this, _, window, cx| this.open_hit_at(first, window, cx)))
                             .child(
                                 div()
@@ -718,70 +897,173 @@ impl AppView {
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(r.title.clone()),
                             )
-                            .child(
-                                div().flex_none().text_size(px(t.small)).text_color(p.faint).child(meta.join(" · ")),
-                            ),
+                            .child(div().flex_none().text_size(px(13.5)).text_color(p.faint).child(r.project.clone()))
+                            .child(div().flex_none().text_size(px(13.5)).text_color(p.faint).child(r.when.clone())),
                     )
                     .children(hits)
                     .when(more > 0, |d| {
                         d.child(
                             div()
-                                .px(px(14.))
-                                .text_size(px(t.small))
-                                .text_color(p.faint)
+                                .id(("more", gi))
+                                .cursor_pointer()
+                                .pt(px(4.))
+                                .pb(px(8.))
+                                .pl(px(28.))
+                                .text_size(px(14.))
+                                .text_color(p.accent)
+                                .on_click(cx.listener(move |this, _, window, cx| this.open_hit_at(first, window, cx)))
                                 .child(format!("还有 {more} 处")),
                         )
                     })
             })
             .collect();
         let status = if self.found_for.is_empty() {
-            None
+            format!("{} 个会话", self.all.len())
         } else if self.found.is_empty() {
-            Some(format!("没有找到“{}”", self.found_for))
+            format!("没有找到“{}”", self.found_for)
+        } else if total > tscope_service::find::MAX_HITS {
+            format!("{total} 处，列出最相关的 {} 处所在的 {} 个会话", tscope_service::find::MAX_HITS, self.found.len())
         } else {
-            Some(if total > tscope_service::find::MAX_HITS {
-                format!(
-                    "找到 {total} 处；下面是最相关的 {} 处所在的 {} 个会话",
-                    tscope_service::find::MAX_HITS,
-                    self.found.len()
-                )
-            } else {
-                format!("{} 个会话里找到 {total} 处", self.found.len())
-            })
+            format!("{} 个会话 · {total} 处", self.found.len())
         };
-        div().flex_1().flex().flex_col().min_h_0().child(self.brand(p)).child(
-            div().flex_1().min_h_0().flex().justify_center().child(
-                div()
-                    .id("sessions-list")
-                    .w_full()
-                    .max_w(px(t.body_max + 160.))
-                    .px(px(32.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.))
-                    .overflow_y_scroll()
-                    .child(Input::new(&self.query).cleanable(true))
-                    .when_some(self.notice.clone(), |d, n| d.child(div().text_color(p.bad).child(n)))
-                    .when_some(status, |d, st| d.child(div().text_size(px(t.small)).text_color(p.muted).child(st)))
-                    .child(div().flex().flex_col().children(groups)),
-            ),
+        // Nothing typed: every session, newest first.
+        let all: Vec<Stateful<Div>> = if self.found_for.is_empty() {
+            self.all
+                .iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    let path = PathBuf::from(&r.path);
+                    let sub =
+                        [r.harness.to_string(), r.project.clone(), format!("{} 个回合 · {} 步", r.turns, r.steps)]
+                            .into_iter()
+                            .filter(|x| !x.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" · ");
+                    list_row(("all", i), None, &r.title, &sub, &r.when, r.errors > 0, false, p, t)
+                        .on_click(cx.listener(move |this, _, window, cx| this.open_session(&path, window, cx)))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        div().flex_1().min_h_0().flex().justify_center().child(
+            Self::column(1080.)
+                .gap(px(28.))
+                .child(
+                    div().text_size(px(24.)).font_weight(FontWeight::SEMIBOLD).line_height(relative(1.3)).child("会话"),
+                )
+                .child(self.search_box(p))
+                .child(
+                    div()
+                        .mt(px(-12.))
+                        .mb(px(-8.))
+                        .flex()
+                        .child(div().flex_1())
+                        .child(div().text_size(px(13.5)).text_color(p.faint).child(status)),
+                )
+                .when_some(self.notice.clone(), |d, n| d.child(div().text_color(p.bad).child(n)))
+                .child(div().flex().flex_col().children(groups).children(all)),
         )
     }
 }
 
+/// A small key cap.
+fn kbd(k: &'static str, p: Palette, t: &Theme) -> Div {
+    div()
+        .flex_none()
+        .px(px(5.))
+        .rounded(px(5.))
+        .border_1()
+        .border_b_2()
+        .border_color(p.line2)
+        .font_family(t.mono.clone())
+        .text_size(px(12.))
+        .line_height(px(18.))
+        .text_color(p.muted)
+        .child(k)
+}
+
+fn section_label(text: &'static str, p: Palette) -> Div {
+    div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(p.faint).child(text)
+}
+
+/// The accent dot of a session still being written.
+fn live_dot(p: Palette) -> Div {
+    div()
+        .flex_none()
+        .size(px(16.))
+        .rounded_full()
+        .bg(p.sel)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(div().size(px(8.)).rounded_full().bg(p.accent))
+}
+
+/// A two-line row of a list: title, one fact below, the time on the right.
+#[allow(clippy::too_many_arguments)]
+fn list_row(
+    id: impl Into<ElementId>,
+    lead: Option<Div>,
+    title: &str,
+    sub: &str,
+    right: &str,
+    failed: bool,
+    on: bool,
+    p: Palette,
+    t: &Theme,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .gap(px(14.))
+        .min_h(px(56.))
+        .py(px(8.))
+        .px(px(8.))
+        .mx(px(-8.))
+        .rounded(px(6.))
+        .border_b_1()
+        .border_color(p.line)
+        .when(on, |d| d.bg(p.sel))
+        .hover(|d| d.bg(p.sel))
+        .children(lead)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(div().truncate().child(title.to_string()))
+                .when(!sub.is_empty(), |d| {
+                    d.child(div().truncate().text_size(px(t.small)).text_color(p.faint).child(sub.to_string()))
+                }),
+        )
+        .when(failed, |d| d.child(div().flex_none().size(px(7.)).rounded_full().bg(p.bad)))
+        .child(div().flex_none().text_size(px(t.small)).text_color(p.faint).child(right.to_string()))
+}
+
 /// A hit's line, the words found marked.
-fn excerpt(h: &Hit, p: Palette, size: f32) -> Div {
-    let chars: Vec<char> = h.excerpt.chars().collect();
-    let line = div().text_size(px(size)).text_color(p.ink);
-    match h.mark {
-        Some((a, b)) if b <= chars.len() => {
-            let part = |r: std::ops::Range<usize>| chars[r].iter().collect::<String>();
-            line.flex()
-                .child(div().flex_none().child(part(0..a)))
-                .child(div().flex_none().text_color(p.accent).font_weight(FontWeight::SEMIBOLD).child(part(a..b)))
-                .child(div().flex_1().min_w_0().truncate().child(part(b..chars.len())))
+fn excerpt(h: &Hit, p: Palette) -> Div {
+    let line = div().truncate().text_size(px(14.5)).text_color(p.muted);
+    let marked = h.mark.and_then(|(a, b)| {
+        // Char positions to byte positions.
+        let at = |n: usize| {
+            h.excerpt
+                .char_indices()
+                .nth(n)
+                .map(|(i, _)| i)
+                .or((n == h.excerpt.chars().count()).then_some(h.excerpt.len()))
+        };
+        Some(at(a)?..at(b)?)
+    });
+    match marked {
+        Some(range) => {
+            let style = HighlightStyle { color: Some(p.ink), background_color: Some(p.sel), ..Default::default() };
+            line.child(StyledText::new(h.excerpt.clone()).with_highlights(vec![(range, style)]))
         }
-        _ => line.child(h.excerpt.clone()),
+        None => line.child(h.excerpt.clone()),
     }
 }
 
@@ -800,8 +1082,8 @@ impl Render for AppView {
         let t = self.o.theme.clone();
         let body = match self.screen {
             Screen::First => self.first_open(p, cx),
-            Screen::Sessions => self.sessions(p, cx),
-            _ => self.home(p, cx),
+            Screen::Sessions => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.sessions(p, cx)),
+            _ => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.home(p, cx)),
         };
         div()
             .track_focus(&self.focus)

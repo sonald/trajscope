@@ -81,7 +81,8 @@ fn first_open_indexes_and_leads_home(cx: &mut TestAppContext) {
 
     // Enter goes home: the four sessions, newest first.
     cx.simulate_keystrokes("enter");
-    let recent = app.read_with(cx, |v, _| (v.screen, v.recent.iter().map(|r| r.harness).collect::<Vec<_>>()));
+    let recent =
+        app.read_with(cx, |v, _| (v.screen, v.home.recent.iter().map(|r| r.title.clone()).collect::<Vec<_>>()));
     assert_eq!(recent.0, Screen::Home);
     assert_eq!(recent.1.len(), 4);
 
@@ -90,7 +91,7 @@ fn first_open_indexes_and_leads_home(cx: &mut TestAppContext) {
     assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Reader);
     let reader = app.read_with(cx, |v, _| v.reader().cloned()).unwrap();
     let title = reader.read_with(cx, |r, _| r.nav.model.title.clone());
-    assert_eq!(title, app.read_with(cx, |v, _| v.recent[0].title.clone()));
+    assert_eq!(title, app.read_with(cx, |v, _| v.home.recent[0].title.clone()));
     cx.simulate_keystrokes("j backspace");
     assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Home);
 
@@ -114,11 +115,11 @@ fn a_hit_opens_the_reader_at_its_step(cx: &mut TestAppContext) {
     let o = opts(dir.path());
     let (app, cx) = cx.add_window_view(|window, cx| AppView::new(o, window, cx));
     wait_job(&app, cx);
+    // `/` puts the keys in the home page's search box; typing goes on in the search page.
     cx.simulate_keystrokes("enter /");
-    assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Sessions);
-
-    // Typed into the box.
+    assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Home);
     cx.simulate_input("parse_line");
+    assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Sessions);
     let start = Instant::now();
     while app.read_with(cx, |v, _| v.found_for.is_empty() || v.is_searching()) {
         assert!(start.elapsed() < Duration::from_secs(10), "the search did not finish");
@@ -149,4 +150,37 @@ fn a_hit_opens_the_reader_at_its_step(cx: &mut TestAppContext) {
     assert_eq!(app.read_with(cx, |v, _| (v.screen, v.found.len())), (Screen::Sessions, 0));
     cx.simulate_keystrokes("escape");
     assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Home);
+}
+
+/// 05 M2-7: leaving the reader keeps the place; 接着看 on the home page opens it there.
+#[gpui::test]
+fn the_home_page_takes_you_back_where_you_were(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    home_with_sessions(&dir.path().join("home"));
+    cx.update(gpui_kit::init);
+    let o = opts(dir.path());
+    let (app, cx) = cx.add_window_view(|window, cx| AppView::new(o, window, cx));
+    wait_job(&app, cx);
+    cx.simulate_keystrokes("enter");
+    assert!(app.read_with(cx, |v, _| v.home.resume.is_none()));
+    let title = app.read_with(cx, |v, _| v.home.recent.iter().position(|r| r.title == "修复解析器的空行问题")).unwrap();
+    app.update_in(cx, |v, window, cx| {
+        v.cursor = title;
+        v.press("enter", window, cx);
+    });
+    // The second turn, its first step open; then back home.
+    let reader = app.read_with(cx, |v, _| v.reader().cloned()).unwrap();
+    reader.update(cx, |r, _| {
+        r.nav.show_turn(1);
+        r.nav.select_step(1);
+    });
+    cx.simulate_keystrokes("escape backspace");
+    assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Home);
+    let (place, text) = app.read_with(cx, |v, _| v.home.resume.clone()).unwrap();
+    assert_eq!((place.title.as_str(), text.as_str()), ("修复解析器的空行问题", "读到第 2 回合"));
+
+    // 接着看: the same turn again.
+    app.update_in(cx, |v, window, cx| v.resume(window, cx));
+    let reader = app.read_with(cx, |v, _| v.reader().cloned()).unwrap();
+    assert_eq!(reader.read_with(cx, |r, _| r.nav.place()).0, 2);
 }

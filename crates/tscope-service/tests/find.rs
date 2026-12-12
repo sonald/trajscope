@@ -37,7 +37,7 @@ fn finds_a_name_in_every_harness_with_where_it_is() {
     let mut store = open_store_reader(&data).unwrap();
 
     // A substring of a name, any case: the grep step of the Claude Code session.
-    let found = search(&mut store, "PARSE_LINE", 0).unwrap().sessions;
+    let found = search(&mut store, "PARSE_LINE", 0, 0).unwrap().sessions;
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].session.title, "修复解析器的空行问题");
     let h = &found[0].hits[0];
@@ -47,25 +47,25 @@ fn finds_a_name_in_every_harness_with_where_it_is() {
     assert_eq!(marked, "parse_line");
 
     // In pi sessions: the tree and the session forked from it.
-    let found = search(&mut store, "parse_dur", 0).unwrap().sessions;
+    let found = search(&mut store, "parse_dur", 0, 0).unwrap().sessions;
     assert!(found.iter().all(|s| s.session.harness == "pi"), "{found:?}");
     assert!(!found.is_empty());
     assert!(found[0].hits.iter().any(|h| h.label.starts_with("第 1 回合")));
 
     // Chinese words, as words: the prompt of the first turn.
-    let found = search(&mut store, "空行", 0).unwrap().sessions;
+    let found = search(&mut store, "空行", 0, 0).unwrap().sessions;
     assert_eq!(found[0].session.title, "修复解析器的空行问题");
     assert!(found[0].hits.iter().any(|h| h.label == "第 1 回合 · 你的提问"), "{:?}", found[0].hits);
 
     // A subagent's command shows under its session.
-    let found = search(&mut store, "Count queries", 0).unwrap().sessions;
+    let found = search(&mut store, "Count queries", 0, 0).unwrap().sessions;
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].session.title, "查一下慢查询");
     assert_eq!(found[0].hits[0].label, "子代理 · 第 1 回合 · 第 4 步");
     assert!(found[0].hits[0].path.ends_with("agent-a5f3c2e1.jsonl"));
 
-    assert!(search(&mut store, "没有这个词组合xyzzy", 0).unwrap().sessions.is_empty());
-    assert!(search(&mut store, "  ", 0).unwrap().sessions.is_empty());
+    assert!(search(&mut store, "没有这个词组合xyzzy", 0, 0).unwrap().sessions.is_empty());
+    assert!(search(&mut store, "  ", 0, 0).unwrap().sessions.is_empty());
 }
 
 #[test]
@@ -84,7 +84,7 @@ fn text_added_to_a_session_is_found_after_the_next_index() {
     fs::OpenOptions::new().append(true).open(&file).unwrap().write_all(more.finish().as_bytes()).unwrap();
     index_all(&home, &data);
     let mut store = open_store_reader(&data).unwrap();
-    let found = search(&mut store, "quuxfrobnicate", 0).unwrap().sessions;
+    let found = search(&mut store, "quuxfrobnicate", 0, 0).unwrap().sessions;
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].hits[0].label, "第 4 回合 · 你的提问");
     // Each event once: the file's documents were made again, not added to.
@@ -95,7 +95,7 @@ fn text_added_to_a_session_is_found_after_the_next_index() {
     drop(store);
     index_all(&home, &data);
     let mut store = open_store_reader(&data).unwrap();
-    assert!(search(&mut store, "quuxfrobnicate", 0).unwrap().sessions.is_empty());
+    assert!(search(&mut store, "quuxfrobnicate", 0, 0).unwrap().sessions.is_empty());
     assert_eq!(store.fts_count(&file).unwrap(), 0);
 }
 
@@ -108,5 +108,5 @@ fn a_lost_full_text_index_is_built_again() {
     fs::remove_dir_all(data.join("fts")).unwrap();
     index_all(&home, &data);
     let mut store = open_store_reader(&data).unwrap();
-    assert_eq!(search(&mut store, "parse_line", 0).unwrap().sessions.len(), 1);
+    assert_eq!(search(&mut store, "parse_line", 0, 0).unwrap().sessions.len(), 1);
 }

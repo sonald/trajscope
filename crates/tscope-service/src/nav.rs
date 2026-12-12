@@ -524,6 +524,27 @@ impl ReaderNav {
         }
     }
 
+    /// Where the reader is: the turn shown (its number) and the step open in it.
+    pub fn place(&self) -> (usize, Option<usize>) {
+        let turn = self.current().map_or(0, |t| t.index);
+        let step = self.opts.selected.filter(|(t, _)| *t == turn).map(|(_, n)| n);
+        (turn, step)
+    }
+
+    /// Go back to a place from [`ReaderNav::place`] (as far as the session still has it).
+    pub fn go_to_place(&mut self, turn: usize, step: Option<usize>) {
+        if let Some(pos) = self.model.turns.iter().position(|t| t.index == turn) {
+            self.go_turn(Some(pos));
+            if let Some(n) = step {
+                self.select(turn, n);
+            }
+            self.reveal = Some(match step {
+                Some(n) => format!("t{turn}.n{n}"),
+                None => format!("t{turn}.p"),
+            });
+        }
+    }
+
     /// A click on a tab, or its number key.
     pub fn show_page(&mut self, page: Page) {
         match (self.page, page) {

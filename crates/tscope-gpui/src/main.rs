@@ -63,7 +63,7 @@ fn run_app() -> anyhow::Result<()> {
     let hold_at = std::env::var("TSCOPE_INDEX_HOLD").ok().and_then(|s| s.parse().ok());
     let tz = std::env::var("TSCOPE_UTC_OFFSET").map(|s| offset_minutes(&s)).unwrap_or_else(|_| local_offset_minutes());
     let quit_after = std::env::var("TSCOPE_QUIT_AFTER").ok().and_then(|s| s.parse::<f64>().ok());
-    gpui_kit::application().run(move |cx| {
+    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
         let installed = cx.text_system().all_font_names();
         let theme = Rc::new(Theme::load(&installed));
@@ -119,7 +119,7 @@ fn main() -> anyhow::Result<()> {
         tscope_gpui::view::Measure::new(started, opened, r.into(), scroll)
     });
 
-    gpui_kit::application().run(move |cx| {
+    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
         let installed = cx.text_system().all_font_names();
         let theme = Rc::new(Theme::load(&installed));

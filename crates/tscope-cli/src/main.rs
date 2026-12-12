@@ -76,6 +76,17 @@ enum Cmd {
         #[arg(long)]
         data: Option<PathBuf>,
     },
+    /// Print the home page as text: 接着看, the latest sessions, this week.
+    Home {
+        /// Sessions listed.
+        #[arg(long, default_value_t = 12)]
+        limit: usize,
+        /// Show clock times at this offset from UTC. Default: TSCOPE_UTC_OFFSET, else UTC.
+        #[arg(long)]
+        utc_offset: Option<String>,
+        #[arg(long)]
+        data: Option<PathBuf>,
+    },
     /// Search every indexed session (run `tscope index` first).
     Search {
         query: String,
@@ -138,6 +149,18 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Cmd::Check { root } => check(&root),
         Cmd::Index { claude, codex, pi, data } => index(claude, codex, pi, data),
+        Cmd::Home { limit, utc_offset, data } => {
+            let data = data.or_else(tscope_service::index::default_root).context("找不到索引的目录，用 --data 指定")?;
+            let tz = match utc_offset.or_else(|| std::env::var("TSCOPE_UTC_OFFSET").ok()) {
+                Some(o) => parse_offset(&o).with_context(|| format!("看不懂时区偏移 {o}"))?,
+                None => 0,
+            };
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
+            let h = tscope_service::home::home(&data, now, limit, tz)
+                .with_context(|| format!("{} 里没有能用的索引，先运行 tscope index", data.display()))?;
+            print!("{}", tscope_service::home::dump(&h));
+            Ok(ExitCode::SUCCESS)
+        }
         Cmd::Search { query, count, utc_offset, data } => {
             let data = data.or_else(tscope_service::index::default_root).context("找不到索引的目录，用 --data 指定")?;
             let offset = utc_offset.or_else(|| std::env::var("TSCOPE_UTC_OFFSET").ok());
@@ -148,7 +171,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let mut store = tscope_service::index::open_store_reader(&data)
                 .with_context(|| format!("{} 里没有能用的索引，先运行 tscope index", data.display()))?;
             let start = std::time::Instant::now();
-            let result = tscope_service::find::search(&mut store, &query, tz)?;
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
+            let result = tscope_service::find::search(&mut store, &query, now, tz)?;
             let ms = start.elapsed().as_millis();
             let found = &result.sessions;
             if count {

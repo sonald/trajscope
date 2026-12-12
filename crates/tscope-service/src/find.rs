@@ -11,7 +11,7 @@ use tscope_payload::record::read_at;
 use tscope_store::Store;
 use tscope_store::fts::FtsHit;
 
-use crate::home::{RecentRow, row};
+use crate::home::{RecentRow, row, when_text};
 
 /// Hits read from the index per search; a session lists its first few.
 pub const MAX_HITS: usize = 2000;
@@ -56,8 +56,9 @@ impl Found {
     }
 }
 
-/// Sessions with events matching `query`, best match first.
-pub fn search(store: &mut Store, query: &str, tz_offset_min: i32) -> Result<Found> {
+/// Sessions with events matching `query`, best match first. Dates are written as seen at
+/// `now` (今天 11:31, 昨天, 12月9日).
+pub fn search(store: &mut Store, query: &str, now: i64, tz_offset_min: i32) -> Result<Found> {
     let (found, total) = store.fts_search(query, MAX_HITS)?;
     if found.is_empty() {
         return Ok(Found::default());
@@ -91,7 +92,9 @@ pub fn search(store: &mut Store, query: &str, tz_offset_min: i32) -> Result<Foun
         g.sort_by_key(|(h, sub)| (*sub, h.path.clone(), h.seq));
         let hits = g.into_iter().map(|(h, sub)| hit(h, sub, query)).collect();
         let more = n.saturating_sub(SHOWN_PER_SESSION);
-        out.push(SessionHits { session: row((*t).clone(), tz_offset_min), hits, more });
+        let mut session = row((*t).clone(), tz_offset_min);
+        session.when = t.ended.or(t.started).map(|ts| when_text(ts, now, tz_offset_min)).unwrap_or_default();
+        out.push(SessionHits { session, hits, more });
     }
     Ok(Found { sessions: out, total })
 }
@@ -106,7 +109,11 @@ fn hit(h: FtsHit, sub: bool, query: &str) -> Hit {
         _ => "记录".to_string(),
     };
     let label = if sub { format!("子代理 · {turn} · {what}") } else { format!("{turn} · {what}") };
-    let (excerpt, mark) = excerpt_of(&h, query);
+    let (mut excerpt, mut mark) = excerpt_of(&h, query);
+    if h.kind == "prompt" {
+        excerpt.insert_str(0, "你：");
+        mark = mark.map(|(a, b)| (a + 2, b + 2));
+    }
     Hit { path: h.path, seq: h.seq, turn: h.turn, step: h.step, label, excerpt, mark }
 }
 
