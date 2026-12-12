@@ -218,14 +218,25 @@ pub fn sync_one(store: &mut Store, harness: Harness, path: &Path) -> Result<Chan
         }),
         Harness::Dataset => anyhow::bail!("datasets are not indexed from folders"),
     }?;
-    if change == Change::Appended && fts.is_none() {
-        // Read on from the checkpoint: an output that came now can belong to a call indexed
-        // before, so the file's documents are made again from the whole of it.
+    if fts.is_none() && change != Change::Removed && !store.fts_done(path)? {
+        // Read on from the checkpoint (an output that came now can belong to a call indexed
+        // before), or unchanged but its documents never committed (indexing stopped before the
+        // commit, or the full-text index was made new): make them from the whole file.
         let source = read_source(path)?;
-        let end = source.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
-        let p = claude_parse(path, Input::Whole(&source[..end]))?;
+        let p = match harness {
+            Harness::ClaudeCode => {
+                let end = source.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+                claude_parse(path, Input::Whole(&source[..end]))?
+            }
+            Harness::Codex => codex_parse(path)?,
+            Harness::Pi => {
+                let end = source.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+                pi_parse(path, &source[..end])
+            }
+            Harness::Dataset => anyhow::bail!("datasets are not indexed from folders"),
+        };
         if let Some(d) = p.docs.first() {
-            fts = Some(fts_docs(&d.traj, &d.numbering, &source[..end]));
+            fts = Some(fts_docs(&d.traj, &d.numbering, &source));
         }
     }
     if let Some(docs) = fts {
@@ -233,6 +244,9 @@ pub fn sync_one(store: &mut Store, harness: Harness, path: &Path) -> Result<Chan
     }
     Ok(change)
 }
+
+/// Files whose full-text documents are committed together while indexing.
+pub const FTS_COMMIT_EVERY: usize = 64;
 
 /// Index a scanned source: every file, then drop the files under its folder that are gone.
 /// `progress(done)` is called after each file. Searches see the source's documents when it
@@ -244,6 +258,10 @@ pub fn index_scan(store: &mut Store, scan: &Scan, progress: &mut dyn FnMut(usize
         match sync_one(store, scan.source.harness, f) {
             Ok(c) => r.add(c),
             Err(_) => r.failed += 1,
+        }
+        // Now and then, so a long first index that gets stopped keeps what it did.
+        if store.fts_uncommitted() >= FTS_COMMIT_EVERY {
+            store.fts_commit()?;
         }
         progress(i + 1);
     }
@@ -354,6 +372,27 @@ impl Job {
             }
             self.spawn(from);
         }
+    }
+
+    /// Index every source again, if the job has finished (sessions started since, files that
+    /// grew). Returns whether it started.
+    pub fn again(&mut self) -> bool {
+        {
+            let Ok(mut s) = self.state.lock() else { return false };
+            if !s.finished {
+                return false;
+            }
+            for x in s.sources.iter_mut() {
+                *x = SourceState::new(x.source.clone());
+            }
+            s.finished = false;
+            s.error = None;
+        }
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        self.spawn(0);
+        true
     }
 
     /// Wait for the job to finish (tests and the command line).

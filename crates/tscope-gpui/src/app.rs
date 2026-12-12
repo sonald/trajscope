@@ -54,6 +54,8 @@ pub struct AppView {
     focus: FocusHandle,
     pub screen: Screen,
     job: Job,
+    /// When the job last started: coming home later starts it again.
+    job_started: std::time::Instant,
     pub job_state: JobState,
     poll: Option<Task<()>>,
     /// The home page.
@@ -82,6 +84,8 @@ pub struct AppView {
 }
 
 const POLL: Duration = Duration::from_millis(100);
+/// Coming back to the home page indexes again when the last pass started this long ago.
+const REINDEX_AFTER: Duration = Duration::from_secs(30);
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
@@ -123,6 +127,7 @@ impl AppView {
             screen: if first { Screen::First } else { Screen::Home },
             job_state: job.state(),
             job,
+            job_started: std::time::Instant::now(),
             poll: None,
             home: HomeVm::default(),
             all: Vec::new(),
@@ -252,6 +257,12 @@ impl AppView {
     }
 
     pub fn enter_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Sessions started, and files written, since the last pass.
+        if self.job_started.elapsed() > REINDEX_AFTER && self.job.again() {
+            self.job_started = std::time::Instant::now();
+            self.job_state = self.job.state();
+            self.watch_job(window, cx);
+        }
         self.screen = Screen::Home;
         self.load_recent();
         window.focus(&self.focus, cx);

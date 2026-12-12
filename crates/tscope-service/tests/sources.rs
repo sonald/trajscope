@@ -121,6 +121,17 @@ fn the_job_runs_on_its_own_thread_and_takes_more_sources() {
     assert_eq!((st.sources[3].done, st.sources[3].total), (1, 1));
     // The second run found the first three unchanged; all six files are in the index.
     assert_eq!(tscope_service::index::open_store_reader(&index).unwrap().files().unwrap().len(), 6);
+
+    // Run again later: a session started since is found.
+    let mut job = Job::start(index.clone(), sources::defaults(&home), None);
+    while !job.state().finished {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    fixtures_gen::write_all(&home.join(".claude/projects/-work-demo"), &fixtures_gen::messy()).unwrap();
+    assert!(job.again());
+    let st = job.wait();
+    assert_eq!((st.sources[0].done, st.sources[0].total), (4, 4));
+    assert_eq!(tscope_service::index::open_store_reader(&index).unwrap().files().unwrap().len(), 6 + 1);
 }
 
 #[test]

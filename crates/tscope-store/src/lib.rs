@@ -45,7 +45,7 @@ use sha2::{Digest, Sha256};
 pub use rows::{Doc, StepRow, TrajRow, traj_id};
 
 /// Bump when the catalog or a segment's columns change: the index is then rebuilt.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 /// Delta parts a generation may collect before they are merged into a new one.
 pub const MAX_PARTS: i64 = 8;
 /// Bytes before the checkpoint whose hash tells an append from a rewrite.
@@ -99,6 +99,8 @@ pub struct Store {
     _lock: Option<File>,
     /// The full-text index, opened when first used.
     fts: Option<fts::Fts>,
+    /// Files whose documents were replaced since the last full-text commit.
+    fts_pending: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,7 +191,10 @@ CREATE TABLE IF NOT EXISTS files (
     gen INTEGER NOT NULL,
     parts INTEGER NOT NULL,
     resume TEXT,
-    indexed_at INTEGER NOT NULL
+    indexed_at INTEGER NOT NULL,
+    -- The full-text index has this file's documents as they are now (set when they are
+    -- committed there; cleared when the file's rows change).
+    fts INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS segments (
     file_id INTEGER NOT NULL,
@@ -246,10 +251,7 @@ impl Store {
             .query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| r.get::<_, String>(0))
             .optional()
             .unwrap_or(None);
-        // The full-text index is part of the same cache: if it is gone while the catalog is
-        // there, unchanged files would never be indexed again, so start over too.
-        let fts_lost = version.is_some() && !root.join("fts").join("meta.json").exists();
-        if version.is_some_and(|v| v != want) || fts_lost {
+        if version.is_some_and(|v| v != want) {
             // A cache of another shape: start over.
             drop(conn);
             for f in ["catalog.db", "catalog.db-wal", "catalog.db-shm"] {
@@ -263,7 +265,7 @@ impl Store {
         }
         conn.execute_batch(SCHEMA)?;
         conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema', ?1)", params![want])?;
-        let mut store = Store { root: root.to_path_buf(), conn, _lock: Some(lock), fts: None };
+        let mut store = Store { root: root.to_path_buf(), conn, _lock: Some(lock), fts: None, fts_pending: Vec::new() };
         store.fts_mut()?;
         store.collect_garbage()?;
         Ok(store)
@@ -281,7 +283,7 @@ impl Store {
         if version != version_string(parser) {
             bail!("the index was written by another version; it is rebuilt when a writer opens it");
         }
-        Ok(Store { root: root.to_path_buf(), conn, _lock: None, fts: None })
+        Ok(Store { root: root.to_path_buf(), conn, _lock: None, fts: None, fts_pending: Vec::new() })
     }
 
     pub fn root(&self) -> &Path {
@@ -291,8 +293,17 @@ impl Store {
     fn fts_mut(&mut self) -> Result<&mut fts::Fts> {
         if self.fts.is_none() {
             let dir = self.root.join("fts");
-            self.fts =
-                Some(if self._lock.is_some() { fts::Fts::open_writer(&dir)? } else { fts::Fts::open_reader(&dir)? });
+            let f = if self._lock.is_some() {
+                let (f, fresh) = fts::Fts::open_writer(&dir)?;
+                if fresh {
+                    // Lost, or of another shape: every file's documents are to be made again.
+                    self.conn.execute("UPDATE files SET fts = 0", [])?;
+                }
+                f
+            } else {
+                fts::Fts::open_reader(&dir)?
+            };
+            self.fts = Some(f);
         }
         Ok(self.fts.as_mut().unwrap())
     }
@@ -300,12 +311,38 @@ impl Store {
     /// Make a file's full-text documents these. Seen by searches after [`Store::fts_commit`].
     pub fn fts_replace(&mut self, path: &Path, docs: &[fts::FtsDoc]) -> Result<()> {
         self.writing()?;
-        self.fts_mut()?.replace(&path.to_string_lossy(), docs)
+        let key = path.to_string_lossy().into_owned();
+        self.fts_mut()?.replace(&key, docs)?;
+        self.fts_pending.push(key);
+        Ok(())
     }
 
+    /// Commit the documents replaced so far, and mark their files as done in the catalog.
+    /// A file whose documents were never committed (the process stopped first) is not marked,
+    /// and is read again the next time it is synced.
     pub fn fts_commit(&mut self) -> Result<()> {
         self.writing()?;
-        self.fts_mut()?.commit()
+        self.fts_mut()?.commit()?;
+        let tx = self.conn.transaction()?;
+        for p in self.fts_pending.drain(..) {
+            tx.execute("UPDATE files SET fts = 1 WHERE path = ?1", params![p])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Files replaced since the last [`Store::fts_commit`].
+    pub fn fts_uncommitted(&self) -> usize {
+        self.fts_pending.len()
+    }
+
+    /// Whether the full-text index has this file's documents as the file is now indexed.
+    pub fn fts_done(&self, path: &Path) -> Result<bool> {
+        let v: Option<i64> = self
+            .conn
+            .query_row("SELECT fts FROM files WHERE path = ?1", params![path.to_string_lossy()], |r| r.get(0))
+            .optional()?;
+        Ok(v == Some(1))
     }
 
     /// Events matching `query`, the best `limit` first, and how many matched in all. A reader
@@ -608,7 +645,7 @@ impl Store {
             "INSERT INTO files (file_id, source, path, dev, ino, size, mtime_ns, checkpoint, lines, tail_hash, gen, parts, resume, indexed_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
              ON CONFLICT(file_id) DO UPDATE SET source = ?2, path = ?3, dev = ?4, ino = ?5, size = ?6, mtime_ns = ?7,
-               checkpoint = ?8, lines = ?9, tail_hash = ?10, gen = ?11, parts = ?12, resume = ?13, indexed_at = ?14",
+               checkpoint = ?8, lines = ?9, tail_hash = ?10, gen = ?11, parts = ?12, resume = ?13, indexed_at = ?14, fts = 0",
             params![
                 c.file_id,
                 c.source,
@@ -672,9 +709,8 @@ impl Store {
             })
             .optional()?;
         let Some((file_id, source, generation)) = found else { return Ok(false) };
-        let fts = self.fts_mut()?;
-        fts.remove(&key)?;
-        fts.commit()?;
+        self.fts_mut()?.remove(&key)?;
+        self.fts_commit()?;
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM segments WHERE file_id = ?1", params![file_id])?;
         tx.execute("DELETE FROM trajectories WHERE file_id = ?1", params![file_id])?;

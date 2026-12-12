@@ -110,3 +110,23 @@ fn a_lost_full_text_index_is_built_again() {
     let mut store = open_store_reader(&data).unwrap();
     assert_eq!(search(&mut store, "parse_line", 0, 0).unwrap().sessions.len(), 1);
 }
+
+#[test]
+fn indexing_stopped_before_the_commit_is_finished_next_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let (home, data) = (dir.path().join("home"), dir.path().join("index"));
+    home_with_sessions(&home);
+    {
+        // The catalog takes every file; the process stops before the full-text commit.
+        let mut store = open_store(&data).unwrap();
+        for s in sources::defaults(&home) {
+            for f in scan(&s).files {
+                tscope_service::index::sync_one(&mut store, s.harness, &f).unwrap();
+            }
+        }
+    }
+    index_all(&home, &data);
+    let mut store = open_store_reader(&data).unwrap();
+    assert_eq!(search(&mut store, "parse_line", 0, 0).unwrap().sessions.len(), 1);
+    assert!(!search(&mut store, "parse_dur", 0, 0).unwrap().sessions.is_empty());
+}

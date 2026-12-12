@@ -100,35 +100,37 @@ fn trigrams() -> TextAnalyzer {
 }
 
 impl Fts {
-    fn open(dir: &Path, write: bool) -> Result<Fts> {
+    /// Also says whether the index was made new (it was missing or of another shape).
+    fn open(dir: &Path, write: bool) -> Result<(Fts, bool)> {
         std::fs::create_dir_all(dir)?;
         let (schema, f) = schema();
-        let index = match Index::open_in_dir(dir) {
-            Ok(i) if i.schema() == schema => i,
+        let (index, fresh) = match Index::open_in_dir(dir) {
+            Ok(i) if i.schema() == schema => (i, false),
             // Missing, or written with another schema: start again.
             _ if write => {
                 for e in std::fs::read_dir(dir)?.flatten() {
                     let _ = std::fs::remove_file(e.path());
                 }
-                Index::create_in_dir(dir, schema)?
+                (Index::create_in_dir(dir, schema)?, true)
             }
-            Ok(i) => i,
+            Ok(i) => (i, false),
             Err(e) => return Err(e.into()),
         };
         index.tokenizers().register("jieba", tantivy_jieba::JiebaTokenizer::new());
         index.tokenizers().register("tri", trigrams());
         let writer = if write { Some(index.writer(64 << 20)?) } else { None };
         let reader = index.reader_builder().reload_policy(ReloadPolicy::Manual).try_into()?;
-        Ok(Fts { index, f, writer, reader, tri: trigrams() })
+        Ok((Fts { index, f, writer, reader, tri: trigrams() }, fresh))
     }
 
-    /// Open for writing (the store's writer does this, under its lock).
-    pub fn open_writer(dir: &Path) -> Result<Fts> {
+    /// Open for writing (the store's writer does this, under its lock). True when the index
+    /// was made new: every file's documents have to be added again.
+    pub fn open_writer(dir: &Path) -> Result<(Fts, bool)> {
         Fts::open(dir, true)
     }
 
     pub fn open_reader(dir: &Path) -> Result<Fts> {
-        Fts::open(dir, false)
+        Ok(Fts::open(dir, false)?.0)
     }
 
     fn w(&mut self) -> Result<&mut IndexWriter> {
