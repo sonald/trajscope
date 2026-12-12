@@ -11,6 +11,8 @@ use tscope_payload::record::{RawNode, read_at, record_tree, status_label};
 /// Output longer than this is shown as head and tail only (03 §5.3).
 pub const OUTPUT_HEAD_LINES: usize = 40;
 pub const OUTPUT_TAIL_LINES: usize = 20;
+/// "展开" shows this many more of the folded lines each time; outputs reach megabytes.
+pub const OUTPUT_MORE_LINES: usize = 2000;
 
 #[derive(Clone, Debug)]
 pub struct StepDetail {
@@ -29,8 +31,9 @@ pub struct StepDetail {
     pub result: Option<Span>,
 }
 
-/// Read the call and its result back from the file.
-pub fn step_detail(t: &Trajectory, seq: u32) -> io::Result<StepDetail> {
+/// Read the call and its result back from the file. `more` folded lines are shown after the
+/// head (0 for the default head and tail).
+pub fn step_detail(t: &Trajectory, seq: u32, more: usize) -> io::Result<StepDetail> {
     let path = Path::new(&t.path);
     let ev = t.events.get(seq as usize).ok_or_else(|| io::Error::other("no such event"))?;
     let EventKind::ToolCall(call) = &ev.kind else { return Err(io::Error::other("not a tool call")) };
@@ -79,10 +82,11 @@ pub fn step_detail(t: &Trajectory, seq: u32) -> io::Result<StepDetail> {
             .unwrap_or_default();
         d.output_bytes = text.len();
         let lines: Vec<&str> = text.lines().collect();
-        if lines.len() > OUTPUT_HEAD_LINES + OUTPUT_TAIL_LINES {
-            d.output_head = lines[..OUTPUT_HEAD_LINES].join("\n");
+        let head = OUTPUT_HEAD_LINES + more;
+        if lines.len() > head + OUTPUT_TAIL_LINES {
+            d.output_head = lines[..head].join("\n");
             d.output_tail = lines[lines.len() - OUTPUT_TAIL_LINES..].join("\n");
-            d.output_hidden_lines = lines.len() - OUTPUT_HEAD_LINES - OUTPUT_TAIL_LINES;
+            d.output_hidden_lines = lines.len() - head - OUTPUT_TAIL_LINES;
         } else {
             d.output_head = text;
         }

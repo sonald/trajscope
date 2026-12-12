@@ -228,3 +228,40 @@ fn outline_clicks() {
     keys(&mut n, "backspace");
     assert_eq!((n.depth(), n.turn), (0, s.turn));
 }
+
+#[test]
+fn tabs_footer_and_more_output() {
+    use fixtures_gen::{Fixture, START, Session};
+    let mut s = Session::new("m", "/w", START);
+    s.prompt("跑三遍");
+    let long: String = (1..=3000).map(|i| format!("line {i}\n")).collect();
+    s.bash("./a.sh", "First", "ok", 0);
+    s.bash("./b.sh", "Second", &long, 1);
+    s.bash("./c.sh", "Third", "ok", 0);
+    let f = fx(vec![Fixture { path: "m.jsonl".into(), body: s.finish() }], "m.jsonl");
+    let mut n = nav(&f);
+    n.select_step(2);
+    assert_eq!(n.selected(), Some((1, 2)));
+    let (prev, next) = n.neighbours();
+    assert_eq!((prev.map(|s| s.n), next.map(|s| s.n)), (Some(1), Some(3)));
+    // The selected step's row is visible: select_step opened its segment.
+    assert!(n.rows().iter().any(|r| r.key == "t1.n2" && r.selected));
+
+    let hidden = |n: &ReaderNav| n.detail().unwrap().unwrap().output_hidden_lines;
+    let folded = hidden(&n);
+    assert!(folded > 2000);
+    n.more_output();
+    assert_eq!(hidden(&n), folded - 2000);
+    // Another step starts folded again.
+    n.select_step(3);
+    n.select_step(2);
+    assert_eq!(hidden(&n), folded);
+
+    // 5 and 2 switch tabs through the same history as o and Backspace.
+    keys(&mut n, "5");
+    assert_eq!(n.page, Page::Raw);
+    keys(&mut n, "5 2");
+    assert_eq!((n.page, n.selected()), (Page::Convo, Some((1, 2))));
+    keys(&mut n, "backspace");
+    assert_eq!(n.page, Page::Convo);
+}

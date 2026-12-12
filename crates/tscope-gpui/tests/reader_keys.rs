@@ -184,3 +184,25 @@ fn outline_clicks(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("backspace");
     assert_eq!(view.read_with(cx, |v, _| (v.nav.depth(), v.rows() == v.nav.rows().as_slice())), (0, true));
 }
+
+/// Tabs, the detail footer and "展开" go through the view's own handlers to the service.
+#[gpui::test]
+fn tabs_footer_and_more_output(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    fixtures_gen::write_all(dir.path(), &fixtures_gen::basic()).unwrap();
+    let nav = ReaderNav::new(open(&dir.path().join("basic.jsonl")).unwrap(), false, 0);
+    let theme = Rc::new(Theme::load(&[]));
+    let (view, cx) = cx.add_window_view(|window, cx| ReaderView::new(nav, theme, Some(false), window, cx));
+    view.update(cx, |v, cx| v.select_step(3, cx));
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.nav.selected(), Some((1, 3)));
+        assert_eq!(v.rows(), v.nav.rows().as_slice());
+    });
+    view.update(cx, |v, cx| v.show_page(Page::Raw, cx));
+    assert_eq!(view.read_with(cx, |v, _| v.nav.page), Page::Raw);
+    cx.simulate_keystrokes("2");
+    assert_eq!(view.read_with(cx, |v, _| (v.nav.page, v.nav.selected())), (Page::Convo, Some((1, 3))));
+    // Nothing folded in this short output: "展开" changes nothing and does not fail.
+    view.update(cx, |v, cx| v.more_output(cx));
+    assert_eq!(view.read_with(cx, |v, _| v.nav.selected()), Some((1, 3)));
+}

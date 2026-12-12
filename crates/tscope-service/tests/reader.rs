@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use fixtures_gen::{Fixture, START, Session};
 use tscope_model::Trajectory;
-use tscope_service::detail::{OUTPUT_HEAD_LINES, OUTPUT_TAIL_LINES, raw_view, step_detail};
+use tscope_service::detail::{OUTPUT_HEAD_LINES, OUTPUT_MORE_LINES, OUTPUT_TAIL_LINES, raw_view, step_detail};
 use tscope_service::dump::{DumpOpts, dump};
 use tscope_service::reader::{
     Block, HighlightKind, ROUND_THRESHOLD, ReaderModel, StepStatus, StepVm, TurnVm, turn_counts,
@@ -254,7 +254,7 @@ fn step_detail_reads_back_from_the_file() {
     let o = write(vec![Fixture { path: "d.jsonl".into(), body: s.finish() }]);
     let t = open_one(&o, "d.jsonl");
     let seq = t.events.iter().find(|e| matches!(e.kind, tscope_model::EventKind::ToolCall(_))).unwrap().seq;
-    let d = step_detail(&t, seq).unwrap();
+    let d = step_detail(&t, seq, 0).unwrap();
     assert_eq!(d.name, "Bash");
     assert_eq!(d.exit_code, Some(3));
     assert!(d.is_error);
@@ -263,6 +263,12 @@ fn step_detail_reads_back_from_the_file() {
     assert_eq!(d.output_tail.lines().count(), OUTPUT_TAIL_LINES);
     assert_eq!(d.output_hidden_lines, 101 - OUTPUT_HEAD_LINES - OUTPUT_TAIL_LINES);
     assert_eq!(d.output_head.lines().next(), Some("Exit code 3"));
+    // "展开" shows the folded lines a batch at a time, until none are left.
+    let d = step_detail(&t, seq, 20).unwrap();
+    assert_eq!(d.output_head.lines().count(), OUTPUT_HEAD_LINES + 20);
+    assert_eq!(d.output_hidden_lines, 101 - OUTPUT_HEAD_LINES - 20 - OUTPUT_TAIL_LINES);
+    let d = step_detail(&t, seq, OUTPUT_MORE_LINES).unwrap();
+    assert_eq!((d.output_hidden_lines, d.output_head.lines().count(), d.output_tail.as_str()), (0, 101, ""));
 
     let raw = raw_view(&t, seq).unwrap();
     assert_eq!(raw.status, "有效");

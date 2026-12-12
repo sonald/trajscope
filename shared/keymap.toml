@@ -16,3 +16,5 @@
 "o" = "open_raw"
 "v" = "toggle_flat"
 "?" = "help"
+"2" = "show_convo"
+"5" = "show_raw"

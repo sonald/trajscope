@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use tscope_model::TurnOrigin;
-use tscope_service::detail::{RawView, StepDetail};
+use tscope_service::detail::{OUTPUT_MORE_LINES, RawView, StepDetail};
 use tscope_service::nav::{OutlineItem, OutlineKind, Page, ReaderNav, Row, RowKind};
 use tscope_service::reader::{StepVm, duration_text};
 
@@ -338,6 +338,26 @@ impl ReaderView {
         cx.notify();
     }
 
+    pub fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.nav.show_page(page);
+        self.refresh();
+        cx.notify();
+    }
+
+    /// The detail's footer: show another step of this turn.
+    pub fn select_step(&mut self, n: usize, cx: &mut Context<Self>) {
+        self.nav.select_step(n);
+        self.refresh();
+        cx.notify();
+    }
+
+    /// "展开" under folded output.
+    pub fn more_output(&mut self, cx: &mut Context<Self>) {
+        self.nav.more_output();
+        self.cache();
+        cx.notify();
+    }
+
     /// A click on an outline line: a turn, or a subagent, compaction or break inside one.
     pub fn click_outline(&mut self, i: usize, cx: &mut Context<Self>) {
         let Some(item) = self.outline.get(i).cloned() else { return };
@@ -382,12 +402,16 @@ fn kbd(k: &str, p: Palette) -> Div {
 }
 
 impl ReaderView {
-    fn top_bar(&self, p: Palette) -> Div {
+    fn top_bar(&self, p: Palette, cx: &mut Context<Self>) -> Div {
         let t = &self.theme;
         let m = &self.nav.model;
         let trail = self.nav.trail();
-        let tab = |name: &str, on: bool| {
+        let tab = |name: &'static str, page: Page| {
+            let on = self.nav.page == page;
             div()
+                .id(name)
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| this.show_page(page, cx)))
                 .h_full()
                 .flex()
                 .items_center()
@@ -437,14 +461,7 @@ impl ReaderView {
                         div().truncate().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(m.title.clone()),
                     ),
             )
-            .child(
-                div()
-                    .h_full()
-                    .flex()
-                    .gap(px(28.))
-                    .child(tab("对话", self.nav.page == Page::Convo))
-                    .child(tab("原文", self.nav.page == Page::Raw)),
-            )
+            .child(div().h_full().flex().gap(px(28.)).child(tab("对话", Page::Convo)).child(tab("原文", Page::Raw)))
     }
 
     fn outline(&self, p: Palette, cx: &mut Context<Self>) -> Div {
@@ -568,7 +585,7 @@ impl ReaderView {
             .child(div().w_full().max_w(px(self.theme.body_max)).h_full().px(px(40.)).child(list))
     }
 
-    fn detail(&self, p: Palette) -> Option<Stateful<Div>> {
+    fn detail(&self, p: Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let (turn_index, step, detail) = self.detail.as_ref()?;
         let turn_index = *turn_index;
         let t = &self.theme;
@@ -650,10 +667,20 @@ impl ReaderView {
                         out = out
                             .child(
                                 div()
+                                    .id("more-output")
                                     .my(px(6.))
                                     .font_family(t.sans.clone())
                                     .text_color(p.accent)
-                                    .child(format!("中间 {} 行已折叠", d.output_hidden_lines)),
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| this.more_output(cx)))
+                                    .child(if d.output_hidden_lines > OUTPUT_MORE_LINES {
+                                        format!(
+                                            "中间 {} 行已折叠 · 再显示 {OUTPUT_MORE_LINES} 行",
+                                            d.output_hidden_lines
+                                        )
+                                    } else {
+                                        format!("中间 {} 行已折叠 · 展开", d.output_hidden_lines)
+                                    }),
                             )
                             .child(d.output_tail.clone());
                     }
@@ -682,6 +709,35 @@ impl ReaderView {
             Err(e) if e.is_empty() => {}
             Err(e) => col = col.child(div().text_color(p.bad).child(format!("读不了这一步：{e}"))),
         }
+        // 上一步 / 下一步, with title and result (03 §2.4 item 6).
+        let (prev, next) = self.nav.neighbours();
+        let side = |s: Option<&StepVm>, label: &'static str, cx: &mut Context<Self>| {
+            let mut d = div().id(label).flex_1().min_w_0().flex().flex_col().gap(px(2.));
+            if let Some(s) = s {
+                let n = s.n;
+                let mut what = s.title.clone();
+                if let Some(o) = &s.outcome {
+                    what = format!("{what} · {o}");
+                }
+                d = d
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_step(n, cx)))
+                    .child(div().text_size(px(12.)).text_color(p.faint).child(format!("{label} · 第 {n} 步")))
+                    .child(failure_text(&what, p).text_size(px(13.)).text_color(p.muted));
+            }
+            d
+        };
+        col = col.child(
+            div()
+                .mt(px(8.))
+                .pt(px(14.))
+                .border_t_1()
+                .border_color(p.line)
+                .flex()
+                .gap(px(16.))
+                .child(side(prev, "上一步", cx))
+                .child(side(next, "下一步", cx)),
+        );
         Some(col)
     }
 
@@ -770,6 +826,7 @@ impl ReaderView {
             ("n p", "下一个 / 上一个值得看的地方"),
             ("o", "在原文里打开当前步骤"),
             ("v", "当前回合在按段 / 逐条之间切换"),
+            ("2  5", "对话页 / 原文页"),
             ("?", "帮助"),
         ];
         let mut card = div()
@@ -941,7 +998,7 @@ impl Render for ReaderView {
         let body = match self.nav.page {
             Page::Convo => {
                 let mut b = div().flex_1().flex().min_h_0().child(self.outline(p, cx)).child(self.convo(p, cx));
-                if let Some(d) = self.detail(p) {
+                if let Some(d) = self.detail(p, cx) {
                     b = b.child(d);
                 }
                 b
@@ -974,7 +1031,7 @@ impl Render for ReaderView {
                 }
             }))
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(p.sel))
-            .child(self.top_bar(p))
+            .child(self.top_bar(p, cx))
             .children(self.notice.clone().map(|n| {
                 div()
                     .flex_none()

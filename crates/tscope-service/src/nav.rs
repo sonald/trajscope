@@ -31,6 +31,9 @@ pub enum Action {
     OpenRaw,
     ToggleFlat,
     Help,
+    /// Tabs by number (03 §7): only 对话 (2) and 原文 (5) exist so far.
+    ShowConvo,
+    ShowRaw,
 }
 
 impl Action {
@@ -48,6 +51,8 @@ impl Action {
             "open_raw" => Action::OpenRaw,
             "toggle_flat" => Action::ToggleFlat,
             "help" => Action::Help,
+            "show_convo" => Action::ShowConvo,
+            "show_raw" => Action::ShowRaw,
             _ => return None,
         })
     }
@@ -144,6 +149,8 @@ pub struct ReaderNav {
     highlight: Option<usize>,
     history: Vec<Place>,
     keys: HashMap<String, Action>,
+    /// Extra output lines shown for this selection ("展开").
+    output_more: (Option<(usize, usize)>, usize),
 }
 
 impl ReaderNav {
@@ -165,6 +172,7 @@ impl ReaderNav {
             highlight: None,
             history: Vec::new(),
             keys: keymap(BUILTIN_KEYMAP).expect("built-in keymap"),
+            output_more: (None, 0),
         };
         nav.focus_first();
         nav
@@ -186,7 +194,44 @@ impl ReaderNav {
     }
 
     pub fn detail(&self) -> Option<io::Result<StepDetail>> {
-        self.selected_step().map(|s| step_detail(&self.traj, s.seq))
+        let more = if self.output_more.0 == self.opts.selected { self.output_more.1 } else { 0 };
+        self.selected_step().map(|s| step_detail(&self.traj, s.seq, more))
+    }
+
+    /// "展开" under folded output: show more of the selected step's output.
+    pub fn more_output(&mut self) {
+        if self.output_more.0 != self.opts.selected {
+            self.output_more = (self.opts.selected, 0);
+        }
+        self.output_more.1 += crate::detail::OUTPUT_MORE_LINES;
+    }
+
+    /// The steps before and after the selected one in its turn (the detail's footer).
+    pub fn neighbours(&self) -> (Option<&StepVm>, Option<&StepVm>) {
+        let Some((ti, n)) = self.opts.selected else { return (None, None) };
+        let Some(t) = self.model.turns.iter().find(|t| t.index == ti) else { return (None, None) };
+        let steps = crate::reader::steps_in(t);
+        let Some(at) = steps.iter().position(|s| s.n == n) else { return (None, None) };
+        (at.checked_sub(1).map(|i| steps[i]), steps.get(at + 1).copied())
+    }
+
+    /// Select step `n` of the turn on screen, opening the round and segment it is in.
+    pub fn select_step(&mut self, n: usize) {
+        if let Some(index) = self.current().map(|t| t.index) {
+            self.select(index, n);
+        }
+    }
+
+    /// A click on a tab, or its number key.
+    pub fn show_page(&mut self, page: Page) {
+        match (self.page, page) {
+            (Page::Convo, Page::Raw) => {
+                self.push();
+                self.page = Page::Raw;
+            }
+            (Page::Raw, Page::Convo) => self.back(),
+            _ => {}
+        }
     }
 
     /// The 原文 page: the selected step, else the focused step, else the turn's prompt.
@@ -235,12 +280,7 @@ impl ReaderNav {
             Action::NextTurn => self.go_turn(Some(self.turn + 1)),
             Action::NextHighlight => self.jump_highlight(1),
             Action::PrevHighlight => self.jump_highlight(-1),
-            Action::OpenRaw => {
-                if self.page == Page::Convo {
-                    self.push();
-                    self.page = Page::Raw;
-                }
-            }
+            Action::OpenRaw => self.show_page(Page::Raw),
             Action::ToggleFlat => {
                 if let Some(index) = self.current().map(|t| t.index) {
                     if !self.opts.flat_turns.remove(&index) {
@@ -250,6 +290,8 @@ impl ReaderNav {
                 }
             }
             Action::Help => self.help = !self.help,
+            Action::ShowConvo => self.show_page(Page::Convo),
+            Action::ShowRaw => self.show_page(Page::Raw),
         }
     }
 
@@ -336,6 +378,9 @@ impl ReaderNav {
 
     /// Select a step, and keep its round and segment open after the selection moves on.
     fn select(&mut self, turn_index: usize, n: usize) {
+        if self.opts.selected != Some((turn_index, n)) {
+            self.output_more = (None, 0);
+        }
         self.opts.selected = Some((turn_index, n));
         self.model = build(&self.traj, &self.rules, &self.opts);
         if let Some(t) = self.model.turns.iter().find(|t| t.index == turn_index) {
@@ -420,6 +465,7 @@ impl ReaderNav {
                 self.page = l.page;
                 self.focus = l.focus;
                 self.highlight = l.highlight;
+                self.output_more = (None, 0);
             }
         }
     }
@@ -445,6 +491,7 @@ impl ReaderNav {
             entered: format!("子代理 {title}"),
         };
         self.history.push(Place::Up(Box::new(up)));
+        self.output_more = (None, 0);
         self.focus_first();
     }
 
