@@ -6,7 +6,8 @@
 #   scripts/bench.sh reader_open      open the 6000-step session: core, then the desktop app's
 #                                     first frame (needs a desktop: DISPLAY or WAYLAND_DISPLAY)
 #   scripts/bench.sh reader_scroll    desktop app scrolls one 6000-step turn for 20 s; run it at
-#                                     your desk with the window in front (≥ 60 fps, aim 120)
+#                                     a lit monitor (≥ 60 fps, aim 120); the window draws at full
+#                                     rate even unfocused, and the report counts inactive_frames
 set -euo pipefail
 cd "$(dirname "$0")/.."
 what="${1:-reader_open}"

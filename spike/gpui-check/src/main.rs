@@ -28,6 +28,7 @@ struct Check {
     over_33ms: u32,
     seconds: u64,
     done: bool,
+    inactive: u32,
 }
 
 fn rss_kb() -> u64 {
@@ -52,6 +53,7 @@ impl Render for Check {
         }
         self.last = Some(now);
         self.frames += 1;
+        if !window.is_window_active() { self.inactive += 1; }
         let elapsed = self.started.elapsed();
         if !self.dark && elapsed > Duration::from_secs(self.seconds / 2) { self.dark = true; }
         if elapsed < Duration::from_secs(self.seconds) {
@@ -61,9 +63,9 @@ impl Render for Check {
             self.done = true;
             let secs = elapsed.as_secs_f64() - self.first_frame.unwrap().as_secs_f64();
             let report = format!(
-                "frames={} seconds={:.2} fps={:.1} worst_frame_ms={:.1} frames_over_16.7ms={} frames_over_33ms={} first_frame_ms={:.0} rss_mb={:.0}\n",
+                "frames={} seconds={:.2} fps={:.1} worst_frame_ms={:.1} frames_over_16.7ms={} frames_over_33ms={} first_frame_ms={:.0} rss_mb={:.0} inactive_frames={}\n",
                 self.frames, secs, self.frames as f64 / secs, self.worst.as_secs_f64() * 1000.0,
-                self.over_16ms, self.over_33ms, self.first_frame.unwrap().as_secs_f64() * 1000.0, rss_kb() as f64 / 1024.0);
+                self.over_16ms, self.over_33ms, self.first_frame.unwrap().as_secs_f64() * 1000.0, rss_kb() as f64 / 1024.0, self.inactive);
             print!("{report}");
             std::fs::write("result.txt", report).ok();
             cx.quit();
@@ -106,12 +108,19 @@ fn main() {
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
-        let opts = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+        // GPUI caps an unfocused window at 30 fps; a window started over SSH never gets focus.
+        // FULL_RATE=0 keeps that cap, to see what an unfocused window gets.
+        let full_rate = std::env::var("FULL_RATE").map_or(true, |v| v != "0");
+        let opts = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            inactive_frame_interval: if full_rate { None } else { WindowOptions::default().inactive_frame_interval },
+            ..Default::default()
+        };
         gpui_kit::open_window(opts, cx, move |_, cx| {
             cx.new(|_| Check {
                 list: ListState::new(ROWS, ListAlignment::Top, px(400.)),
                 dark: false, started, first_frame: None, frames: 0, last: None,
-                worst: Duration::ZERO, over_16ms: 0, over_33ms: 0, seconds, done: false,
+                worst: Duration::ZERO, over_16ms: 0, over_33ms: 0, seconds, done: false, inactive: 0,
             })
         }).detach();
     });

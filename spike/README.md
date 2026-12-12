@@ -64,7 +64,7 @@ uv run --no-project --with duckdb python -I spike/duckdb-ingest/bench_claude_jso
 - 能编译（Rust 1.100.0；1.99.1 不行，gpui-pre 0.3.16 用了 `std::mem::DropGuard`）；
 - 能开窗口，Vulkan 选中 Intel(R) Graphics (ARL)；
 - 截图里中文显示正确（浅色）；首帧 642 ms，内存 172 MB；
-- **帧率没测成**：窗口不在你眼前时合成器把它限到约 1 fps（11.4 秒 16 帧）。要你坐在桌面前跑一次脚本，深浅色切换也要你看。
+- **帧率**：最早测到约 1 fps（11.4 秒 16 帧），是显示器在省电状态里关着。12-12 远程唤醒显示器后是 30 fps，原因是 GPUI 默认把没焦点的窗口限到 33.3 ms 一帧（`WindowOptions::inactive_frame_interval`），从 SSH 开的窗口拿不到焦点。spike 里关掉这个限速后 **75.2 fps**（屏幕 75 Hz），最慢一帧 14 ms；保留限速是 30.7 fps。深浅色切换的效果还要你看。
 - 链接时找不到 `libxkbcommon-x11.so`（只有 `.so.0`），脚本在 `target/linklibs` 里建软链接绕过，没改系统。
 
 ## 5. store-check：Parquet + DuckDB + SQLite（05 P0-3）

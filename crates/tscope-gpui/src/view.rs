@@ -41,6 +41,8 @@ pub struct Measure {
     scroll_from: Option<Instant>,
     last: Option<Instant>,
     frames: u32,
+    /// Frames drawn while the window was not the active one (a window started over SSH never gets focus).
+    inactive: u32,
     worst: Duration,
     over_16: u32,
     over_33: u32,
@@ -71,6 +73,7 @@ impl Measure {
             scroll_from: None,
             last: None,
             frames: 0,
+            inactive: 0,
             worst: Duration::ZERO,
             over_16: 0,
             over_33: 0,
@@ -163,6 +166,7 @@ impl ReaderView {
         }
         m.last = Some(now);
         m.frames += 1;
+        m.inactive += u32::from(!window.is_window_active());
         if now - from < scroll {
             self.list.scroll_by(px(9.));
             window.request_animation_frame();
@@ -170,7 +174,7 @@ impl ReaderView {
             let secs = (now - from).as_secs_f64();
             let cpu = (cpu_time() - m.cpu_from).as_secs_f64();
             let report = format!(
-                "first_frame_ms={:.1} rows={} frames={} seconds={secs:.2} fps={:.1} worst_frame_ms={:.1} frames_over_16.7ms={} frames_over_33ms={} cpu_ms_per_frame={:.1} cpu_percent={:.0}\n",
+                "first_frame_ms={:.1} rows={} frames={} seconds={secs:.2} fps={:.1} worst_frame_ms={:.1} frames_over_16.7ms={} frames_over_33ms={} cpu_ms_per_frame={:.1} cpu_percent={:.0} inactive_frames={}\n",
                 m.first.unwrap().as_secs_f64() * 1e3,
                 self.rows.len(),
                 m.frames,
@@ -179,7 +183,8 @@ impl ReaderView {
                 m.over_16,
                 m.over_33,
                 cpu * 1e3 / m.frames.max(1) as f64,
-                cpu / secs * 100.0
+                cpu / secs * 100.0,
+                m.inactive
             );
             std::fs::write(&m.report, report).ok();
             self.measure = None;

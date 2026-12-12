@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # P0-2：在你的桌面会话里跑一次 GPUI 验证。窗口会自己滚动 20 秒、半程切深色，然后关掉，
-# 结果写到 spike/gpui-check/result.txt。请在窗口打开期间不要切走（被遮住时合成器会降帧）。
+# 结果写到 spike/gpui-check/result.txt。显示器要亮着（省电关屏时只有约 1 fps）。GPUI 默认把没焦点的窗口限到 30 fps，spike 里关了这个限速；FULL_RATE=0 保留它。
 set -eu
 cd "$(dirname "$0")/../spike/gpui-check"
 mkdir -p target/linklibs

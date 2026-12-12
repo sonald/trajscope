@@ -57,6 +57,7 @@ fn main() -> anyhow::Result<()> {
         std::env::var("TSCOPE_KEYS").map(|s| s.split_whitespace().map(str::to_string).collect()).unwrap_or_default();
     let quit_after = std::env::var("TSCOPE_QUIT_AFTER").ok().and_then(|s| s.parse::<f64>().ok());
     let title = nav.model.title.clone();
+    let measuring = std::env::var_os("TSCOPE_REPORT").is_some();
     let measure = std::env::var_os("TSCOPE_REPORT").map(|r| {
         let scroll =
             std::env::var("TSCOPE_SCROLL_SECS").ok().and_then(|s| s.parse::<f64>().ok()).map(Duration::from_secs_f64);
@@ -74,6 +75,9 @@ fn main() -> anyhow::Result<()> {
                 title: Some(format!("{title} · TrajScope").into()),
                 ..Default::default()
             }),
+            // GPUI draws an unfocused window at 30 fps at most. A window started over SSH never gets
+            // focus, so when measuring, draw at full rate as the focused window at the desk would.
+            inactive_frame_interval: if measuring { None } else { WindowOptions::default().inactive_frame_interval },
             ..Default::default()
         };
         gpui_kit::open_window(opts, cx, move |window, cx| {

@@ -7674,6 +7674,7 @@ dependencies = [
  "fixtures-gen",
  "gpui-kit",
  "gpui-pre",
+ "libc",
  "serde_json",
  "tempfile",
  "tscope-model",
