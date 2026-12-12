@@ -29,6 +29,56 @@ pub struct StepDetail {
     pub exit_code: Option<i32>,
     pub call: Span,
     pub result: Option<Span>,
+    /// The whole decoded output.
+    pub output_text: String,
+    /// Whether the result's `content` is one string (a scalar: its decoded value can be copied).
+    pub output_is_string: bool,
+    /// The call's `input` and the result's `content` exactly as written in the file (原始写法).
+    pub input_literal: String,
+    pub output_literal: String,
+    /// The two lines themselves.
+    pub call_line: String,
+    pub result_line: Option<String>,
+}
+
+/// One entry of the 复制 menu (03 §8 C2): what it copies and the text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CopyItem {
+    pub label: String,
+    pub text: String,
+}
+
+/// What can be copied from a step. Lines and JSON subtrees are source bytes; decoded values
+/// only for strings. Nested JSON ("解析后") is not offered yet.
+pub fn copy_items(d: &StepDetail) -> Vec<CopyItem> {
+    let mut out = Vec::new();
+    let mut add = |label: &str, text: &str| {
+        if !text.is_empty() {
+            out.push(CopyItem { label: label.to_string(), text: text.to_string() });
+        }
+    };
+    if let Some(c) = &d.command {
+        add("命令（解码值）", c);
+    }
+    add("输入（JSON 子树，原文）", &d.input_literal);
+    if d.output_is_string {
+        add("输出（解码值）", &d.output_text);
+    } else {
+        add("输出（解码后的文本）", &d.output_text);
+    }
+    add("输出（JSON 子树，原文）", &d.output_literal);
+    add("调用这一行（原文）", &d.call_line);
+    if let Some(r) = &d.result_line {
+        add("结果这一行（原文）", r);
+    }
+    out
+}
+
+/// The value at `pointer` in `line`, as written.
+fn literal(line: &[u8], pointer: &str) -> String {
+    tscope_payload::record::locate(line, pointer)
+        .map(|(a, b)| String::from_utf8_lossy(&line[a..b]).into_owned())
+        .unwrap_or_default()
 }
 
 /// Read the call and its result back from the file. `more` folded lines are shown after the
@@ -37,15 +87,18 @@ pub fn step_detail(t: &Trajectory, seq: u32, more: usize) -> io::Result<StepDeta
     let path = Path::new(&t.path);
     let ev = t.events.get(seq as usize).ok_or_else(|| io::Error::other("no such event"))?;
     let EventKind::ToolCall(call) = &ev.kind else { return Err(io::Error::other("not a tool call")) };
-    let record: Value =
-        serde_json::from_slice(&read_at(path, ev.span.offset, ev.span.len)?).map_err(io::Error::other)?;
-    let input = record
+    let call_bytes = read_at(path, ev.span.offset, ev.span.len)?;
+    let record: Value = serde_json::from_slice(&call_bytes).map_err(io::Error::other)?;
+    let block_at = record
         .pointer("/message/content")
         .and_then(Value::as_array)
-        .and_then(|blocks| blocks.iter().find(|b| b.get("id").and_then(Value::as_str) == Some(call.id.as_str())))
-        .and_then(|b| b.get("input"))
+        .and_then(|blocks| blocks.iter().position(|b| b.get("id").and_then(Value::as_str) == Some(call.id.as_str())));
+    let input = block_at
+        .and_then(|i| record.pointer(&format!("/message/content/{i}/input")))
         .map(|v| serde_json::to_string_pretty(v).unwrap_or_default())
         .unwrap_or_default();
+    let input_literal =
+        block_at.map(|i| literal(&call_bytes, &format!("/message/content/{i}/input"))).unwrap_or_default();
     let mut d = StepDetail {
         name: call.name.clone(),
         command: call.command.clone(),
@@ -58,20 +111,25 @@ pub fn step_detail(t: &Trajectory, seq: u32, more: usize) -> io::Result<StepDeta
         exit_code: None,
         call: ev.span,
         result: None,
+        output_text: String::new(),
+        output_is_string: false,
+        input_literal,
+        output_literal: String::new(),
+        call_line: String::from_utf8_lossy(&call_bytes).into_owned(),
+        result_line: None,
     };
     if let Some(r) = &call.result {
         d.result = Some(r.span);
         d.is_error = r.is_error;
         d.exit_code = r.exit_code;
-        let rec: Value =
-            serde_json::from_slice(&read_at(path, r.span.offset, r.span.len)?).map_err(io::Error::other)?;
-        let text = rec
-            .pointer("/message/content")
-            .and_then(Value::as_array)
-            .and_then(|blocks| {
-                blocks.iter().find(|b| b.get("tool_use_id").and_then(Value::as_str) == Some(call.id.as_str()))
-            })
-            .and_then(|b| b.get("content"))
+        let bytes = read_at(path, r.span.offset, r.span.len)?;
+        let rec: Value = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        let at = rec.pointer("/message/content").and_then(Value::as_array).and_then(|blocks| {
+            blocks.iter().position(|b| b.get("tool_use_id").and_then(Value::as_str) == Some(call.id.as_str()))
+        });
+        let content = at.and_then(|i| rec.pointer(&format!("/message/content/{i}/content")));
+        d.output_is_string = matches!(content, Some(Value::String(_)));
+        let text = content
             .map(|c| match c {
                 Value::String(s) => s.clone(),
                 Value::Array(parts) => {
@@ -80,6 +138,8 @@ pub fn step_detail(t: &Trajectory, seq: u32, more: usize) -> io::Result<StepDeta
                 _ => String::new(),
             })
             .unwrap_or_default();
+        d.output_literal = at.map(|i| literal(&bytes, &format!("/message/content/{i}/content"))).unwrap_or_default();
+        d.result_line = Some(String::from_utf8_lossy(&bytes).into_owned());
         d.output_bytes = text.len();
         let lines: Vec<&str> = text.lines().collect();
         let head = OUTPUT_HEAD_LINES + more;
@@ -88,8 +148,9 @@ pub fn step_detail(t: &Trajectory, seq: u32, more: usize) -> io::Result<StepDeta
             d.output_tail = lines[lines.len() - OUTPUT_TAIL_LINES..].join("\n");
             d.output_hidden_lines = lines.len() - head - OUTPUT_TAIL_LINES;
         } else {
-            d.output_head = text;
+            d.output_head = text.clone();
         }
+        d.output_text = text;
     }
     Ok(d)
 }

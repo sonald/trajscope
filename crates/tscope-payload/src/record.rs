@@ -137,6 +137,25 @@ fn walk(
     }
 }
 
+/// Byte range of the value at a JSON Pointer (RFC 6901, indices from 0) inside one line: the
+/// value exactly as written in the file, escapes and all (03 §8 C2: copy source bytes).
+pub fn locate(bytes: &[u8], pointer: &str) -> Option<(usize, usize)> {
+    let parsed = parse_json(bytes).ok()?;
+    let mut id = parsed.root();
+    if !pointer.is_empty() {
+        for seg in pointer.strip_prefix('/')?.split('/') {
+            let seg = seg.replace("~1", "/").replace("~0", "~");
+            id = *parsed.node(id).children.iter().find(|&&c| match &parsed.node(c).locator {
+                ChildLocator::ArrayIndex(i) => seg.parse() == Ok(*i),
+                ChildLocator::ObjectKey { key, .. } => *key == seg,
+                ChildLocator::Root => false,
+            })?;
+        }
+    }
+    let span = parsed.node(id).span;
+    Some((span.start, span.end))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,6 +182,18 @@ mod tests {
         assert_eq!(rows[2].preview, "[1]");
         assert_eq!(rows[5].preview, "hi");
         assert_eq!(&line[rows[5].start..rows[5].end], br#""hi""#);
+    }
+
+    #[test]
+    fn locate_gives_the_bytes_as_written() {
+        let line = br#"{"m":{"c":[{"t":"a\nb","u":"\u4e2d"}]},"a/b":[1, 2]}"#;
+        let at = |p: &str| locate(line, p).map(|(s, e)| std::str::from_utf8(&line[s..e]).unwrap().to_string());
+        assert_eq!(at("/m/c/0/t").as_deref(), Some(r#""a\nb""#));
+        assert_eq!(at("/m/c/0/u").as_deref(), Some(r#""\u4e2d""#));
+        assert_eq!(at("/a~1b").as_deref(), Some("[1, 2]"));
+        assert_eq!(at("").map(|s| s.len()), Some(line.len()));
+        assert_eq!(at("/m/c/1"), None);
+        assert_eq!(at("/nope"), None);
     }
 
     #[test]

@@ -295,3 +295,41 @@ fn every_turn_in_every_fixture_builds() {
         }
     }
 }
+
+/// 03 §8 C1/C2: the literal form is the file's bytes (escapes kept); decoded values only for
+/// strings; lines and subtrees copy source bytes.
+#[test]
+fn literal_forms_and_copy_items() {
+    let mut s = Session::new("c", "/w", START);
+    s.prompt("看一下");
+    s.bash("printf 'a\\tb'", "Tab", "第一行\n\"引号\"\n", 0);
+    let o = write(vec![Fixture { path: "c.jsonl".into(), body: s.finish() }]);
+    let t = open_one(&o, "c.jsonl");
+    let seq = t.events.iter().find(|e| matches!(e.kind, tscope_model::EventKind::ToolCall(_))).unwrap().seq;
+    let d = step_detail(&t, seq, 0).unwrap();
+    assert!(d.output_is_string);
+    assert_eq!(d.output_text, "第一行\n\"引号\"\n");
+    // As written: one JSON string with its escapes, cut from the line itself.
+    assert!(d.output_literal.starts_with('"') && d.output_literal.contains(r#"\n\"引号\""#), "{}", d.output_literal);
+    assert!(d.result_line.as_ref().unwrap().contains(&d.output_literal));
+    assert!(d.input_literal.starts_with('{') && d.call_line.contains(&d.input_literal));
+    assert!(d.input_literal.contains(r#"a\\tb"#), "{}", d.input_literal);
+    let items = tscope_service::detail::copy_items(&d);
+    let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "命令（解码值）",
+            "输入（JSON 子树，原文）",
+            "输出（解码值）",
+            "输出（JSON 子树，原文）",
+            "调用这一行（原文）",
+            "结果这一行（原文）"
+        ]
+    );
+    assert_eq!(items[0].text, "printf 'a\\tb'");
+    // The source line is the file's bytes, not a re-serialisation.
+    let file = std::fs::read(o.root.join("c.jsonl")).unwrap();
+    let span = d.call;
+    assert_eq!(items[4].text.as_bytes(), &file[span.offset as usize..span.offset as usize + span.len as usize]);
+}

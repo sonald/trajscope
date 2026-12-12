@@ -10,7 +10,7 @@ use serde::Serialize;
 use tscope_model::{Trajectory, TurnOrigin};
 
 use crate::activity::Rules;
-use crate::detail::{RawView, StepDetail, raw_view, step_detail};
+use crate::detail::{CopyItem, RawView, StepDetail, copy_items, raw_view, step_detail};
 use crate::dump::DumpOpts;
 use crate::reader::{Block, NoteKind, ReaderModel, ReaderOpts, StepStatus, StepVm, TurnVm, build, duration_text};
 
@@ -34,6 +34,8 @@ pub enum Action {
     /// Tabs by number (03 §7): only 对话 (2) and 原文 (5) exist so far.
     ShowConvo,
     ShowRaw,
+    /// The 复制 menu of the selected step (03 §7 `c`).
+    CopyMenu,
 }
 
 impl Action {
@@ -53,6 +55,7 @@ impl Action {
             "help" => Action::Help,
             "show_convo" => Action::ShowConvo,
             "show_raw" => Action::ShowRaw,
+            "copy_menu" => Action::CopyMenu,
             _ => return None,
         })
     }
@@ -75,6 +78,19 @@ pub fn keymap(toml_text: &str) -> Result<HashMap<String, Action>, String> {
 pub enum Page {
     Convo,
     Raw,
+}
+
+/// How the detail shows a step's fields (03 §8 C1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// 渲染: the command, the output folded to head and tail.
+    #[default]
+    Rendered,
+    /// 源文本: the decoded input as JSON and the decoded output.
+    Source,
+    /// 原始写法: the input and output exactly as written in the file, escapes and all.
+    Literal,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -151,6 +167,11 @@ pub struct ReaderNav {
     keys: HashMap<String, Action>,
     /// Extra output lines shown for this selection ("展开").
     output_more: (Option<(usize, usize)>, usize),
+    pub mode: Mode,
+    /// The 复制 menu is open: number keys pick an entry.
+    pub copy_menu: bool,
+    /// Text the front end should put on the clipboard, once.
+    copied: Option<CopyItem>,
 }
 
 impl ReaderNav {
@@ -173,6 +194,9 @@ impl ReaderNav {
             history: Vec::new(),
             keys: keymap(BUILTIN_KEYMAP).expect("built-in keymap"),
             output_more: (None, 0),
+            mode: Mode::default(),
+            copy_menu: false,
+            copied: None,
         };
         nav.focus_first();
         nav
@@ -196,6 +220,39 @@ impl ReaderNav {
     pub fn detail(&self) -> Option<io::Result<StepDetail>> {
         let more = if self.output_more.0 == self.opts.selected { self.output_more.1 } else { 0 };
         self.selected_step().map(|s| step_detail(&self.traj, s.seq, more))
+    }
+
+    /// What the 复制 menu offers for the selected step.
+    pub fn copy_items(&self) -> Vec<CopyItem> {
+        match self.detail() {
+            Some(Ok(d)) => copy_items(&d),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Pick entry `i` of the 复制 menu; the front end takes it with [`ReaderNav::take_copied`].
+    pub fn copy(&mut self, i: usize) {
+        if let Some(item) = self.copy_items().into_iter().nth(i) {
+            self.copied = Some(item);
+            self.copy_menu = false;
+        }
+    }
+
+    pub fn take_copied(&mut self) -> Option<CopyItem> {
+        self.copied.take()
+    }
+
+    /// The 复制 ▾ button.
+    pub fn toggle_copy_menu(&mut self) {
+        if self.copy_menu {
+            self.copy_menu = false;
+        } else {
+            self.act(Action::CopyMenu);
+        }
+    }
+
+    pub fn set_mode(&mut self, m: Mode) {
+        self.mode = m;
     }
 
     /// "展开" under folded output: show more of the selected step's output.
@@ -251,6 +308,17 @@ impl ReaderNav {
 
     /// Handle a key by its name. Returns false for keys the reader does not use.
     pub fn key(&mut self, key: &str) -> bool {
+        if self.copy_menu {
+            // The menu takes the keys while it is open: a number copies, Esc or c closes.
+            match key {
+                "escape" | "c" => self.copy_menu = false,
+                _ => match key.parse::<usize>() {
+                    Ok(i) if i >= 1 => self.copy(i - 1),
+                    _ => return false,
+                },
+            }
+            return true;
+        }
         match self.keys.get(key).copied() {
             Some(a) => {
                 self.act(a);
@@ -292,6 +360,7 @@ impl ReaderNav {
             Action::Help => self.help = !self.help,
             Action::ShowConvo => self.show_page(Page::Convo),
             Action::ShowRaw => self.show_page(Page::Raw),
+            Action::CopyMenu => self.copy_menu = self.selected().is_some() && self.page == Page::Convo,
         }
     }
 
@@ -380,6 +449,7 @@ impl ReaderNav {
     fn select(&mut self, turn_index: usize, n: usize) {
         if self.opts.selected != Some((turn_index, n)) {
             self.output_more = (None, 0);
+            self.copy_menu = false;
         }
         self.opts.selected = Some((turn_index, n));
         self.model = build(&self.traj, &self.rules, &self.opts);
@@ -404,6 +474,7 @@ impl ReaderNav {
         }
         self.turn = to;
         self.opts.selected = None;
+        self.copy_menu = false;
         self.rebuild();
         self.focus_first();
     }

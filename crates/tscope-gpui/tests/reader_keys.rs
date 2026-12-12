@@ -206,3 +206,31 @@ fn tabs_footer_and_more_output(cx: &mut TestAppContext) {
     view.update(cx, |v, cx| v.more_output(cx));
     assert_eq!(view.read_with(cx, |v, _| v.nav.selected()), Some((1, 3)));
 }
+
+/// c opens the 复制 menu, a number copies that entry to the clipboard; the mode switch only
+/// changes how the detail is drawn.
+#[gpui::test]
+fn copy_menu_writes_the_clipboard(cx: &mut TestAppContext) {
+    use tscope_service::nav::Mode;
+    let dir = tempfile::tempdir().unwrap();
+    fixtures_gen::write_all(dir.path(), &fixtures_gen::basic()).unwrap();
+    let nav = ReaderNav::new(open(&dir.path().join("basic.jsonl")).unwrap(), false, 0);
+    let theme = Rc::new(Theme::load(&[]));
+    let (view, cx) = cx.add_window_view(|window, cx| ReaderView::new(nav, theme, Some(false), window, cx));
+    cx.simulate_keystrokes("enter j j enter c");
+    let items = view.read_with(cx, |v, _| {
+        assert!(v.nav.copy_menu);
+        v.nav.copy_items()
+    });
+    cx.simulate_keystrokes("3");
+    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()), Some(items[2].text.clone()));
+    view.read_with(cx, |v, _| {
+        assert!(!v.nav.copy_menu);
+        assert_eq!(v.copied(), Some(format!("已复制：{}", items[2].label).as_str()));
+    });
+    for m in [Mode::Literal, Mode::Source, Mode::Rendered] {
+        view.update(cx, |v, cx| v.set_mode(m, cx));
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |v, _| v.nav.mode), m);
+    }
+}

@@ -164,7 +164,7 @@ fn walk_keys(t: &Trajectory, subagent: bool, presses: &mut usize, panics: &mut u
         let mut nav = tscope_service::nav::ReaderNav::new(t, subagent, 0);
         let mut n = 0usize;
         for _ in 0..nav.model.turns.len() {
-            for k in "enter j enter j j o backspace k escape v j enter escape v n p".split(' ') {
+            for k in "enter j enter c 2 c 9 escape j j o backspace k escape v j enter escape v n p".split(' ') {
                 nav.key(k);
                 let _ = nav.rows();
                 if k == "o" {
@@ -243,6 +243,41 @@ fn walk_subagents(t: &Trajectory, entered: &mut usize, bad_back: &mut usize, pan
     }
 }
 
+/// For every tool call: the literal input and output (03 §8 C1) must be slices of their lines
+/// and parse back to the decoded values. Counts calls checked and ones that do not. Shows
+/// nothing.
+fn check_literals(t: &Trajectory, checked: &mut usize, bad: &mut usize) {
+    use serde_json::Value;
+    let parse = |s: &str| serde_json::from_str::<Value>(s).ok();
+    for e in &t.events {
+        if !matches!(e.kind, tscope_model::EventKind::ToolCall(_)) {
+            continue;
+        }
+        *checked += 1;
+        let Ok(d) = tscope_service::detail::step_detail(t, e.seq, 0) else {
+            *bad += 1;
+            continue;
+        };
+        let input_ok = if d.input.is_empty() {
+            d.input_literal.is_empty()
+        } else {
+            d.call_line.contains(&d.input_literal)
+                && parse(&d.input_literal).is_some()
+                && parse(&d.input_literal) == parse(&d.input)
+        };
+        let output_ok = match &d.result_line {
+            None => d.output_literal.is_empty(),
+            Some(line) => {
+                line.contains(&d.output_literal)
+                    && (!d.output_is_string || parse(&d.output_literal) == Some(Value::String(d.output_text.clone())))
+            }
+        };
+        if !(input_ok && output_ok) {
+            *bad += 1;
+        }
+    }
+}
+
 /// Build the reader for one trajectory, default and all-flat, and check it against the counts.
 fn verify_reader(t: &Trajectory, subagent: bool, turns: &mut usize, bad: &mut usize) {
     let rules = Rules::builtin();
@@ -264,6 +299,7 @@ fn check(root: &Path) -> Result<ExitCode> {
     let (mut raw, mut turns, mut bad_turns) = (0usize, 0usize, 0usize);
     let (mut presses, mut panics) = (0usize, 0usize);
     let (mut entered, mut bad_back) = (0usize, 0usize);
+    let (mut literals, mut bad_literals) = (0usize, 0usize);
     let mut add = |c: &IngestCounts| {
         total.lines += c.lines;
         total.records += c.records;
@@ -292,6 +328,7 @@ fn check(root: &Path) -> Result<ExitCode> {
         verify_reader(&t, false, &mut turns, &mut bad_turns);
         walk_keys(&t, false, &mut presses, &mut panics);
         walk_subagents(&t, &mut entered, &mut bad_back, &mut panics);
+        check_literals(&t, &mut literals, &mut bad_literals);
         for (s, path) in t.subagents.iter().zip(claude_code::subagent_files(f)) {
             subagents += 1;
             events += s.trajectory.events.len();
@@ -302,6 +339,7 @@ fn check(root: &Path) -> Result<ExitCode> {
             add(&s.trajectory.counts);
             verify_reader(&s.trajectory, true, &mut turns, &mut bad_turns);
             walk_keys(&s.trajectory, true, &mut presses, &mut panics);
+            check_literals(&s.trajectory, &mut literals, &mut bad_literals);
         }
     }
     println!("会话文件 {sessions}，子代理文件 {subagents}，事件 {events}");
@@ -316,8 +354,14 @@ fn check(root: &Path) -> Result<ExitCode> {
     println!("阅读器：建了 {turns} 个回合（默认和逐条各一遍），步骤号或段数、轮数不对的 {bad_turns} 个");
     println!("按键脚本：每个回合按一遍，共 {presses} 次按键，崩溃 {panics} 次");
     println!("子代理：从步骤进入 {entered} 次，按 Backspace 没回到原处的 {bad_back} 次");
-    let ok =
-        bad == 0 && total.conserved() && raw == total.lines as usize && bad_turns == 0 && panics == 0 && bad_back == 0;
+    println!("原始写法：查了 {literals} 个工具调用，切出的字节不在原行里或解析后对不上的 {bad_literals} 个");
+    let ok = bad == 0
+        && total.conserved()
+        && raw == total.lines as usize
+        && bad_turns == 0
+        && panics == 0
+        && bad_back == 0
+        && bad_literals == 0;
     println!("守恒：{}", if ok { "是" } else { "否" });
     if bad > 0 {
         println!("不守恒或读不了的文件 {bad} 个");

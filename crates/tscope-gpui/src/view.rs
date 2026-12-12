@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use tscope_model::TurnOrigin;
+use tscope_service::detail::CopyItem;
 use tscope_service::detail::{OUTPUT_MORE_LINES, RawView, StepDetail};
-use tscope_service::nav::{OutlineItem, OutlineKind, Page, ReaderNav, Row, RowKind};
+use tscope_service::nav::{Mode, OutlineItem, OutlineKind, Page, ReaderNav, Row, RowKind};
 use tscope_service::reader::{StepVm, duration_text};
 
 use crate::theme::{Palette, Theme};
@@ -28,6 +29,9 @@ pub struct ReaderView {
     detail: Option<(usize, StepVm, Result<StepDetail, String>)>,
     raw: Option<Result<RawView, String>>,
     outline: Rc<Vec<OutlineItem>>,
+    /// The 复制 menu's entries while it is open, and what was copied last.
+    copy_items: Vec<CopyItem>,
+    copied: Option<String>,
     /// How many subagents deep the list shows, and the scroll position of each level above.
     depth: usize,
     scrolls: Vec<ListOffset>,
@@ -136,6 +140,8 @@ impl ReaderView {
             detail: None,
             raw: None,
             outline: Rc::new(Vec::new()),
+            copy_items: Vec::new(),
+            copied: None,
             depth: 0,
             scrolls: Vec::new(),
             notice: None,
@@ -215,9 +221,42 @@ impl ReaderView {
         let used = self.nav.key(key);
         if used {
             self.refresh();
+            self.flush_copy(cx);
             cx.notify();
         }
         used
+    }
+
+    /// Put what the 复制 menu picked on the clipboard.
+    fn flush_copy(&mut self, cx: &mut Context<Self>) {
+        if let Some(item) = self.nav.take_copied() {
+            cx.write_to_clipboard(ClipboardItem::new_string(item.text));
+            self.copied = Some(format!("已复制：{}", item.label));
+        } else if self.nav.selected().is_none() {
+            self.copied = None;
+        }
+    }
+
+    pub fn copied(&self) -> Option<&str> {
+        self.copied.as_deref()
+    }
+
+    pub fn set_mode(&mut self, m: Mode, cx: &mut Context<Self>) {
+        self.nav.set_mode(m);
+        cx.notify();
+    }
+
+    pub fn toggle_copy_menu(&mut self, cx: &mut Context<Self>) {
+        self.nav.toggle_copy_menu();
+        self.cache();
+        cx.notify();
+    }
+
+    pub fn copy(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.nav.copy(i);
+        self.cache();
+        self.flush_copy(cx);
+        cx.notify();
     }
 
     fn refresh(&mut self) {
@@ -293,6 +332,7 @@ impl ReaderView {
             _ => None,
         };
         self.outline = Rc::new(self.nav.outline());
+        self.copy_items = if self.nav.copy_menu { self.nav.copy_items() } else { Vec::new() };
         self.raw = match self.nav.page {
             Page::Raw => self.nav.raw().map(|r| r.map_err(|e| e.to_string())),
             Page::Convo => None,
@@ -635,6 +675,87 @@ impl ReaderView {
             facts.push(duration_text(d));
         }
         col = col.child(failure_text(&facts.join(" · "), p).text_size(px(t.small)).text_color(p.muted));
+        // 渲染 / 源文本 / 原始写法 and 复制 ▾ (03 §2.4 item 2, §8 C1 C2).
+        let mode = self.nav.mode;
+        let seg = |name: &'static str, m: Mode, cx: &mut Context<Self>| {
+            let on = mode == m;
+            div()
+                .id(name)
+                .px(px(10.))
+                .py(px(3.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .when(on, |d| d.bg(p.bg).text_color(p.ink))
+                .when(!on, |d| d.text_color(p.muted))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_mode(m, cx)))
+                .child(name)
+        };
+        let mut bar = div()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_between()
+            .text_size(px(13.))
+            .child(
+                div()
+                    .flex()
+                    .p(px(2.))
+                    .rounded(px(8.))
+                    .bg(p.code)
+                    .child(seg("渲染", Mode::Rendered, cx))
+                    .child(seg("源文本", Mode::Source, cx))
+                    .child(seg("原始写法", Mode::Literal, cx)),
+            )
+            .child(
+                div()
+                    .id("copy")
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .cursor_pointer()
+                    .text_color(p.muted)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_copy_menu(cx)))
+                    .child("复制 ▾")
+                    .child(kbd("c", p)),
+            );
+        if self.nav.copy_menu {
+            let mut menu = div()
+                .absolute()
+                .top(px(34.))
+                .right_0()
+                .w(px(300.))
+                .p(px(6.))
+                .bg(p.card)
+                .border_1()
+                .border_color(p.line2)
+                .rounded(px(10.))
+                .flex()
+                .flex_col();
+            for (i, item) in self.copy_items.iter().enumerate() {
+                menu = menu.child(
+                    div()
+                        .id(("copy-item", i))
+                        .px(px(10.))
+                        .py(px(6.))
+                        .rounded(px(6.))
+                        .flex()
+                        .gap(px(10.))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(p.sel))
+                        .on_click(cx.listener(move |this, _, _, cx| this.copy(i, cx)))
+                        .child(kbd(&(i + 1).to_string(), p))
+                        .child(item.label.clone()),
+                );
+            }
+            if self.copy_items.is_empty() {
+                menu = menu.child(div().px(px(10.)).py(px(6.)).text_color(p.faint).child("这一步没有可以复制的内容"));
+            }
+            bar = bar.child(menu);
+        }
+        col = col.child(bar);
+        if let Some(c) = &self.copied {
+            col = col.child(div().text_size(px(12.)).text_color(p.faint).child(c.clone()));
+        }
         match detail {
             Ok(d) => {
                 let code = |s: String| {
@@ -647,12 +768,39 @@ impl ReaderView {
                         .text_size(px(13.))
                         .child(s)
                 };
-                if let Some(cmd) = &d.command {
-                    col = col.child(code(cmd.clone()));
-                } else if !d.input.is_empty() {
-                    col = col.child(code(d.input.lines().take(30).collect::<Vec<_>>().join("\n")));
+                // Long literals are cut on screen; 复制 still gives the whole value.
+                let cut = |s: &str| -> String {
+                    const MAX: usize = 6000;
+                    if s.len() <= MAX {
+                        return s.to_string();
+                    }
+                    let mut end = MAX;
+                    while !s.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    format!("{}…\n（后面还有 {} 字节，用复制拿全部）", &s[..end], s.len() - end)
+                };
+                match mode {
+                    Mode::Rendered => {
+                        if let Some(cmd) = &d.command {
+                            col = col.child(code(cmd.clone()));
+                        } else if !d.input.is_empty() {
+                            col = col.child(code(d.input.lines().take(30).collect::<Vec<_>>().join("\n")));
+                        }
+                    }
+                    Mode::Source => {
+                        if !d.input.is_empty() {
+                            col = col.child(code(d.input.lines().take(200).collect::<Vec<_>>().join("\n")));
+                        }
+                    }
+                    Mode::Literal => {
+                        col = col.child(code(cut(&d.input_literal)));
+                        if !d.output_literal.is_empty() {
+                            col = col.child(code(cut(&d.output_literal)));
+                        }
+                    }
                 }
-                if !d.output_head.is_empty() {
+                if mode != Mode::Literal && !d.output_head.is_empty() {
                     let mut out = div()
                         .bg(p.code)
                         .rounded(px(10.))
@@ -827,6 +975,7 @@ impl ReaderView {
             ("o", "在原文里打开当前步骤"),
             ("v", "当前回合在按段 / 逐条之间切换"),
             ("2  5", "对话页 / 原文页"),
+            ("c", "复制菜单，再按数字选"),
             ("?", "帮助"),
         ];
         let mut card = div()

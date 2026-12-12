@@ -265,3 +265,25 @@ fn tabs_footer_and_more_output() {
     keys(&mut n, "backspace");
     assert_eq!(n.page, Page::Convo);
 }
+
+#[test]
+fn copy_menu_takes_number_keys() {
+    let f = fx(fixtures_gen::basic(), "basic.jsonl");
+    let mut n = nav(&f);
+    keys(&mut n, "c");
+    assert!(!n.copy_menu, "no step selected, no menu");
+    keys(&mut n, "enter j j enter c");
+    assert!(n.copy_menu);
+    let items = n.copy_items();
+    assert!(items.len() >= 3);
+    // 2 copies the second entry instead of switching tabs.
+    keys(&mut n, "2");
+    assert_eq!((n.page, n.copy_menu), (Page::Convo, false));
+    assert_eq!(n.take_copied(), Some(items[1].clone()));
+    assert_eq!(n.take_copied(), None);
+    // Esc closes the menu first, then the detail.
+    keys(&mut n, "c escape");
+    assert!(!n.copy_menu && n.selected().is_some());
+    keys(&mut n, "escape");
+    assert!(n.selected().is_none());
+}
