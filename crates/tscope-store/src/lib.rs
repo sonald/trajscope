@@ -391,6 +391,56 @@ impl Store {
         Ok(change)
     }
 
+    /// Bring a file that cannot be read by lines up to date (a compressed Codex rollout):
+    /// any change of size, time or inode reads it again whole. `parse` reads the file itself.
+    pub fn sync_file(&mut self, path: &Path, source: &str, parse: impl FnOnce() -> Result<Parsed>) -> Result<Change> {
+        self.writing()?;
+        let key = path.to_string_lossy().into_owned();
+        let meta = match fs::metadata(path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(if self.remove(path)? { Change::Removed } else { Change::Unchanged });
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let st = stat(&meta);
+        let prev = self.prev(&key)?;
+        let change = match &prev {
+            Some(p) if p.stat == st => return Ok(Change::Unchanged),
+            Some(p) if (p.stat.dev, p.stat.ino) != (st.dev, st.ino) => Change::Rotated,
+            Some(_) => Change::Replaced,
+            None => Change::New,
+        };
+        let parsed = parse()?;
+        let file_id = match &prev {
+            Some(p) => p.file_id,
+            None => self.conn.query_row("SELECT coalesce(max(file_id), 0) + 1 FROM files", [], |r| r.get(0))?,
+        };
+        let generation = prev.as_ref().map_or(1, |p| p.generation + 1);
+        let steps: Vec<StepRow> = parsed.docs.iter().flat_map(rows::step_rows).collect();
+        let trajs: Vec<TrajRow> = parsed.docs.iter().map(rows::traj_row).collect();
+        let lines = trajs.iter().map(|t| t.lines as u64).sum();
+        let c = Commit {
+            file_id,
+            source,
+            path: &key,
+            st,
+            generation,
+            checkpoint: st.size,
+            lines,
+            hash: Vec::new(),
+            resume: None,
+            steps: Vec::new(),
+            traj: (0, String::new()),
+            trajs: &trajs,
+        };
+        self.write_generation(c, &steps)?;
+        if let Some(p) = prev {
+            let _ = fs::remove_dir_all(self.gen_dir(source, file_id, p.generation));
+        }
+        Ok(change)
+    }
+
     /// Write `steps` as part 0 of a new generation and make it live.
     fn write_generation(&mut self, mut c: Commit<'_>, steps: &[StepRow]) -> Result<()> {
         let dir = self.gen_dir(c.source, c.file_id, c.generation);

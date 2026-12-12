@@ -39,6 +39,7 @@ clap = { version = "4", features = ["derive"] }
 sha2 = "0.10"
 tempfile = "3"
 dom_query = "0.27"
+zstd = "0.14"
 tscope-model = { path = "crates/tscope-model" }
 tscope-payload = { path = "crates/tscope-payload" }
 tscope-adapters = { path = "crates/tscope-adapters" }

@@ -8057,6 +8057,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tscope-model",
+ "tscope-payload",
 ]
 
 [[package]]
@@ -8106,6 +8107,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "zstd",
 ]
 
 [[package]]

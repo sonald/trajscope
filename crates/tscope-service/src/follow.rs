@@ -59,6 +59,20 @@ impl Follower {
     pub fn open(path: &Path) -> io::Result<(Trajectory, Follower)> {
         let subagent = is_subagent_path(path);
         let meta = fs::metadata(path)?;
+        if tscope_adapters::codex::is_rollout(path) {
+            // Compressed: read whole again on any change.
+            let t = tscope_adapters::codex::read_file(path)?;
+            let f = Follower {
+                path: path.to_path_buf(),
+                subagent,
+                resume: Resume::default(),
+                size: meta.len(),
+                whole: true,
+                subagents: HashMap::new(),
+                last_change: mtime(&meta),
+            };
+            return Ok((t, f));
+        }
         let bytes = fs::read(path)?;
         let end = complete(&bytes);
         let live = mtime(&meta).elapsed().is_ok_and(|d| d < LIVE_FOR);

@@ -66,6 +66,9 @@ enum Cmd {
         /// Claude Code projects root. Default: ~/.claude/projects
         #[arg(long)]
         claude: Option<PathBuf>,
+        /// Codex home. Default: ~/.codex
+        #[arg(long)]
+        codex: Option<PathBuf>,
         /// Where the index lives. Default: TSCOPE_DATA_DIR, else ~/.local/share/trajscope
         #[arg(long)]
         data: Option<PathBuf>,
@@ -119,13 +122,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Check { root } => check(&root),
-        Cmd::Index { claude, data } => index(claude, data),
+        Cmd::Index { claude, codex, data } => index(claude, codex, data),
         Cmd::SegCounts { paths } => {
             let rules = Rules::builtin();
             println!("file\tturn\tcalls\tsegments\trounds");
             for f in session_files(&paths) {
                 let sub = is_subagent_path(&f);
-                let t = claude_code::read_file(&f, sub)?;
+                let t = if tscope_adapters::codex::is_rollout(&f) {
+                    tscope_adapters::codex::read_file(&f)?
+                } else {
+                    claude_code::read_file(&f, sub)?
+                };
                 for (i, c) in turn_counts(&t, &rules, sub).iter().enumerate() {
                     println!("{}\t{}\t{}\t{}\t{}", f.display(), i + 1, c.calls, c.segments, c.rounds);
                 }
@@ -163,7 +170,7 @@ fn session_files(paths: &[PathBuf]) -> Vec<PathBuf> {
 /// Count lines straight from the bytes, independently of the adapter: newline bytes, plus a
 /// last line that has none.
 fn raw_lines(path: &Path) -> std::io::Result<usize> {
-    let bytes = std::fs::read(path)?;
+    let bytes = tscope_payload::record::read_source(path)?;
     let n = bytes.iter().filter(|&&b| b == b'\n').count();
     Ok(n + usize::from(bytes.last().is_some_and(|&b| b != b'\n')))
 }
@@ -336,11 +343,16 @@ fn verify_reader(t: &Trajectory, subagent: bool, turns: &mut usize, bad: &mut us
     }
 }
 
-fn index(claude: Option<PathBuf>, data: Option<PathBuf>) -> Result<ExitCode> {
+fn index(claude: Option<PathBuf>, codex: Option<PathBuf>, data: Option<PathBuf>) -> Result<ExitCode> {
     let data = data.or_else(tscope_service::index::default_root).context("找不到放索引的目录，用 --data 指定")?;
+    let home = || std::env::var_os("HOME").map(PathBuf::from).context("没有 HOME");
     let claude = match claude {
         Some(c) => c,
-        None => PathBuf::from(std::env::var_os("HOME").context("没有 HOME")?).join(".claude/projects"),
+        None => home()?.join(".claude/projects"),
+    };
+    let codex = match codex {
+        Some(c) => c,
+        None => home()?.join(".codex"),
     };
     let mut store = match Store::open_writer(&data) {
         Ok(s) => s,
@@ -352,7 +364,9 @@ fn index(claude: Option<PathBuf>, data: Option<PathBuf>) -> Result<ExitCode> {
     };
     let r = tscope_service::index::index_claude(&mut store, &claude)?;
     print_report(&r);
-    Ok(if r.failed == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+    let c = tscope_service::index::index_codex(&mut store, &codex)?;
+    print_report(&c);
+    Ok(if r.failed + c.failed == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
 fn print_report(r: &tscope_service::index::Report) {
@@ -364,6 +378,30 @@ fn print_report(r: &tscope_service::index::Report) {
 
 /// Index a root into a throwaway directory and compare every file's segments with a fresh
 /// read. Never touches the real index.
+/// Codex: index into a throwaway directory, compare with a fresh read, index again.
+fn check_index_codex(root: &Path) -> Result<(usize, usize)> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open_writer(dir.path())?;
+    let r = tscope_service::index::index_codex(&mut store, root)?;
+    print_report(&r);
+    let again = tscope_service::index::index_codex(&mut store, root)?;
+    let (mut checked, mut bad) = (0usize, r.failed);
+    for f in tscope_adapters::codex::discover(root) {
+        let fresh = tscope_service::index::codex_parse(&f)?;
+        checked += 1;
+        if store.steps(&f)? != tscope_store::rows::step_rows(&fresh.docs[0])
+            || store.trajectories(&f)? != [tscope_store::rows::traj_row(&fresh.docs[0])]
+        {
+            bad += 1;
+        }
+    }
+    println!(
+        "索引核对：{checked} 个文件的段和直接读的结果对照，不一致 {bad} 个；第二遍没变 {} 个，用时 {} ms（压缩文件，有变化就整个重读）",
+        again.unchanged, again.ms
+    );
+    Ok((checked, bad))
+}
+
 fn check_index(root: &Path) -> Result<(usize, usize)> {
     let dir = tempfile::tempdir()?;
     let mut store = Store::open_writer(dir.path())?;
@@ -426,7 +464,12 @@ fn check_index(root: &Path) -> Result<(usize, usize)> {
 fn check(root: &Path) -> Result<ExitCode> {
     // Panic messages could quote session text; check prints counts only.
     std::panic::set_hook(Box::new(|_| {}));
-    let files = claude_code::discover(root);
+    // A Codex home also has a few plain .jsonl files at its top (history, index): go by which
+    // kind of session file there are more of.
+    let n_codex = tscope_adapters::codex::discover(root).len();
+    let codex = n_codex > 0 && n_codex >= claude_code::discover(root).len();
+    let files = if codex { tscope_adapters::codex::discover(root) } else { claude_code::discover(root) };
+    let mut segs_per_turn: Vec<usize> = Vec::new();
     let mut total = IngestCounts::default();
     let (mut sessions, mut subagents, mut bad, mut events) = (0usize, 0usize, 0usize, 0usize);
     let (mut raw, mut turns, mut bad_turns) = (0usize, 0usize, 0usize);
@@ -473,7 +516,11 @@ fn check(root: &Path) -> Result<ExitCode> {
         total.unknown += c.unknown;
     };
     for f in &files {
-        let t = match claude_code::read_session(f) {
+        let read = if codex { tscope_adapters::codex::read_file(f) } else { claude_code::read_session(f) };
+        if codex && let Ok(t) = &read {
+            segs_per_turn.extend(turn_counts(t, &Rules::builtin(), false).iter().map(|c| c.segments));
+        }
+        let t = match read {
             Ok(t) => t,
             Err(e) => {
                 eprintln!("读不了一个文件：{}", e.kind());
@@ -538,7 +585,20 @@ fn check(root: &Path) -> Result<ExitCode> {
         side_usage.input, side_usage.output
     );
     println!("原始写法：查了 {literals} 个工具调用，切出的字节不在原行里或解析后对不上的 {bad_literals} 个");
-    let (_, bad_index) = check_index(root)?;
+    if codex {
+        segs_per_turn.sort();
+        let at =
+            |q: f64| segs_per_turn.get(((segs_per_turn.len() as f64 - 1.0) * q).round() as usize).copied().unwrap_or(0);
+        println!(
+            "分段（03 §9 只在 Claude Code 上测过）：{} 个回合，每回合段数 p50 {}，p90 {}，最多 {}；超过 12 段（要分轮）的回合 {} 个",
+            segs_per_turn.len(),
+            at(0.5),
+            at(0.9),
+            segs_per_turn.last().copied().unwrap_or(0),
+            segs_per_turn.iter().filter(|&&n| n > 12).count()
+        );
+    }
+    let (_, bad_index) = if codex { check_index_codex(root)? } else { check_index(root)? };
     let ok = bad == 0
         && bad_index == 0
         && total.conserved()

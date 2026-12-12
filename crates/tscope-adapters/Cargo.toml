@@ -12,6 +12,7 @@ tscope-model.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 regex.workspace = true
+tscope-payload.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

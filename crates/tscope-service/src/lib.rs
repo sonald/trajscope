@@ -17,10 +17,12 @@ use tscope_model::Trajectory;
 pub use activity::Rules;
 pub use reader::{ReaderModel, ReaderOpts, build};
 
-/// Open a session file. Only Claude Code for now (05 M1); the format is not sniffed yet.
-/// A subagent file is read on its own, with its sidechain records.
+/// Open a session file: a Codex rollout (`rollout-*.jsonl[.zst]`), else Claude Code.
+/// A Claude Code subagent file is read on its own, with its sidechain records.
 pub fn open(path: &Path) -> io::Result<Trajectory> {
-    if is_subagent_path(path) {
+    if tscope_adapters::codex::is_rollout(path) {
+        tscope_adapters::codex::read_file(path)
+    } else if is_subagent_path(path) {
         tscope_adapters::claude_code::read_file(path, true)
     } else {
         tscope_adapters::claude_code::read_session(path)

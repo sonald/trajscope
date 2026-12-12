@@ -200,6 +200,7 @@ impl Builder {
                 harness: Harness::ClaudeCode,
                 path: path.display().to_string(),
                 title: None,
+                parent_id: None,
                 cwd: None,
                 git_branch: None,
                 model: None,

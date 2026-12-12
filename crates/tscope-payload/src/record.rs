@@ -12,12 +12,68 @@ use crate::json::{parse_json, ChildLocator, JsonKind, NodeId, ParsedJson};
 use crate::jsonl_entry::{inspect_entry, EntryStatus};
 use crate::semantic_detection::{detect, Detection, NestedBudget};
 
-/// Read `len` bytes at `offset` without moving any shared cursor.
+/// Read `len` bytes at `offset` without moving any shared cursor. For a zstd-compressed file
+/// (`.zst`, Codex rollouts) the offset is into the decompressed bytes, which are kept for the
+/// last few files read.
 pub fn read_at(path: &Path, offset: u64, len: u32) -> io::Result<Vec<u8>> {
+    if is_zstd(path) {
+        let whole = decompressed(path)?;
+        let (a, b) = (offset as usize, offset as usize + len as usize);
+        return whole
+            .get(a..b)
+            .map(<[u8]>::to_vec)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "past the end of the decompressed file"));
+    }
     let file = File::open(path)?;
     let mut buf = vec![0u8; len as usize];
     file.read_exact_at(&mut buf, offset)?;
     Ok(buf)
+}
+
+pub fn is_zstd(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "zst")
+}
+
+/// The whole file, decompressed if it is zstd. Compressed files are read through a small
+/// cache keyed by path, size and modification time.
+pub fn read_source(path: &Path) -> io::Result<std::sync::Arc<Vec<u8>>> {
+    if is_zstd(path) {
+        decompressed(path)
+    } else {
+        Ok(std::sync::Arc::new(std::fs::read(path)?))
+    }
+}
+
+fn decompressed(path: &Path) -> io::Result<std::sync::Arc<Vec<u8>>> {
+    use std::sync::{Arc, Mutex};
+    type Key = (std::path::PathBuf, u64, Option<std::time::SystemTime>);
+    static CACHE: Mutex<Vec<(Key, Arc<Vec<u8>>)>> = Mutex::new(Vec::new());
+    let meta = std::fs::metadata(path)?;
+    let key: Key = (path.to_path_buf(), meta.len(), meta.modified().ok());
+    if let Some((_, v)) = CACHE.lock().unwrap().iter().find(|(k, _)| *k == key) {
+        return Ok(v.clone());
+    }
+    let bytes = Arc::new(decode_zstd(&std::fs::read(path)?)?);
+    let mut c = CACHE.lock().unwrap();
+    c.retain(|(k, _)| k.0 != key.0);
+    c.push((key, bytes.clone()));
+    if c.len() > 4 {
+        c.remove(0);
+    }
+    Ok(bytes)
+}
+
+/// Decompress every frame. A file still being written can end in a partial frame: what
+/// decodes is kept, the rest is dropped.
+fn decode_zstd(compressed: &[u8]) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut out = Vec::new();
+    let mut d = zstd::stream::read::Decoder::new(compressed)?;
+    match d.read_to_end(&mut out) {
+        Ok(_) => Ok(out),
+        Err(_) if !out.is_empty() => Ok(out),
+        Err(e) => Err(e),
+    }
 }
 
 /// What the step and 原文 panes need from one record: read it back, check it, flatten it.

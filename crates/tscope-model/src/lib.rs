@@ -253,6 +253,9 @@ pub struct Trajectory {
     pub path: String,
     /// Title the harness wrote (`ai-title`, `custom-title`).
     pub title: Option<String>,
+    /// The trajectory this one was started from, when the record names it (a Codex thread's
+    /// `parent_thread_id`). Claude Code subagents are linked by where their files are instead.
+    pub parent_id: Option<String>,
     pub cwd: Option<String>,
     pub git_branch: Option<String>,
     pub model: Option<String>,
@@ -381,6 +384,7 @@ mod tests {
             harness: Harness::ClaudeCode,
             path: "/x.jsonl".into(),
             title: None,
+            parent_id: None,
             cwd: None,
             git_branch: None,
             model: None,

@@ -11,6 +11,7 @@ rust-version.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 dom_query.workspace = true
+zstd.workspace = true
 
 [dev-dependencies]
 fixtures-gen = { path = "../../fixtures/gen" }

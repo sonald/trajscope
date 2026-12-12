@@ -143,3 +143,44 @@ pub fn index_claude(store: &mut Store, root: &Path) -> Result<Report> {
     r.ms = start.elapsed().as_millis();
     Ok(r)
 }
+
+pub const CODEX: &str = "codex";
+
+/// Read a Codex rollout into the document the store keeps. Compressed, so always whole.
+pub fn codex_parse(path: &Path) -> Result<Parsed> {
+    let traj = tscope_adapters::codex::read_file(path)?;
+    let numbers = numbering(&traj, false, &mut Numbering::default());
+    let native_id = traj.id.clone();
+    let parent_native_id = traj.parent_id.clone();
+    Ok(Parsed {
+        docs: vec![Doc { traj, native_id, parent_native_id, agent_id: None, numbering: numbers }],
+        resume: None,
+    })
+}
+
+/// Bring the index up to date with a Codex home (`~/.codex`) or its sessions directory.
+pub fn index_codex(store: &mut Store, root: &Path) -> Result<Report> {
+    let start = Instant::now();
+    let files = tscope_adapters::codex::discover(root);
+    let mut r = Report { files: files.len(), ..Report::default() };
+    for f in &files {
+        match store.sync_file(f, CODEX, || codex_parse(f)) {
+            Ok(c) => r.add(c),
+            Err(_) => r.failed += 1,
+        }
+    }
+    let keep: HashSet<PathBuf> = files.into_iter().collect();
+    let gone: Vec<PathBuf> = store
+        .files()?
+        .into_iter()
+        .filter(|f| f.source == CODEX)
+        .map(|f| PathBuf::from(f.path))
+        .filter(|p| p.starts_with(root) && !keep.contains(p))
+        .collect();
+    for p in gone {
+        store.remove(&p)?;
+        r.removed += 1;
+    }
+    r.ms = start.elapsed().as_millis();
+    Ok(r)
+}
