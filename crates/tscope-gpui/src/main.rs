@@ -2,6 +2,7 @@
 //!
 //! Environment, for scripted runs and screenshots:
 //! - `TSCOPE_THEME=dark|light` forces a theme (default: follow the system, light if unknown);
+//! - `TSCOPE_SEARCH="cargo test"` searches the session after opening, before the keys;
 //! - `TSCOPE_KEYS="enter j enter"` presses these keys after opening;
 //! - `TSCOPE_QUIT_AFTER=3` quits after this many seconds;
 //! - `TSCOPE_UTC_OFFSET=+08:00` shows clock times at this offset (default: the system's);
@@ -55,6 +56,7 @@ fn main() -> anyhow::Result<()> {
     };
     let keys: Vec<String> =
         std::env::var("TSCOPE_KEYS").map(|s| s.split_whitespace().map(str::to_string).collect()).unwrap_or_default();
+    let search = std::env::var("TSCOPE_SEARCH").ok();
     let quit_after = std::env::var("TSCOPE_QUIT_AFTER").ok().and_then(|s| s.parse::<f64>().ok());
     let title = nav.model.title.clone();
     let measuring = std::env::var_os("TSCOPE_REPORT").is_some();
@@ -83,6 +85,9 @@ fn main() -> anyhow::Result<()> {
         gpui_kit::open_window(opts, cx, move |window, cx| {
             cx.new(|cx| {
                 let mut v = ReaderView::new(nav, theme, forced_dark, window, cx);
+                if let Some(q) = &search {
+                    v.set_search(q, window, cx);
+                }
                 for k in &keys {
                     v.press(k, cx);
                 }

@@ -125,9 +125,11 @@ impl ReaderView {
         let list = ListState::new(rows.len(), ListAlignment::Top, px(800.));
         let dark = forced_dark
             .unwrap_or(matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark));
+        component_theme(dark, cx);
         cx.observe_window_appearance(window, |this, window, cx| {
             if this.forced_dark.is_none() {
                 this.dark = matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark);
+                component_theme(this.dark, cx);
                 cx.notify();
             }
         })
@@ -255,6 +257,16 @@ impl ReaderView {
             self.nav.searching = false;
         }
         window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Search for this text, as if typed into the box, and leave the keys to the reader.
+    pub fn set_search(&mut self, q: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |s, cx| s.set_value(q.to_string(), window, cx));
+        window.focus(&self.focus, cx);
+        self.nav.searching = false;
+        self.nav.set_query(q);
+        self.refresh();
         cx.notify();
     }
 
@@ -455,6 +467,14 @@ impl ReaderView {
 
     pub fn outline_items(&self) -> &[OutlineItem] {
         &self.outline
+    }
+}
+
+/// The search box is a gpui-component input: give its theme the same light or dark.
+fn component_theme(dark: bool, cx: &mut App) {
+    use gpui_kit::component::{Theme as ComponentTheme, ThemeMode};
+    if cx.has_global::<ComponentTheme>() {
+        ComponentTheme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
     }
 }
 
@@ -690,7 +710,7 @@ impl ReaderView {
             .h_full()
             .flex()
             .justify_center()
-            .child(div().w_full().max_w(px(self.theme.body_max)).h_full().px(px(40.)).child(list))
+            .child(div().w_full().max_w(px(self.theme.body_max)).h_full().pl(px(20.)).pr(px(40.)).child(list))
     }
 
     fn detail(&self, p: Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
@@ -818,7 +838,8 @@ impl ReaderView {
             if self.copy_items.is_empty() {
                 menu = menu.child(div().px(px(10.)).py(px(6.)).text_color(p.faint).child("这一步没有可以复制的内容"));
             }
-            bar = bar.child(menu);
+            // Drawn after everything else, so the code blocks below do not cover it.
+            bar = bar.child(deferred(menu).with_priority(1));
         }
         col = col.child(bar);
         if let Some(c) = &self.copied {
@@ -1074,7 +1095,9 @@ fn row_element(
     header: Option<(String, String)>,
     view: WeakEntity<ReaderView>,
 ) -> Stateful<Div> {
-    let indent = px(30. * r.depth as f32);
+    // 20 px of gutter on the left of every row hold the search mark; the list clips anything
+    // drawn outside it.
+    let indent = px(20. + 30. * r.depth as f32);
     let key = r.key.clone();
     let clickable = r.focusable;
     let base = div()
@@ -1203,7 +1226,7 @@ fn row_element(
         d.relative().child(
             div()
                 .absolute()
-                .left(indent - px(14.))
+                .left(indent - px(13.))
                 .top_0()
                 .h_full()
                 .flex()
