@@ -213,6 +213,7 @@ fn kind_name(k: &EventKind) -> &'static str {
         EventKind::ToolResult { .. } => "tool_result",
         EventKind::Compaction { .. } => "compaction",
         EventKind::Away { .. } => "away",
+        EventKind::Branch { .. } => "branch",
         EventKind::LocalCommand { .. } => "local_command",
         EventKind::Meta { .. } => "meta",
         EventKind::Unknown { .. } => "unknown",

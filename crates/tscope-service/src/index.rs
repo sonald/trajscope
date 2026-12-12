@@ -169,18 +169,56 @@ pub fn index_codex(store: &mut Store, root: &Path) -> Result<Report> {
             Err(_) => r.failed += 1,
         }
     }
+    r.removed = forget_missing(store, CODEX, root, files)?;
+    r.ms = start.elapsed().as_millis();
+    Ok(r)
+}
+
+/// Drop files of one source under `root` that are no longer there.
+fn forget_missing(store: &mut Store, source: &str, root: &Path, files: Vec<PathBuf>) -> Result<usize> {
     let keep: HashSet<PathBuf> = files.into_iter().collect();
     let gone: Vec<PathBuf> = store
         .files()?
         .into_iter()
-        .filter(|f| f.source == CODEX)
+        .filter(|f| f.source == source)
         .map(|f| PathBuf::from(f.path))
         .filter(|p| p.starts_with(root) && !keep.contains(p))
         .collect();
-    for p in gone {
-        store.remove(&p)?;
-        r.removed += 1;
+    for p in &gone {
+        store.remove(p)?;
     }
+    Ok(gone.len())
+}
+
+pub const PI: &str = "pi";
+
+/// Read a pi session into the document the store keeps. Always whole: a new entry can move
+/// the route shown to another branch, so earlier rows are not final.
+pub fn pi_parse(path: &Path, bytes: &[u8]) -> Parsed {
+    let traj = tscope_adapters::pi::parse(path, bytes);
+    let numbers = numbering(&traj, false, &mut Numbering::default());
+    let native_id = traj.id.clone();
+    let parent_native_id = traj.parent_id.clone();
+    Parsed { docs: vec![Doc { traj, native_id, parent_native_id, agent_id: None, numbering: numbers }], resume: None }
+}
+
+/// Bring the index up to date with a pi home (`~/.pi`) or its sessions directory.
+pub fn index_pi(store: &mut Store, root: &Path) -> Result<Report> {
+    let start = Instant::now();
+    let files: Vec<PathBuf> =
+        tscope_adapters::pi::discover(root).into_iter().filter(|f| tscope_adapters::pi::is_session(f)).collect();
+    let mut r = Report { files: files.len(), ..Report::default() };
+    for f in &files {
+        let parse = |input: Input<'_>| match input {
+            Input::Whole(bytes) => Ok(pi_parse(f, bytes)),
+            Input::Tail { .. } => anyhow::bail!("pi sessions are read whole"),
+        };
+        match store.sync(f, PI, parse) {
+            Ok(c) => r.add(c),
+            Err(_) => r.failed += 1,
+        }
+    }
+    r.removed = forget_missing(store, PI, root, files)?;
     r.ms = start.elapsed().as_millis();
     Ok(r)
 }

@@ -113,13 +113,15 @@ fn block(s: &mut String, b: &Block, depth: usize, o: DumpOpts) {
                 NoteKind::Interrupt => "‖",
                 NoteKind::Compaction => "⇣",
                 NoteKind::Away => "…",
+                NoteKind::Branch => "⑂",
                 NoteKind::LocalCommand => "$",
                 NoteKind::Prompt => ">",
                 NoteKind::Unknown => "?",
                 NoteKind::Broken => "!",
                 NoteKind::Meta => "·",
             };
-            let _ = writeln!(s, "{pad}{tag} {}", cut(text, 100));
+            let text = cut(text, 100).replace('\n', &format!("\n{pad}  "));
+            let _ = writeln!(s, "{pad}{tag} {text}");
         }
         Block::Step(st) => step(s, st, depth),
         Block::Reads { title, steps } => {

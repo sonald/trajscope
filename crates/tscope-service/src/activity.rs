@@ -3,7 +3,7 @@
 
 use regex::Regex;
 use serde::Deserialize;
-use tscope_model::ToolCall;
+use tscope_model::{ToolCall, ToolKind};
 
 /// What a call does, after the rule table. `Look` and `Debug` are the same calls; a call is
 /// `Debug` when it comes after a failure and before the next edit.
@@ -120,19 +120,29 @@ impl Rules {
             Base::Subagent
         } else if has(&self.tools.bookkeeping_tools) {
             Base::Bookkeeping
-        } else if has(&self.tools.shell_tools) {
+        } else if self.is_shell(call) {
             match self.shell_class(call.command.as_deref().unwrap_or("")) {
                 c @ (ShellClass::Test | ShellClass::Lint | ShellClass::Build) => Base::Verify(c),
                 ShellClass::ReadOnly => Base::Look,
                 ShellClass::Other => Base::Command,
             }
         } else {
-            Base::Command
+            // A name the table does not list (another harness's tools): go by what the adapter
+            // made of the call.
+            match call.kind {
+                ToolKind::Read | ToolKind::Search | ToolKind::Web => Base::Look,
+                ToolKind::Edit | ToolKind::Write => Base::Edit,
+                ToolKind::Subagent => Base::Subagent,
+                ToolKind::Bookkeeping => Base::Bookkeeping,
+                ToolKind::Shell | ToolKind::Other => Base::Command,
+            }
         }
     }
 
+    /// A shell tool by name, or a call the adapter found to run commands (pi `bash`, a Codex
+    /// exec that ran commands).
     pub fn is_shell(&self, call: &ToolCall) -> bool {
-        self.tools.shell_tools.iter().any(|t| t == &call.name)
+        self.tools.shell_tools.iter().any(|t| t == &call.name) || call.kind == ToolKind::Shell
     }
 
     pub fn shell_class(&self, command: &str) -> ShellClass {

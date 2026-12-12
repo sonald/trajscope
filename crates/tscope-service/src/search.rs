@@ -24,6 +24,7 @@ impl Corpus {
                 | EventKind::AgentText { text }
                 | EventKind::Thinking { text, .. }
                 | EventKind::Away { text }
+                | EventKind::Branch { summary: Some(text), .. }
                 | EventKind::LocalCommand { text } => text.clone(),
                 EventKind::ToolCall(c) => {
                     let mut parts = vec![c.name.clone()];

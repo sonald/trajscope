@@ -130,6 +130,10 @@ pub enum EventKind {
     Compaction { trigger: Option<String>, pre_tokens: Option<u64> },
     /// The harness's summary of a long absence (Claude Code `away_summary`).
     Away { text: String },
+    /// The conversation went back to an earlier point here (pi `/tree`) and continued; `left`
+    /// records on the routes left behind are not shown. `summary`: the harness's summary of
+    /// the route left behind, when it wrote one.
+    Branch { summary: Option<String>, left: u32 },
     /// A slash command or its output shown in the transcript; never starts a turn.
     LocalCommand { text: String },
     /// A record the adapter knows but does not show (telemetry, titles, permission modes …).
@@ -229,7 +233,8 @@ pub struct IngestCounts {
     pub broken: u32,
     /// Records that produced at least one event.
     pub shown: u32,
-    /// Records skipped because they belong to a subagent stored inline (sidechain).
+    /// Records skipped because they belong to a subagent stored inline (sidechain), or to a
+    /// route of a branching session that is not the one shown (pi).
     pub sidechain: u32,
     /// Known records that are not shown (telemetry, titles, permission modes …).
     pub meta: u32,

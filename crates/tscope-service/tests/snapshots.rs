@@ -93,3 +93,13 @@ fn outlines() {
     );
     insta::assert_snapshot!(text);
 }
+
+/// A pi session that went back and tried again (`fixtures/pi`, written by pi's own
+/// `SessionManager`): the route to the last entry, one note where another was left behind.
+#[test]
+fn pi_tree() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/pi/tree.jsonl");
+    let t = open(&path).unwrap();
+    let opts = ReaderOpts::default();
+    insta::assert_snapshot!(dump(&build(&t, &Rules::builtin(), &opts), DumpOpts { expand_all: true, turn: None }));
+}

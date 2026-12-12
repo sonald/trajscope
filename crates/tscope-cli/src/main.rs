@@ -69,6 +69,9 @@ enum Cmd {
         /// Codex home. Default: ~/.codex
         #[arg(long)]
         codex: Option<PathBuf>,
+        /// pi home. Default: ~/.pi
+        #[arg(long)]
+        pi: Option<PathBuf>,
         /// Where the index lives. Default: TSCOPE_DATA_DIR, else ~/.local/share/trajscope
         #[arg(long)]
         data: Option<PathBuf>,
@@ -122,17 +125,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Check { root } => check(&root),
-        Cmd::Index { claude, codex, data } => index(claude, codex, data),
+        Cmd::Index { claude, codex, pi, data } => index(claude, codex, pi, data),
         Cmd::SegCounts { paths } => {
             let rules = Rules::builtin();
             println!("file\tturn\tcalls\tsegments\trounds");
             for f in session_files(&paths) {
                 let sub = is_subagent_path(&f);
-                let t = if tscope_adapters::codex::is_rollout(&f) {
-                    tscope_adapters::codex::read_file(&f)?
-                } else {
-                    claude_code::read_file(&f, sub)?
-                };
+                let t = tscope_service::open(&f)?;
                 for (i, c) in turn_counts(&t, &rules, sub).iter().enumerate() {
                     println!("{}\t{}\t{}\t{}\t{}", f.display(), i + 1, c.calls, c.segments, c.rounds);
                 }
@@ -300,17 +299,20 @@ fn check_literals(t: &Trajectory, checked: &mut usize, bad: &mut usize) {
             *bad += 1;
             continue;
         };
-        let input_ok = if d.input.is_empty() {
-            d.input_literal.is_empty()
+        // Every harness writes some input for a call ({} at least): not finding it is wrong.
+        let input_ok = if d.input_literal.is_empty() {
+            false
         } else {
+            let decoded = if d.input_is_string { Some(Value::String(d.input.clone())) } else { parse(&d.input) };
             d.call_line.contains(&d.input_literal)
                 && parse(&d.input_literal).is_some()
-                && parse(&d.input_literal) == parse(&d.input)
+                && parse(&d.input_literal) == decoded
         };
         let output_ok = match &d.result_line {
             None => d.output_literal.is_empty(),
             Some(line) => {
-                line.contains(&d.output_literal)
+                !d.output_literal.is_empty()
+                    && line.contains(&d.output_literal)
                     && (!d.output_is_string || parse(&d.output_literal) == Some(Value::String(d.output_text.clone())))
             }
         };
@@ -343,7 +345,12 @@ fn verify_reader(t: &Trajectory, subagent: bool, turns: &mut usize, bad: &mut us
     }
 }
 
-fn index(claude: Option<PathBuf>, codex: Option<PathBuf>, data: Option<PathBuf>) -> Result<ExitCode> {
+fn index(
+    claude: Option<PathBuf>,
+    codex: Option<PathBuf>,
+    pi: Option<PathBuf>,
+    data: Option<PathBuf>,
+) -> Result<ExitCode> {
     let data = data.or_else(tscope_service::index::default_root).context("找不到放索引的目录，用 --data 指定")?;
     let home = || std::env::var_os("HOME").map(PathBuf::from).context("没有 HOME");
     let claude = match claude {
@@ -353,6 +360,10 @@ fn index(claude: Option<PathBuf>, codex: Option<PathBuf>, data: Option<PathBuf>)
     let codex = match codex {
         Some(c) => c,
         None => home()?.join(".codex"),
+    };
+    let pi = match pi {
+        Some(c) => c,
+        None => home()?.join(".pi"),
     };
     let mut store = match Store::open_writer(&data) {
         Ok(s) => s,
@@ -366,7 +377,9 @@ fn index(claude: Option<PathBuf>, codex: Option<PathBuf>, data: Option<PathBuf>)
     print_report(&r);
     let c = tscope_service::index::index_codex(&mut store, &codex)?;
     print_report(&c);
-    Ok(if r.failed + c.failed == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+    let p = tscope_service::index::index_pi(&mut store, &pi)?;
+    print_report(&p);
+    Ok(if r.failed + c.failed + p.failed == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
 fn print_report(r: &tscope_service::index::Report) {
@@ -378,16 +391,25 @@ fn print_report(r: &tscope_service::index::Report) {
 
 /// Index a root into a throwaway directory and compare every file's segments with a fresh
 /// read. Never touches the real index.
-/// Codex: index into a throwaway directory, compare with a fresh read, index again.
-fn check_index_codex(root: &Path) -> Result<(usize, usize)> {
+/// Codex and pi, read whole on every change: index into a throwaway directory, compare with a
+/// fresh read, index again.
+fn check_index_whole(root: &Path, kind: Kind) -> Result<(usize, usize)> {
+    use tscope_service::index::{codex_parse, index_codex, index_pi, pi_parse};
     let dir = tempfile::tempdir()?;
     let mut store = Store::open_writer(dir.path())?;
-    let r = tscope_service::index::index_codex(&mut store, root)?;
+    let run = |store: &mut Store| if kind == Kind::Pi { index_pi(store, root) } else { index_codex(store, root) };
+    let r = run(&mut store)?;
     print_report(&r);
-    let again = tscope_service::index::index_codex(&mut store, root)?;
+    let again = run(&mut store)?;
     let (mut checked, mut bad) = (0usize, r.failed);
-    for f in tscope_adapters::codex::discover(root) {
-        let fresh = tscope_service::index::codex_parse(&f)?;
+    for f in kind.files(root) {
+        let fresh = if kind == Kind::Pi {
+            let bytes = std::fs::read(&f)?;
+            let end = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+            pi_parse(&f, &bytes[..end])
+        } else {
+            codex_parse(&f)?
+        };
         checked += 1;
         if store.steps(&f)? != tscope_store::rows::step_rows(&fresh.docs[0])
             || store.trajectories(&f)? != [tscope_store::rows::traj_row(&fresh.docs[0])]
@@ -396,7 +418,7 @@ fn check_index_codex(root: &Path) -> Result<(usize, usize)> {
         }
     }
     println!(
-        "索引核对：{checked} 个文件的段和直接读的结果对照，不一致 {bad} 个；第二遍没变 {} 个，用时 {} ms（压缩文件，有变化就整个重读）",
+        "索引核对：{checked} 个文件的段和直接读的结果对照，不一致 {bad} 个；第二遍没变 {} 个，用时 {} ms（有变化就整个重读）",
         again.unchanged, again.ms
     );
     Ok((checked, bad))
@@ -461,14 +483,46 @@ fn check_index(root: &Path) -> Result<(usize, usize)> {
     Ok((checked, bad + bad_resume))
 }
 
+/// Which harness's sessions a directory holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    ClaudeCode,
+    Codex,
+    Pi,
+}
+
+impl Kind {
+    /// A Codex home also has a few plain .jsonl files at its top (history, index), and a pi
+    /// session is plain .jsonl too: go by which kind of session file there are most of.
+    fn of(root: &Path) -> Kind {
+        let n = |k: Kind| k.files(root).len();
+        let (claude, codex, pi) = (n(Kind::ClaudeCode), n(Kind::Codex), n(Kind::Pi));
+        if pi > 0 && pi >= codex && pi >= claude {
+            Kind::Pi
+        } else if codex > 0 && codex >= claude {
+            Kind::Codex
+        } else {
+            Kind::ClaudeCode
+        }
+    }
+
+    fn files(self, root: &Path) -> Vec<PathBuf> {
+        match self {
+            Kind::ClaudeCode => claude_code::discover(root),
+            Kind::Codex => tscope_adapters::codex::discover(root),
+            Kind::Pi => {
+                tscope_adapters::pi::discover(root).into_iter().filter(|f| tscope_adapters::pi::is_session(f)).collect()
+            }
+        }
+    }
+}
+
 fn check(root: &Path) -> Result<ExitCode> {
     // Panic messages could quote session text; check prints counts only.
     std::panic::set_hook(Box::new(|_| {}));
-    // A Codex home also has a few plain .jsonl files at its top (history, index): go by which
-    // kind of session file there are more of.
-    let n_codex = tscope_adapters::codex::discover(root).len();
-    let codex = n_codex > 0 && n_codex >= claude_code::discover(root).len();
-    let files = if codex { tscope_adapters::codex::discover(root) } else { claude_code::discover(root) };
+    let kind = Kind::of(root);
+    let codex = kind != Kind::ClaudeCode;
+    let files = kind.files(root);
     let mut segs_per_turn: Vec<usize> = Vec::new();
     let mut total = IngestCounts::default();
     let (mut sessions, mut subagents, mut bad, mut events) = (0usize, 0usize, 0usize, 0usize);
@@ -516,7 +570,11 @@ fn check(root: &Path) -> Result<ExitCode> {
         total.unknown += c.unknown;
     };
     for f in &files {
-        let read = if codex { tscope_adapters::codex::read_file(f) } else { claude_code::read_session(f) };
+        let read = match kind {
+            Kind::Codex => tscope_adapters::codex::read_file(f),
+            Kind::Pi => tscope_adapters::pi::read_file(f),
+            Kind::ClaudeCode => claude_code::read_session(f),
+        };
         if codex && let Ok(t) = &read {
             segs_per_turn.extend(turn_counts(t, &Rules::builtin(), false).iter().map(|c| c.segments));
         }
@@ -598,7 +656,7 @@ fn check(root: &Path) -> Result<ExitCode> {
             segs_per_turn.iter().filter(|&&n| n > 12).count()
         );
     }
-    let (_, bad_index) = if codex { check_index_codex(root)? } else { check_index(root)? };
+    let (_, bad_index) = if codex { check_index_whole(root, kind)? } else { check_index(root)? };
     let ok = bad == 0
         && bad_index == 0
         && total.conserved()

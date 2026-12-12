@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 use serde::Serialize;
-use tscope_model::{EventKind, Millis, ToolCall, Trajectory, TurnOrigin};
+use tscope_model::{EventKind, Millis, ToolCall, ToolKind, Trajectory, TurnOrigin};
 
 use crate::activity::{Activity, Base, Rules, ShellClass};
 
@@ -108,6 +108,8 @@ pub enum NoteKind {
     Interrupt,
     Compaction,
     Away,
+    /// The route went back to an earlier point; other routes are not shown.
+    Branch,
     LocalCommand,
     /// A later prompt inside a subagent run.
     Prompt,
@@ -343,19 +345,31 @@ fn split<'a>(t: &'a Trajectory, rules: &Rules, subagent: bool) -> Vec<RawTurn<'a
             }
             EventKind::Compaction { trigger, pre_tokens } => {
                 let how = match trigger.as_deref() {
-                    Some("auto") => "自动",
-                    Some("manual") => "手动",
-                    Some(other) => other,
+                    Some("auto") => "（自动）",
+                    Some("manual") => "（手动）",
+                    Some("extension") => "（扩展）",
+                    Some(other) => &format!("（{other}）"),
                     None => "",
                 };
                 let text = match pre_tokens {
-                    Some(n) => format!("上下文压缩（{how}）· 压缩前 {} token", group_digits(*n)),
-                    None => format!("上下文压缩（{how}）"),
+                    // "（自动）· …", but "上下文压缩 · …" with nothing in brackets.
+                    Some(n) => {
+                        let gap = if how.is_empty() { " " } else { "" };
+                        format!("上下文压缩{how}{gap}· 压缩前 {} token", group_digits(*n))
+                    }
+                    None => format!("上下文压缩{how}"),
                 };
                 cur.items.push(Item::Other(Block::Note { seq: e.seq, kind: NoteKind::Compaction, text }));
             }
             EventKind::Away { text } => {
                 cur.items.push(Item::Other(Block::Note { seq: e.seq, kind: NoteKind::Away, text: text.clone() }))
+            }
+            EventKind::Branch { summary, left } => {
+                let mut text = format!("从这里回到了前面重来；另一条路线上的 {left} 条记录没有显示");
+                if let Some(s) = summary {
+                    text = format!("{text}\n{s}");
+                }
+                cur.items.push(Item::Other(Block::Note { seq: e.seq, kind: NoteKind::Branch, text }))
             }
             EventKind::LocalCommand { text } => cur.items.push(Item::Other(Block::Note {
                 seq: e.seq,
@@ -958,7 +972,7 @@ fn flat_blocks(items: &[Item<'_>], steps: &mut HashMap<u32, StepVm>, rules: &Rul
         match item {
             Item::Call(c) => {
                 let step = steps.remove(&c.seq).expect("step built");
-                if c.call.name == "Read" && !rules.is_shell(c.call) {
+                if c.call.kind == ToolKind::Read && !rules.is_shell(c.call) {
                     reads.push(step);
                 } else {
                     flush(&mut reads, &mut out);
@@ -985,18 +999,20 @@ fn step_vm(c: &Call<'_>, t: &Trajectory, rules: &Rules, cwd: Option<&str>, selec
         Base::Verify(_) => ("构建", shell_title(call)),
         Base::Subagent => ("子代理", call.description.clone().unwrap_or_else(|| "子代理".into())),
         Base::Bookkeeping => ("记账", call.name.clone()),
-        Base::Edit => match call.name.as_str() {
-            "Write" => ("改", format!("新建 {}", path.clone().unwrap_or_default())),
+        Base::Edit => match call.kind {
+            ToolKind::Write => ("改", format!("新建 {}", path.clone().unwrap_or_default())),
             _ => ("改", format!("改 {}", path.clone().unwrap_or_default())),
         },
         Base::Look | Base::Command if shell => ("命令", shell_title(call)),
-        _ => match call.name.as_str() {
-            "Read" | "NotebookRead" => ("读", format!("读 {}", path.clone().unwrap_or_default())),
-            "Grep" | "Glob" => ("搜索", format!("搜索 {}", call.pattern.clone().unwrap_or_default())),
-            "LS" => ("搜索", format!("列出 {}", path.clone().unwrap_or_default())),
-            "WebFetch" => ("网页", format!("打开 {}", call.path.clone().unwrap_or_default())),
-            "WebSearch" => ("网页", format!("搜索网页 {}", call.pattern.clone().unwrap_or_default())),
-            name => {
+        // By kind, so other harnesses' tools (pi `read`, `grep`, `ls`) read the same.
+        _ => match (call.kind, &call.pattern) {
+            (ToolKind::Read, _) => ("读", format!("读 {}", path.clone().unwrap_or_default())),
+            (ToolKind::Search, Some(p)) => ("搜索", format!("搜索 {p}")),
+            (ToolKind::Search, None) => ("搜索", format!("列出 {}", path.clone().unwrap_or_default())),
+            (ToolKind::Web, Some(p)) => ("网页", format!("搜索网页 {p}")),
+            (ToolKind::Web, None) => ("网页", format!("打开 {}", call.path.clone().unwrap_or_default())),
+            _ => {
+                let name = &call.name;
                 let arg = call
                     .description
                     .clone()
@@ -1083,11 +1099,10 @@ fn describe_segment(
     let shells = calls.iter().filter(|c| rules.is_shell(c)).count();
     let read_paths: BTreeSet<String> = calls
         .iter()
-        .filter(|c| matches!(c.name.as_str(), "Read" | "NotebookRead"))
+        .filter(|c| c.kind == ToolKind::Read)
         .filter_map(|c| c.path.as_deref().map(|p| rel(p, cwd)))
         .collect();
-    let searches =
-        calls.iter().filter(|c| matches!(c.name.as_str(), "Grep" | "Glob" | "LS" | "WebSearch" | "WebFetch")).count();
+    let searches = calls.iter().filter(|c| matches!(c.kind, ToolKind::Search | ToolKind::Web)).count();
     let last_step = items.iter().rev().find_map(|b| match b {
         Block::Step(s) => Some(s),
         _ => None,

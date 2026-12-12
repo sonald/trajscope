@@ -1146,6 +1146,7 @@ fn push_block_rows(out: &mut Vec<Row>, turn: usize, b: &Block, depth: u8, hits: 
                 NoteKind::Interrupt => "中断",
                 NoteKind::Compaction => "压缩",
                 NoteKind::Away => "离开",
+                NoteKind::Branch => "分支",
                 NoteKind::LocalCommand => "命令",
                 NoteKind::Prompt => "消息",
                 NoteKind::Unknown => "未识别",

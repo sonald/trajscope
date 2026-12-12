@@ -5,7 +5,7 @@ use std::io;
 use std::path::Path;
 
 use serde_json::Value;
-use tscope_model::{EventKind, Span, Trajectory};
+use tscope_model::{EventKind, Harness, Span, Trajectory};
 use tscope_payload::record::{RawNode, read_at, record_tree, status_label};
 
 /// Output longer than this is shown as head and tail only (03 §5.3).
@@ -18,8 +18,9 @@ pub const OUTPUT_MORE_LINES: usize = 2000;
 pub struct StepDetail {
     pub name: String,
     pub command: Option<String>,
-    /// The call's input as pretty JSON.
+    /// The call's input as pretty JSON; a string input (a Codex exec script) as the text itself.
     pub input: String,
+    pub input_is_string: bool,
     /// Head and tail of the output, and how many lines were left out between them.
     pub output_head: String,
     pub output_tail: String,
@@ -81,28 +82,68 @@ fn literal(line: &[u8], pointer: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Where a call's input sits in its record: Claude Code and pi keep it in the tool block with
+/// the call's id (`input`, `arguments`); a Codex call is the record's payload (`input` for a
+/// custom tool, `arguments` for a function), and a command Codex ran by itself is an
+/// `item_completed` record holding both command and output.
+fn input_pointer(t: &Trajectory, record: &Value, id: &str) -> Option<String> {
+    match t.harness {
+        Harness::Codex => {
+            if record.pointer("/payload/item").is_some() {
+                return Some("/payload/item/command".into());
+            }
+            ["/payload/input", "/payload/arguments"]
+                .into_iter()
+                .find(|p| record.pointer(p).is_some())
+                .map(str::to_string)
+        }
+        _ => {
+            let key = if t.harness == Harness::Pi { "arguments" } else { "input" };
+            let blocks = record.pointer("/message/content").and_then(Value::as_array)?;
+            let i = blocks.iter().position(|b| b.get("id").and_then(Value::as_str) == Some(id))?;
+            Some(format!("/message/content/{i}/{key}"))
+        }
+    }
+}
+
+/// Where the call's output sits in its result record.
+fn output_pointer(t: &Trajectory, record: &Value, id: &str) -> Option<String> {
+    match t.harness {
+        Harness::Codex => ["/payload/item/aggregated_output", "/payload/output"]
+            .into_iter()
+            .find(|p| record.pointer(p).is_some())
+            .map(str::to_string),
+        Harness::Pi => Some("/message/content".into()),
+        _ => {
+            let blocks = record.pointer("/message/content").and_then(Value::as_array)?;
+            let i = blocks.iter().position(|b| b.get("tool_use_id").and_then(Value::as_str) == Some(id))?;
+            Some(format!("/message/content/{i}/content"))
+        }
+    }
+}
+
 /// Read the call and its result back from the file. `more` folded lines are shown after the
 /// head (0 for the default head and tail).
 pub fn step_detail(t: &Trajectory, seq: u32, more: usize) -> io::Result<StepDetail> {
     let path = Path::new(&t.path);
-    let ev = t.events.get(seq as usize).ok_or_else(|| io::Error::other("no such event"))?;
+    let ev = t.event(seq).ok_or_else(|| io::Error::other("no such event"))?;
     let EventKind::ToolCall(call) = &ev.kind else { return Err(io::Error::other("not a tool call")) };
     let call_bytes = read_at(path, ev.span.offset, ev.span.len)?;
     let record: Value = serde_json::from_slice(&call_bytes).map_err(io::Error::other)?;
-    let block_at = record
-        .pointer("/message/content")
-        .and_then(Value::as_array)
-        .and_then(|blocks| blocks.iter().position(|b| b.get("id").and_then(Value::as_str) == Some(call.id.as_str())));
-    let input = block_at
-        .and_then(|i| record.pointer(&format!("/message/content/{i}/input")))
-        .map(|v| serde_json::to_string_pretty(v).unwrap_or_default())
-        .unwrap_or_default();
-    let input_literal =
-        block_at.map(|i| literal(&call_bytes, &format!("/message/content/{i}/input"))).unwrap_or_default();
+    let at = input_pointer(t, &record, &call.id);
+    let value = at.as_deref().and_then(|p| record.pointer(p));
+    let input_is_string = matches!(value, Some(Value::String(_)));
+    let input = match value {
+        Some(Value::String(s)) => s.clone(),
+        Some(v) => serde_json::to_string_pretty(v).unwrap_or_default(),
+        None => String::new(),
+    };
+    let input_literal = at.map(|p| literal(&call_bytes, &p)).unwrap_or_default();
     let mut d = StepDetail {
         name: call.name.clone(),
         command: call.command.clone(),
         input,
+        input_is_string,
         output_head: String::new(),
         output_tail: String::new(),
         output_hidden_lines: 0,
@@ -124,10 +165,8 @@ pub fn step_detail(t: &Trajectory, seq: u32, more: usize) -> io::Result<StepDeta
         d.exit_code = r.exit_code;
         let bytes = read_at(path, r.span.offset, r.span.len)?;
         let rec: Value = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-        let at = rec.pointer("/message/content").and_then(Value::as_array).and_then(|blocks| {
-            blocks.iter().position(|b| b.get("tool_use_id").and_then(Value::as_str) == Some(call.id.as_str()))
-        });
-        let content = at.and_then(|i| rec.pointer(&format!("/message/content/{i}/content")));
+        let at = output_pointer(t, &rec, &call.id);
+        let content = at.as_deref().and_then(|p| rec.pointer(p));
         d.output_is_string = matches!(content, Some(Value::String(_)));
         let text = content
             .map(|c| match c {
@@ -138,7 +177,7 @@ pub fn step_detail(t: &Trajectory, seq: u32, more: usize) -> io::Result<StepDeta
                 _ => String::new(),
             })
             .unwrap_or_default();
-        d.output_literal = at.map(|i| literal(&bytes, &format!("/message/content/{i}/content"))).unwrap_or_default();
+        d.output_literal = at.map(|p| literal(&bytes, &p)).unwrap_or_default();
         d.result_line = Some(String::from_utf8_lossy(&bytes).into_owned());
         d.output_bytes = text.len();
         let lines: Vec<&str> = text.lines().collect();
