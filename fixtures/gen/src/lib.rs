@@ -222,6 +222,51 @@ impl Session {
         self.result(&id, &format!("The file {file} has been updated."), false, extra)
     }
 
+    /// An Edit the way Claude Code records it: `structuredPatch` with three lines of context
+    /// and the file before the edit in `originalFile`. Returns the file after the edit.
+    pub fn edit_text(&mut self, path: &str, original: &str, old: &str, new: &str) -> String {
+        let file = format!("{}/{path}", self.cwd);
+        let id =
+            self.call("Edit", json!({"file_path": file, "old_string": old, "new_string": new, "replace_all": false}));
+        let after = original.replacen(old, new, 1);
+        let extra = json!({
+            "filePath": file, "oldString": old, "newString": new, "originalFile": original,
+            "structuredPatch": patch(original, &after), "userModified": false, "replaceAll": false,
+        });
+        self.result(&id, &format!("The file {file} has been updated successfully."), false, extra);
+        after
+    }
+
+    /// A MultiEdit: several replacements in one call, one patch.
+    pub fn multi_edit(&mut self, path: &str, original: &str, edits: &[(&str, &str)]) -> String {
+        let file = format!("{}/{path}", self.cwd);
+        let list: Vec<Value> = edits.iter().map(|(o, n)| json!({"old_string": o, "new_string": n})).collect();
+        let id = self.call("MultiEdit", json!({"file_path": file, "edits": list}));
+        let mut after = original.to_string();
+        for (o, n) in edits {
+            after = after.replacen(o, n, 1);
+        }
+        let extra = json!({"filePath": file, "edits": list, "originalFile": original, "structuredPatch": patch(original, &after)});
+        self.result(&id, &format!("Applied {} edits to {file}", edits.len()), false, extra);
+        after
+    }
+
+    /// A Write: `create` for a new file, `update` (with a patch) for one that was there.
+    pub fn write_text(&mut self, path: &str, before: Option<&str>, content: &str) -> &mut Self {
+        let file = format!("{}/{path}", self.cwd);
+        let id = self.call("Write", json!({"file_path": file, "content": content}));
+        match before {
+            None => {
+                let extra = json!({"type": "create", "filePath": file, "content": content, "structuredPatch": [], "originalFile": null});
+                self.result(&id, &format!("File created successfully at: {file}"), false, extra)
+            }
+            Some(b) => {
+                let extra = json!({"type": "update", "filePath": file, "content": content, "structuredPatch": patch(b, content), "originalFile": b});
+                self.result(&id, &format!("The file {file} has been updated successfully."), false, extra)
+            }
+        }
+    }
+
     pub fn write(&mut self, path: &str, lines: usize) -> &mut Self {
         let file = format!("{}/{path}", self.cwd);
         let content: String = (0..lines).map(|i| format!("line {i}\n")).collect();
@@ -573,11 +618,99 @@ pub fn long_turn(seed: u64, steps: usize) -> Vec<Fixture> {
 }
 
 /// All fixtures for `fixtures/claude_code/`.
+/// The hunks between two texts, as Claude Code writes `structuredPatch`: the changed lines
+/// (one region: from the first to the last line that differ) with three lines of context.
+pub fn patch(before: &str, after: &str) -> Value {
+    let a: Vec<&str> = before.lines().collect();
+    let b: Vec<&str> = after.lines().collect();
+    let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let tail = a[head..].iter().rev().zip(b[head..].iter().rev()).take_while(|(x, y)| x == y).count();
+    if head == a.len() && head == b.len() {
+        return json!([]);
+    }
+    let from = head.saturating_sub(3);
+    let a_to = (a.len() - tail + 3).min(a.len());
+    let b_to = (b.len() - tail + 3).min(b.len());
+    let mut lines: Vec<String> = a[from..head].iter().map(|l| format!(" {l}")).collect();
+    lines.extend(a[head..a.len() - tail].iter().map(|l| format!("-{l}")));
+    lines.extend(b[head..b.len() - tail].iter().map(|l| format!("+{l}")));
+    lines.extend(a[a.len() - tail..a_to].iter().map(|l| format!(" {l}")));
+    json!([{"oldStart": from + 1, "oldLines": a_to - from, "newStart": from + 1, "newLines": b_to - from, "lines": lines}])
+}
+
+const CONFIG_RS: &str = "use std::time::Duration;\n\npub struct Config {\n    pub retries: u32,\n}\n\nimpl Config {\n    pub fn timeout(&self) -> Duration {\n        Duration::from_secs(30)\n    }\n}\n";
+const MAIN_RS: &str = "mod config;\n\nfn main() {\n    let cfg = config::Config { retries: 3 };\n    run(&cfg);\n}\n\nfn run(cfg: &config::Config) {\n    println!(\"retries {}\", cfg.retries);\n}\n";
+
+/// Edits with real patches: an edit later undone, a MultiEdit, a file created then rewritten,
+/// and a subagent that edits a file of its own.
+pub fn changes() -> Vec<Fixture> {
+    let id = "0b0e0000-0000-4000-8000-000000000006";
+    let mut s = Session::new(id, CWD, START);
+    s.title("超时改成可配置").prompt("把超时改成可配置的");
+    s.read("src/config.rs", 11);
+    let config = s.edit_text(
+        "src/config.rs",
+        CONFIG_RS,
+        "    pub retries: u32,\n",
+        "    pub retries: u32,\n    pub timeout_secs: u64,\n",
+    );
+    let config2 =
+        s.edit_text("src/config.rs", &config, "Duration::from_secs(30)", "Duration::from_secs(self.timeout_secs)");
+    s.multi_edit(
+        "src/main.rs",
+        MAIN_RS,
+        &[
+            ("retries: 3 }", "retries: 3, timeout_secs: 30 }"),
+            (
+                "println!(\"retries {}\", cfg.retries);",
+                "println!(\"retries {} timeout {:?}\", cfg.retries, cfg.timeout());",
+            ),
+        ],
+    );
+    s.write_text(
+        "tests/timeout.rs",
+        None,
+        "#[test]\nfn default_timeout() {\n    assert_eq!(demo::timeout(), 30);\n}\n",
+    );
+    s.cargo_test(12, 0);
+    s.text("超时现在从配置里读。");
+    s.prompt("算了，config.rs 改回去，测试文件重写一下");
+    let back =
+        s.edit_text("src/config.rs", &config2, "Duration::from_secs(self.timeout_secs)", "Duration::from_secs(30)");
+    s.edit_text(
+        "src/config.rs",
+        &back,
+        "    pub retries: u32,\n    pub timeout_secs: u64,\n",
+        "    pub retries: u32,\n",
+    );
+    s.write_text(
+        "tests/timeout.rs",
+        Some("#[test]\nfn default_timeout() {\n    assert_eq!(demo::timeout(), 30);\n}\n"),
+        "#[test]\nfn default_timeout() {\n    assert_eq!(demo::timeout().as_secs(), 30);\n}\n",
+    );
+    s.agent("Add a changelog entry", "c4a9e2b7", "Added the entry to CHANGELOG.md.");
+    s.text("config.rs 改回去了，测试重写了。");
+    let mut a = Session::subagent(id, CWD, START + 60_000);
+    a.prompt("Add a changelog entry, report back");
+    a.edit_text(
+        "CHANGELOG.md",
+        "# Changes\n\n## 0.2\n- faster start\n",
+        "## 0.2\n",
+        "## 0.3\n- timeout is configurable\n\n## 0.2\n",
+    );
+    a.text("Added the entry to CHANGELOG.md.");
+    vec![
+        Fixture { path: format!("{id}.jsonl").into(), body: s.finish() },
+        Fixture { path: format!("{id}/subagents/agent-c4a9e2b7.jsonl").into(), body: a.finish() },
+    ]
+}
+
 pub fn all(seed: u64) -> Vec<Fixture> {
     let mut v = basic();
     v.extend(rounds());
     v.extend(subagent());
     v.extend(messy());
+    v.extend(changes());
     v.extend(big(seed));
     v
 }

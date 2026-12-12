@@ -125,7 +125,7 @@ pub const PI: &str = "pi";
 /// Bumped whenever an adapter, the numbering or `tscope_store::rows` changes what is stored
 /// for the same file: an index of another version is rebuilt (unchanged files are never read
 /// again otherwise).
-pub const PARSER_VERSION: u32 = 2;
+pub const PARSER_VERSION: u32 = 3;
 
 /// Open the index for writing, as this version of the parsers writes it.
 pub fn open_store(root: &Path) -> Result<Store> {

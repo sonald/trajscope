@@ -1,0 +1,111 @@
+---
+source: crates/tscope-service/tests/snapshots.rs
+expression: out
+---
+=== changes
+改了 4 个文件 · +17 −10
+
+src/main.rs  +6 −6
+  第 1 回合 · 第 4 步
+     1   mod config;
+     2   
+     3   fn main() {
+       -     let cfg = config::Config { retries: 3 };
+       -     run(&cfg);
+       - }
+       - 
+       - fn run(cfg: &config::Config) {
+       -     println!("retries {}", cfg.retries);
+     4 +     let cfg = config::Config { retries: 3, timeout_secs: 30 };
+     5 +     run(&cfg);
+     6 + }
+     7 + 
+     8 + fn run(cfg: &config::Config) {
+     9 +     println!("retries {} timeout {:?}", cfg.retries, cfg.timeout());
+    10   }
+
+src/config.rs  +3 −3  已撤销
+  第 1 回合 · 第 2 步
+     2   
+     3   pub struct Config {
+     4       pub retries: u32,
+     5 +     pub timeout_secs: u64,
+     6   }
+     7   
+     8   impl Config {
+  第 1 回合 · 第 3 步
+     7   
+     8   impl Config {
+     9       pub fn timeout(&self) -> Duration {
+       -         Duration::from_secs(30)
+    10 +         Duration::from_secs(self.timeout_secs)
+    11       }
+    12   }
+  第 2 回合 · 第 1 步
+     7   
+     8   impl Config {
+     9       pub fn timeout(&self) -> Duration {
+       -         Duration::from_secs(self.timeout_secs)
+    10 +         Duration::from_secs(30)
+    11       }
+    12   }
+  第 2 回合 · 第 2 步
+     2   
+     3   pub struct Config {
+     4       pub retries: u32,
+       -     pub timeout_secs: u64,
+     5   }
+     6   
+     7   impl Config {
+
+tests/timeout.rs  +5 −1
+  第 1 回合 · 第 5 步
+     1 + #[test]
+     2 + fn default_timeout() {
+     3 +     assert_eq!(demo::timeout(), 30);
+     4 + }
+  第 2 回合 · 第 3 步
+     1   #[test]
+     2   fn default_timeout() {
+       -     assert_eq!(demo::timeout(), 30);
+     3 +     assert_eq!(demo::timeout().as_secs(), 30);
+     4   }
+
+CHANGELOG.md  +3
+  第 2 回合 · 第 4 步 · 子代理 Add a changelog entry
+     1   # Changes
+     2   
+     3 + ## 0.3
+     4 + - timeout is configurable
+     5 + 
+     6   ## 0.2
+     7   - faster start
+
+=== codex
+改了 2 个文件 · +4 −2
+
+src/a.rs  +2 −2
+  第 1 回合 · 第 1 步
+     4   fn a() {
+       -     1
+     5 +     2
+     6   }
+  第 1 回合 · 第 2 步
+       -     2
+       +     3
+
+src/b.rs  +2
+  第 1 回合 · 第 1 步
+     1 + pub fn b() {}
+     2 + 
+
+=== pi tree
+改了 1 个文件 · +2 −2
+
+src/dur.rs  +2 −2
+  第 1 回合 · 第 2 步
+       - s.strip_suffix('m')?.parse().ok()
+       + split_units(s)
+  第 2 回合 · 第 1 步
+       - split_units(s)
+       + hours_and_minutes(s)

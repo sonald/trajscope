@@ -108,7 +108,7 @@ pub fn build(m: &ReaderModel, t: &Trajectory) -> Overview {
     let mut result = Vec::new();
     match (&commit, files_sum.len()) {
         (Some(h), _) => result.push(format!("{}。", committed(h))),
-        (None, 0) => result.push("没有改文件。".to_string()),
+        (None, 0) => result.push("没有编辑文件的调用。".to_string()),
         (None, n) => result.push(format!("改了 {n} 个文件，没有提交。")),
     }
     if let Some(s) = last_of("测试") {
@@ -174,7 +174,7 @@ pub fn build(m: &ReaderModel, t: &Trajectory) -> Overview {
                 };
                 format!("改了 {} 个文件{tail}", tv.files_edited)
             } else if tv.n_steps > 0 {
-                format!("用了 {} 步，没有改文件", tv.n_steps)
+                format!("用了 {} 步，没有编辑文件的调用", tv.n_steps)
             } else {
                 "只回复".to_string()
             };

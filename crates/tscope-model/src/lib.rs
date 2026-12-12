@@ -87,7 +87,19 @@ pub struct ToolCall {
     /// Lines added and removed, when the call edits a file and the record says how.
     pub lines_added: Option<u32>,
     pub lines_removed: Option<u32>,
+    /// More files the same call changed (a Codex patch can touch several); `path` and the line
+    /// counts above are the first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub more_files: Vec<FileEdit>,
     pub result: Option<ToolResult>,
+}
+
+/// A file a call changed and by how many lines.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct FileEdit {
+    pub path: String,
+    pub added: u32,
+    pub removed: u32,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -420,6 +432,7 @@ mod tests {
             pattern: None,
             lines_added: None,
             lines_removed: None,
+            more_files: Vec::new(),
             result: None,
         }
     }

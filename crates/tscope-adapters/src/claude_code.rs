@@ -18,7 +18,7 @@ use tscope_model::{
     Subagent, ToolCall, ToolKind, ToolResult, Trajectory, TurnOrigin, Usage,
 };
 
-use crate::util::{cut_chars, head_lines, parse_iso_millis, tail_lines};
+use crate::util::{cut_chars, head_lines, parse_iso_millis, replaced_counts, tail_lines};
 
 /// Record types Claude Code writes that are not part of the conversation.
 /// Anything not listed here and not user / assistant / system is "未识别".
@@ -528,7 +528,15 @@ impl Builder {
         let agent_id = extra.and_then(|e| e.get("agentId")).and_then(Value::as_str).map(str::to_string).or_else(|| {
             is_subagent_call.then(|| AGENT_ID.captures_iter(&text).last().map(|c| c[1].to_string())).flatten()
         });
-        let patch_counts = extra.and_then(|e| e.get("structuredPatch")).and_then(count_patch);
+        // What was written: a new file's `content` can differ from the call's (Claude Code stamps
+        // files it writes to its memory folder).
+        let patch_counts = extra.and_then(|e| e.get("structuredPatch")).and_then(count_patch).or_else(|| {
+            let e = extra?;
+            (e.get("type").and_then(Value::as_str) == Some("create"))
+                .then(|| e.get("content").and_then(Value::as_str))
+                .flatten()
+                .map(|c| (line_count(c), 0))
+        });
         let head = head_lines(&text, 6, 600);
         let tail = if text.lines().count() > 6 { tail_lines(&text, 6, 600) } else { String::new() };
         let result =
@@ -556,6 +564,7 @@ impl Builder {
                     pattern: None,
                     lines_added: added,
                     lines_removed: removed,
+                    more_files: Vec::new(),
                     result: Some(result),
                 },
             });
@@ -660,13 +669,24 @@ fn tool_call(block: &Value) -> ToolCall {
     });
     let pattern = s("pattern").or_else(|| s("query"));
     let (lines_added, lines_removed) = match name.as_str() {
-        "Edit" => (s("new_string").map(|t| line_count(&t)), s("old_string").map(|t| line_count(&t))),
+        // Until the result's patch says (it does for most edits).
+        "Edit" => match (s("old_string"), s("new_string")) {
+            (Some(o), Some(n)) => {
+                let (a, r) = replaced_counts(&o, &n);
+                (Some(a), Some(r))
+            }
+            _ => (None, None),
+        },
         "MultiEdit" => {
             let edits = input.get("edits").and_then(Value::as_array);
-            let sum = |k: &str| {
-                edits.map(|es| es.iter().filter_map(|e| e.get(k).and_then(Value::as_str)).map(line_count).sum())
-            };
-            (sum("new_string"), sum("old_string"))
+            let pairs = edits.map(|es| {
+                es.iter().fold((0, 0), |(a, r), e| {
+                    let g = |k: &str| e.get(k).and_then(Value::as_str).unwrap_or("");
+                    let (x, y) = replaced_counts(g("old_string"), g("new_string"));
+                    (a + x, r + y)
+                })
+            });
+            (pairs.map(|p| p.0), pairs.map(|p| p.1))
         }
         "Write" => (s("content").map(|t| line_count(&t)), Some(0)),
         _ => (None, None),
@@ -680,6 +700,7 @@ fn tool_call(block: &Value) -> ToolCall {
         pattern,
         lines_added,
         lines_removed,
+        more_files: Vec::new(),
         result: None,
         name,
     }
@@ -691,7 +712,8 @@ fn line_count(s: &str) -> u32 {
 
 /// Count `+` and `-` lines in Claude Code's `structuredPatch` (a list of hunks with `lines`).
 fn count_patch(v: &Value) -> Option<(u32, u32)> {
-    let hunks = v.as_array()?;
+    // A new file's patch is empty: the call's content says how many lines it has.
+    let hunks = v.as_array().filter(|h| !h.is_empty())?;
     let (mut added, mut removed) = (0, 0);
     for h in hunks {
         for line in h.get("lines").and_then(Value::as_array).into_iter().flatten() {

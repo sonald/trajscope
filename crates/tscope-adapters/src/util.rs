@@ -81,6 +81,16 @@ pub fn cut_chars(s: &str, max_chars: usize) -> String {
     }
 }
 
+/// Lines added and removed when `old` is replaced by `new`: lines the two share at the start
+/// and the end are kept, not counted (the same rule as the 改动 page's hunks).
+pub fn replaced_counts(old: &str, new: &str) -> (u32, u32) {
+    let a: Vec<&str> = old.lines().collect();
+    let b: Vec<&str> = new.lines().collect();
+    let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let tail = a[head..].iter().rev().zip(b[head..].iter().rev()).take_while(|(x, y)| x == y).count();
+    ((b.len() - head - tail) as u32, (a.len() - head - tail) as u32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

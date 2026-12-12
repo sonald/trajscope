@@ -35,7 +35,7 @@ use tscope_model::{
     ToolKind, ToolResult, Trajectory, TurnOrigin, Usage,
 };
 
-use crate::util::{cut_chars, head_lines, parse_iso_millis, tail_lines};
+use crate::util::{cut_chars, head_lines, parse_iso_millis, replaced_counts, tail_lines};
 
 /// Session files under a pi home (`~/.pi`), its `agent/sessions` directory, or one project
 /// directory in it; sorted.
@@ -533,14 +533,27 @@ fn tool_call(block: &Value) -> ToolCall {
     let lines = |t: &str| if t.is_empty() { 0 } else { t.lines().count() as u32 };
     let kind = tool_kind(&name);
     let (lines_added, lines_removed) = match name.as_str() {
-        "edit" => match args.get("edits").and_then(Value::as_array) {
-            Some(edits) => {
-                let sum =
-                    |k: &str| edits.iter().filter_map(|e| e.get(k).and_then(Value::as_str)).map(lines).sum::<u32>();
-                (Some(sum("newText")), Some(sum("oldText")))
+        "edit" => {
+            let pairs: Vec<(String, String)> = match args.get("edits").and_then(Value::as_array) {
+                Some(edits) => edits
+                    .iter()
+                    .map(|e| {
+                        let g = |k: &str| e.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+                        (g("oldText"), g("newText"))
+                    })
+                    .collect(),
+                None => s("oldText").zip(s("newText")).into_iter().collect(),
+            };
+            if pairs.is_empty() {
+                (None, None)
+            } else {
+                let (a, r) = pairs.iter().fold((0, 0), |(a, r), (o, n)| {
+                    let (x, y) = replaced_counts(o, n);
+                    (a + x, r + y)
+                });
+                (Some(a), Some(r))
             }
-            None => (s("newText").map(|t| lines(&t)), s("oldText").map(|t| lines(&t))),
-        },
+        }
         "write" => (s("content").map(|t| lines(&t)), Some(0)),
         _ => (None, None),
     };
@@ -553,6 +566,7 @@ fn tool_call(block: &Value) -> ToolCall {
         pattern: s("pattern"),
         lines_added,
         lines_removed,
+        more_files: Vec::new(),
         result: None,
         name,
     }

@@ -166,7 +166,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     }
                     return Ok(ExitCode::SUCCESS);
                 }
-                other => anyhow::bail!("没有 {other} 这一页（有 convo、overview）"),
+                "changes" => {
+                    print!("{}", tscope_service::changes::dump(&tscope_service::changes::changes(&m, &t)));
+                    return Ok(ExitCode::SUCCESS);
+                }
+                other => anyhow::bail!("没有 {other} 这一页（有 convo、overview、changes）"),
             }
             if json {
                 println!("{}", serde_json::to_string_pretty(&m)?);
@@ -421,6 +425,56 @@ fn check_literals(t: &Trajectory, checked: &mut usize, bad: &mut usize) {
     }
 }
 
+#[derive(Default)]
+struct ChangeTally {
+    files: usize,
+    changes: usize,
+    from_subagents: usize,
+    unread: usize,
+    counts_differ: usize,
+    cut: usize,
+    bad_links: usize,
+    applied: usize,
+    not_matching: usize,
+    undone: usize,
+}
+
+/// The 改动 page of a session: hunks read back from the records add up to the line counts the
+/// adapters keep, every change links to a step the reader shows, and Claude Code's patches
+/// match the file they were made to.
+fn check_changes(t: &Trajectory, c: &mut ChangeTally) {
+    use tscope_service::changes::{Mark, changes};
+    let m = build(t, &Rules::builtin(), &ReaderOpts::default());
+    let mut shown = std::collections::HashSet::new();
+    for tv in &m.turns {
+        shown.extend(steps_in(tv).iter().map(|s| s.seq));
+    }
+    let ch = changes(&m, t);
+    c.unread += ch.unread;
+    c.applied += ch.patches_applied;
+    c.not_matching += ch.patches_not_matching;
+    for f in &ch.files {
+        c.files += 1;
+        c.undone += f.undone as usize;
+        let (mut added, mut removed, mut hidden) = (0, 0, 0);
+        for v in &f.changes {
+            c.changes += 1;
+            c.from_subagents += v.change.by.is_some() as usize;
+            c.bad_links += !shown.contains(&v.change.seq) as usize;
+            for h in &v.hunks {
+                hidden += h.hidden;
+                added += h.lines.iter().filter(|(k, _)| *k == Mark::Added).count() as u32;
+                removed += h.lines.iter().filter(|(k, _)| *k == Mark::Removed).count() as u32;
+            }
+        }
+        if hidden > 0 {
+            c.cut += 1;
+        } else if (added, removed) != (f.sum.added, f.sum.removed) {
+            c.counts_differ += 1;
+        }
+    }
+}
+
 /// Build the reader for one trajectory, default and all-flat, and check it against the counts.
 fn verify_reader(t: &Trajectory, subagent: bool, turns: &mut usize, bad: &mut usize) {
     let rules = Rules::builtin();
@@ -647,6 +701,7 @@ fn check(root: &Path) -> Result<ExitCode> {
     let mut total = IngestCounts::default();
     let (mut sessions, mut subagents, mut bad, mut events) = (0usize, 0usize, 0usize, 0usize);
     let (mut raw, mut turns, mut bad_turns) = (0usize, 0usize, 0usize);
+    let mut tally = ChangeTally::default();
     let (mut presses, mut panics) = (0usize, 0usize);
     let (mut entered, mut linked, mut bad_back) = (0usize, 0usize, 0usize);
     let (mut literals, mut bad_literals) = (0usize, 0usize);
@@ -715,6 +770,7 @@ fn check(root: &Path) -> Result<ExitCode> {
         add(&t.counts);
         count_calls(&t);
         verify_reader(&t, false, &mut turns, &mut bad_turns);
+        check_changes(&t, &mut tally);
         walk_keys(&t, false, &mut presses, &mut panics);
         walk_subagents(&t, &mut entered, &mut linked, &mut bad_back, &mut panics);
         check_literals(&t, &mut literals, &mut bad_literals);
@@ -744,6 +800,19 @@ fn check(root: &Path) -> Result<ExitCode> {
     );
     println!(
         "阅读器：建了 {turns} 个回合（默认和逐条各一遍），步骤号或段数、轮数不对的，以及概览的时间加起来不等于首尾时间差、链到不显示的行的，共 {bad_turns} 个"
+    );
+    println!(
+        "改动：{} 个文件 {} 处改动（子代理的 {}）；读不回内容的 {}，读回的增删行数和记录的不同的文件 {}（另有 {} 个文件只显示了开头，没比），链到不显示的行的 {}；补丁套到改之前的文件上 {} 次，对不上 {} 次；能证明改回原样的文件 {}",
+        tally.files,
+        tally.changes,
+        tally.from_subagents,
+        tally.unread,
+        tally.counts_differ,
+        tally.cut,
+        tally.bad_links,
+        tally.applied,
+        tally.not_matching,
+        tally.undone
     );
     println!("按键脚本：每个回合按一遍，共 {presses} 次按键，崩溃 {panics} 次");
     println!(

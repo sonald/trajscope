@@ -31,9 +31,10 @@ pub enum Action {
     OpenRaw,
     ToggleFlat,
     Help,
-    /// Tabs by number (03 §7): 概览 (1), 对话 (2) and 原文 (5) exist so far.
+    /// Tabs by number (03 §7): 概览 (1), 对话 (2), 改动 (3) and 原文 (5) exist so far.
     ShowOverview,
     ShowConvo,
+    ShowChanges,
     ShowRaw,
     /// The 复制 menu of the selected step (03 §7 `c`).
     CopyMenu,
@@ -60,6 +61,7 @@ impl Action {
             "help" => Action::Help,
             "show_overview" => Action::ShowOverview,
             "show_convo" => Action::ShowConvo,
+            "show_changes" => Action::ShowChanges,
             "show_raw" => Action::ShowRaw,
             "copy_menu" => Action::CopyMenu,
             "search" => Action::Search,
@@ -87,7 +89,17 @@ pub enum Page {
     /// 概览 (03 §3.1): built from the records, no model.
     Overview,
     Convo,
+    /// 改动 (03 §3.3): each file's changes, read back from the records.
+    Changes,
     Raw,
+}
+
+impl Page {
+    /// The pages that sum up the session: their rows open the conversation at a step, and
+    /// Backspace comes back (03 §8 C6).
+    pub fn sums_up(self) -> bool {
+        matches!(self, Page::Overview | Page::Changes)
+    }
 }
 
 /// How the detail shows a step's fields (03 §8 C1).
@@ -148,7 +160,7 @@ pub struct Row {
 /// left when a subagent was entered (03 §6.1). Each level keeps its own fold state, because row
 /// keys like `t3.n7` repeat between a session and its subagents.
 enum Place {
-    Here { turn: usize, focus: Option<String>, selected: Option<(usize, usize)>, page: Page },
+    Here { turn: usize, focus: Option<String>, selected: Option<(usize, usize)>, page: Page, file: usize },
     Up(Box<Level>),
 }
 
@@ -172,6 +184,8 @@ pub struct ReaderNav {
     /// Position in `model.turns` of the turn on screen.
     pub turn: usize,
     pub page: Page,
+    /// The file picked on the 改动 page (its place in [`ReaderNav::changed_files`]).
+    pub changes_file: usize,
     pub help: bool,
     focus: Option<String>,
     highlight: Option<usize>,
@@ -217,6 +231,7 @@ impl ReaderNav {
             model,
             turn,
             page: Page::Convo,
+            changes_file: 0,
             help: false,
             focus: None,
             highlight: None,
@@ -552,31 +567,27 @@ impl ReaderNav {
     /// A click on a tab, or its number key.
     pub fn show_page(&mut self, page: Page) {
         match (self.page, page) {
-            (Page::Overview, Page::Overview) => {}
-            (Page::Raw, Page::Overview) => {
-                if matches!(self.history.last(), Some(Place::Here { page: Page::Convo, .. })) {
-                    self.history.pop();
-                }
-                self.page = Page::Overview;
-            }
-            (_, Page::Overview) => self.page = Page::Overview,
-            (Page::Overview, Page::Convo) => self.page = Page::Convo,
-            (Page::Overview, Page::Raw) => {
-                self.push();
-                self.page = Page::Raw;
-            }
-            (Page::Convo, Page::Raw) => {
-                self.push();
-                self.page = Page::Raw;
-            }
+            (a, b) if a == b => {}
             // Keep the step you are on now (03 §8 C3); drop the place `o` or `5` saved.
             (Page::Raw, Page::Convo) => {
-                if matches!(self.history.last(), Some(Place::Here { page: Page::Convo, .. })) {
-                    self.history.pop();
-                }
+                self.drop_convo_place();
                 self.page = Page::Convo;
             }
-            _ => {}
+            (Page::Raw, p) if p.sums_up() => {
+                self.drop_convo_place();
+                self.page = p;
+            }
+            (_, Page::Raw) => {
+                self.push();
+                self.page = Page::Raw;
+            }
+            (_, p) => self.page = p,
+        }
+    }
+
+    fn drop_convo_place(&mut self) {
+        if matches!(self.history.last(), Some(Place::Here { page: Page::Convo, .. })) {
+            self.history.pop();
         }
     }
 
@@ -585,14 +596,40 @@ impl ReaderNav {
         crate::overview::build(&self.model, &self.traj)
     }
 
-    /// From the 概览: show event `seq` in the conversation; Backspace comes back (03 §8 C6).
+    /// From the 概览 or 改动: show event `seq` in the conversation; Backspace comes back
+    /// (03 §8 C6).
     pub fn open_at(&mut self, seq: u32) {
+        let from = self.page;
         self.push();
         self.page = Page::Convo;
         if !self.go_to_seq(seq) {
             self.history.pop();
-            self.page = Page::Overview;
+            self.page = from;
         }
+    }
+
+    /// The 改动 page of what is shown, read back from the files.
+    pub fn changes(&self) -> crate::changes::Changes {
+        crate::changes::changes(&self.model, &self.traj)
+    }
+
+    /// The changed files in the order the 改动 page lists them (no reading).
+    pub fn changed_files(&self) -> Vec<crate::changes::FileSum> {
+        crate::changes::by_file(&crate::changes::file_changes(&self.model, &self.traj))
+    }
+
+    /// From a file row of the 概览: that file on the 改动 page; Backspace comes back.
+    pub fn show_file(&mut self, path: &str) {
+        if let Some(i) = self.changed_files().iter().position(|f| f.path == path) {
+            self.push();
+            self.page = Page::Changes;
+            self.changes_file = i;
+        }
+    }
+
+    /// Pick a file on the 改动 page (a click on the list).
+    pub fn pick_file(&mut self, i: usize) {
+        self.changes_file = i.min(self.changed_files().len().saturating_sub(1));
     }
 
     /// The 原文 page: the selected step, else the focused step, else the turn's prompt.
@@ -654,7 +691,25 @@ impl ReaderNav {
         if !matches!(a, Action::Follow | Action::Help | Action::Search) {
             self.following = false;
         }
-        if self.page == Page::Overview {
+        if self.page == Page::Changes {
+            match a {
+                // j and k pick the file; Enter shows its first change in the conversation.
+                Action::Down | Action::Up => {
+                    let n = self.changed_files().len();
+                    let i = self.changes_file as isize + if a == Action::Down { 1 } else { -1 };
+                    self.changes_file = i.clamp(0, n.saturating_sub(1) as isize) as usize;
+                    return;
+                }
+                Action::Enter => {
+                    if let Some(f) = self.changed_files().get(self.changes_file) {
+                        self.open_at(f.seq);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if self.page.sums_up() {
             match a {
                 // The overview has no rows of its own to move on.
                 Action::Down | Action::Up | Action::Enter | Action::ToggleFlat | Action::CopyMenu => return,
@@ -707,6 +762,7 @@ impl ReaderNav {
             Action::Help => self.help = !self.help,
             Action::ShowOverview => self.show_page(Page::Overview),
             Action::ShowConvo => self.show_page(Page::Convo),
+            Action::ShowChanges => self.show_page(Page::Changes),
             Action::ShowRaw => self.show_page(Page::Raw),
             Action::CopyMenu => self.copy_menu = self.selected().is_some() && self.page == Page::Convo,
         }
@@ -859,15 +915,17 @@ impl ReaderNav {
             focus: self.focus.clone(),
             selected: self.opts.selected,
             page: self.page,
+            file: self.changes_file,
         });
     }
 
     fn back(&mut self) {
         match self.history.pop() {
             None => {}
-            Some(Place::Here { turn, focus, selected, page }) => {
+            Some(Place::Here { turn, focus, selected, page, file }) => {
                 self.turn = turn;
                 self.page = page;
+                self.changes_file = file;
                 if self.opts.selected != selected {
                     self.opts.selected = selected;
                     self.rebuild();

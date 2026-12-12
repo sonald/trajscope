@@ -31,8 +31,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use tscope_model::{
-    BrokenReason, Event, EventKind, Fidelity, Harness, IngestCounts, Millis, ModelCall, Span, ToolCall, ToolKind,
-    ToolResult, Trajectory, TurnOrigin, Usage,
+    BrokenReason, Event, EventKind, Fidelity, FileEdit, Harness, IngestCounts, Millis, ModelCall, Span, ToolCall,
+    ToolKind, ToolResult, Trajectory, TurnOrigin, Usage,
 };
 
 use crate::util::{head_lines, parse_iso_millis, tail_lines};
@@ -82,9 +82,8 @@ struct Work {
     commands: Vec<String>,
     exit_code: Option<i32>,
     failed: bool,
-    changed: Option<String>,
-    added: u32,
-    removed: u32,
+    /// Files changed, in order, with lines added and removed in each.
+    changed: Vec<FileEdit>,
 }
 
 struct Builder {
@@ -329,6 +328,7 @@ impl Builder {
                     pattern: None,
                     lines_added: None,
                     lines_removed: None,
+                    more_files: Vec::new(),
                     result: None,
                     name,
                 };
@@ -416,6 +416,7 @@ impl Builder {
                             pattern: None,
                             lines_added: None,
                             lines_removed: None,
+                            more_files: Vec::new(),
                             result: None,
                         };
                         let text = str_at(item, "/aggregated_output").unwrap_or_default();
@@ -455,15 +456,17 @@ fn add_work(w: &mut Work, item: &Value) {
         Some("FileChange") => {
             if let Some(changes) = item.get("changes").and_then(Value::as_object) {
                 for (path, ch) in changes {
-                    w.changed.get_or_insert_with(|| path.clone());
-                    let diff = ch.get("unified_diff").and_then(Value::as_str).unwrap_or("");
-                    for l in diff.lines() {
-                        if l.starts_with('+') && !l.starts_with("+++") {
-                            w.added += 1;
-                        } else if l.starts_with('-') && !l.starts_with("---") {
-                            w.removed += 1;
+                    let at = match w.changed.iter().position(|f| f.path == *path) {
+                        Some(i) => i,
+                        None => {
+                            w.changed.push(FileEdit { path: path.clone(), added: 0, removed: 0 });
+                            w.changed.len() - 1
                         }
-                    }
+                    };
+                    let diff = ch.get("unified_diff").and_then(Value::as_str).unwrap_or("");
+                    let (added, removed) = diff_counts(diff);
+                    w.changed[at].added += added;
+                    w.changed[at].removed += removed;
                 }
             }
             if item.get("status").and_then(Value::as_str) == Some("failed") {
@@ -491,12 +494,26 @@ fn session_ids(text: &str) -> Vec<String> {
     ids
 }
 
+/// Lines added and removed in a unified diff (its `---` / `+++` header lines are not counted).
+pub fn diff_counts(diff: &str) -> (u32, u32) {
+    let (mut added, mut removed) = (0, 0);
+    for l in diff.lines() {
+        if l.starts_with('+') && !l.starts_with("+++") {
+            added += 1;
+        } else if l.starts_with('-') && !l.starts_with("---") {
+            removed += 1;
+        }
+    }
+    (added, removed)
+}
+
 fn apply_work(c: &mut ToolCall, w: &Work) {
-    if let Some(path) = &w.changed {
+    if let Some((first, more)) = w.changed.split_first() {
         c.kind = ToolKind::Edit;
-        c.path = Some(path.clone());
-        c.lines_added = Some(w.added);
-        c.lines_removed = Some(w.removed);
+        c.path = Some(first.path.clone());
+        c.lines_added = Some(first.added);
+        c.lines_removed = Some(first.removed);
+        c.more_files = more.to_vec();
     } else if !w.commands.is_empty() {
         c.kind = ToolKind::Shell;
     }

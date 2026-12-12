@@ -18,6 +18,7 @@
 "?" = "help"
 "1" = "show_overview"
 "2" = "show_convo"
+"3" = "show_changes"
 "5" = "show_raw"
 "c" = "copy_menu"
 "/" = "search"

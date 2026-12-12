@@ -33,6 +33,9 @@ pub struct ReaderView {
     detail: Option<(usize, StepVm, Result<StepDetail, String>)>,
     raw: Option<Result<RawView, String>>,
     overview: Option<Rc<tscope_service::overview::Overview>>,
+    /// The 改动 page, read back from the files: kept while the same session (and the same
+    /// number of events) is shown.
+    changes: Option<(String, usize, Rc<tscope_service::changes::Changes>)>,
     outline: Rc<Vec<OutlineItem>>,
     /// The 复制 menu's entries while it is open, and what was copied last.
     copy_items: Vec<CopyItem>,
@@ -176,6 +179,7 @@ impl ReaderView {
             detail: None,
             raw: None,
             overview: None,
+            changes: None,
             outline: Rc::new(Vec::new()),
             copy_items: Vec::new(),
             copied: None,
@@ -507,9 +511,15 @@ impl ReaderView {
         self.copy_items = if self.nav.copy_menu { self.nav.copy_items() } else { Vec::new() };
         self.raw = match self.nav.page {
             Page::Raw => self.nav.raw().map(|r| r.map_err(|e| e.to_string())),
-            Page::Convo | Page::Overview => None,
+            Page::Convo | Page::Overview | Page::Changes => None,
         };
         self.overview = (self.nav.page == Page::Overview).then(|| Rc::new(self.nav.overview()));
+        if self.nav.page == Page::Changes {
+            let key = (self.nav.traj.path.clone(), self.nav.traj.events.len());
+            if self.changes.as_ref().is_none_or(|(p, n, _)| (p, *n) != (&key.0, key.1)) {
+                self.changes = Some((key.0, key.1, Rc::new(self.nav.changes())));
+            }
+        }
     }
 
     /// Open another session file in this window (a file dropped on it). If it cannot be read,
@@ -707,6 +717,7 @@ impl ReaderView {
                     .gap(px(28.))
                     .child(tab("概览", Page::Overview))
                     .child(tab("对话", Page::Convo))
+                    .child(tab("改动", Page::Changes))
                     .child(tab("原文", Page::Raw)),
             )
     }
@@ -1165,6 +1176,207 @@ impl ReaderView {
         cx.notify();
     }
 
+    /// A file row of the 概览: that file on the 改动 page.
+    pub fn show_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.nav.show_file(path);
+        self.refresh();
+        cx.notify();
+    }
+
+    pub fn pick_file(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.nav.pick_file(i);
+        self.refresh();
+        cx.notify();
+    }
+
+    /// The 改动 page (board Read-changes): the files on the left, the picked file's changes in
+    /// the middle, each under the step that made it.
+    fn changes_page(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        use tscope_service::changes::{Mark, sum_text};
+        let t = &self.theme;
+        let page = div().flex_1().flex().min_h_0();
+        let Some((_, _, c)) = self.changes.clone() else { return page };
+        let at = self.nav.changes_file.min(c.files.len().saturating_sub(1));
+        let mut nav = div()
+            .id("changed-files")
+            .flex_none()
+            .w(px(t.outline))
+            .h_full()
+            .bg(p.side)
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .px(px(24.))
+                    .pt(px(20.))
+                    .pb(px(8.))
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.faint)
+                    .child(format!("改了 {} 个文件 · +{} −{}", c.files.len(), c.added, c.removed)),
+            );
+        for (i, f) in c.files.iter().enumerate() {
+            let on = i == at;
+            nav = nav.child(
+                div()
+                    .id(("changed-file", i))
+                    .mx(px(12.))
+                    .h(px(44.))
+                    .px(px(12.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(p.sel))
+                    .when(!on, |d| d.hover(|s| s.bg(p.card)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_file(i, cx)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(t.mono.clone())
+                            .text_size(px(13.5))
+                            .when(on, |d| d.font_weight(FontWeight::MEDIUM))
+                            .text_color(if f.undone { p.faint } else { p.ink })
+                            .child(f.sum.path.clone()),
+                    )
+                    .child(div().flex_none().text_size(px(13.)).text_color(p.faint).child(if f.undone {
+                        "已撤销".to_string()
+                    } else {
+                        sum_text(&f.sum)
+                    })),
+            );
+        }
+        let nav = nav.child(div().flex_1()).child(
+            div()
+                .px(px(24.))
+                .py(px(14.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(12.5))
+                .text_color(p.faint)
+                .child(kbd("?", p))
+                .child("全部快捷键"),
+        );
+        let main = div().id("changes").flex_1().min_w_0().h_full().overflow_y_scroll().flex().justify_center();
+        let Some(f) = c.files.get(at) else {
+            return page
+                .child(nav)
+                .child(main.child(div().py(px(36.)).text_color(p.faint).child("这条会话没有编辑文件的调用")));
+        };
+        let turns: Vec<String> = f.sum.turns.iter().map(|n| n.to_string()).collect();
+        let mut sub = format!("{} · 第 {} 回合里改了 {} 次", sum_text(&f.sum), turns.join("、"), f.changes.len());
+        if f.undone {
+            sub.push_str(" · 最后改回了原样");
+        }
+        let mut col = div().w_full().max_w(px(900.)).px(px(48.)).py(px(36.)).flex().flex_col().gap(px(28.)).child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap(px(14.))
+                .child(
+                    div()
+                        .font_family(t.mono.clone())
+                        .text_size(px(18.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(f.sum.path.clone()),
+                )
+                .child(div().text_size(px(13.5)).text_color(p.faint).child(sub)),
+        );
+        for (k, v) in f.changes.iter().enumerate() {
+            let seq = v.change.seq;
+            let mut code = div()
+                .flex()
+                .flex_col()
+                .py(px(6.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(p.line)
+                .overflow_hidden()
+                .font_family(t.mono.clone())
+                .text_size(px(13.5))
+                .line_height(relative(1.75));
+            if v.hunks.is_empty() {
+                code = code.child(div().px(px(16.)).text_color(p.faint).child("记录里没有这次改动的内容"));
+            }
+            for (j, h) in v.hunks.iter().enumerate() {
+                if j > 0 {
+                    code = code.child(div().h(px(1.)).my(px(6.)).bg(p.line));
+                }
+                let mut n = h.new_start;
+                for (mark, text) in &h.lines {
+                    let (bg, fg, sign) = match mark {
+                        Mark::Added => (Some(p.sel), p.ink, "+"),
+                        Mark::Removed => (Some(p.side), p.muted, "−"),
+                        Mark::Same => (None, p.ink, ""),
+                    };
+                    let num = match mark {
+                        Mark::Removed => String::new(),
+                        _ => {
+                            let s = n.map(|x| x.to_string()).unwrap_or_default();
+                            n = n.map(|x| x + 1);
+                            s
+                        }
+                    };
+                    code = code.child(
+                        div()
+                            .flex()
+                            .when_some(bg, |d, bg| d.bg(bg))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(44.))
+                                    .pr(px(12.))
+                                    .flex()
+                                    .justify_end()
+                                    .text_color(p.faint)
+                                    .child(num),
+                            )
+                            .child(div().flex_none().w(px(18.)).text_color(p.faint).child(sign))
+                            .child(div().flex_1().min_w_0().text_color(fg).whitespace_nowrap().child(text.clone())),
+                    );
+                }
+                if h.hidden > 0 {
+                    code =
+                        code.child(div().pl(px(62.)).text_color(p.faint).child(format!("还有 {} 行没显示", h.hidden)));
+                }
+            }
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .id(("change-at", k))
+                            .text_size(px(13.5))
+                            .text_color(p.accent)
+                            .cursor_pointer()
+                            .hover(|s| s.underline())
+                            .on_click(cx.listener(move |this, _, _, cx| this.open_at(seq, cx)))
+                            .child(v.change.place()),
+                    )
+                    .child(code),
+            );
+        }
+        if c.unread > 0 {
+            col = col.child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(p.faint)
+                    .child(format!("行号是那一步改完时的位置；有 {} 处改动的内容记录里没有", c.unread)),
+            );
+        } else {
+            col = col.child(div().text_size(px(13.)).text_color(p.faint).child("行号是那一步改完时的位置"));
+        }
+        page.child(nav).child(main.child(col))
+    }
+
     /// The 概览 page (board Read-overview).
     fn overview_page(&self, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = &self.theme;
@@ -1224,7 +1436,11 @@ impl ReaderView {
             .iter()
             .enumerate()
             .map(|(i, f)| {
-                row(("file", i), Some(f.seq))
+                let path = f.path.clone();
+                row(("file", i), None)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.sel))
+                    .on_click(cx.listener(move |this, _, _, cx| this.show_file(&path, cx)))
                     .child(
                         div()
                             .flex_1()
@@ -1319,7 +1535,7 @@ impl ReaderView {
             .child(section(
                 label(format!("改了哪些文件 · +{} −{}", o.lines_added, o.lines_removed)),
                 files,
-                "没有改文件",
+                "没有编辑文件的调用",
             ))
             .child(
                 div()
@@ -1667,6 +1883,7 @@ impl Render for ReaderView {
             Page::Overview => {
                 div().flex_1().flex().min_h_0().child(self.outline(p, cx)).child(self.overview_page(p, cx))
             }
+            Page::Changes => self.changes_page(p, cx),
         };
         div()
             .id("reader")

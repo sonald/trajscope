@@ -538,3 +538,35 @@ fn overview_tab_and_back() {
     keys(&mut n, "2");
     assert_eq!(n.page, Page::Convo);
 }
+
+/// 05 M2-9: the 改动 tab. j/k pick a file, Enter shows its first change in the conversation and
+/// Backspace comes back to the same file; a file row of the 概览 opens that file here.
+#[test]
+fn changes_tab_and_back() {
+    let f = fx(fixtures_gen::changes(), "0b0e0000-0000-4000-8000-000000000006.jsonl");
+    let mut n = nav(&f);
+    keys(&mut n, "3");
+    assert_eq!(n.page, Page::Changes);
+    let files: Vec<String> = n.changed_files().into_iter().map(|f| f.path).collect();
+    assert_eq!(files, ["src/main.rs", "src/config.rs", "tests/timeout.rs", "CHANGELOG.md"]);
+    let c = n.changes();
+    assert!(c.files[1].undone && !c.files[2].undone);
+    assert_eq!(c.files[3].changes[0].change.place(), "第 2 回合 · 第 4 步 · 子代理 Add a changelog entry");
+    keys(&mut n, "j k j");
+    assert_eq!(n.changes_file, 1);
+    keys(&mut n, "enter");
+    assert_eq!((n.page, n.selected()), (Page::Convo, Some((1, 2))));
+    keys(&mut n, "backspace");
+    assert_eq!((n.page, n.changes_file), (Page::Changes, 1));
+    // From the overview's file row, and back.
+    keys(&mut n, "1");
+    n.show_file("tests/timeout.rs");
+    assert_eq!((n.page, n.changes_file), (Page::Changes, 2));
+    keys(&mut n, "backspace");
+    assert_eq!(n.page, Page::Overview);
+    // 原文 and back keeps the page.
+    keys(&mut n, "3 5");
+    assert_eq!(n.page, Page::Raw);
+    keys(&mut n, "backspace");
+    assert_eq!(n.page, Page::Changes);
+}

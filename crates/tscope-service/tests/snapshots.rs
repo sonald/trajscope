@@ -131,3 +131,40 @@ fn overviews() {
     out.push_str(&format!("=== pi tree\n{}", tscope_service::overview::dump(&tscope_service::overview::build(&m, &t))));
     insta::assert_snapshot!(out);
 }
+
+fn changes_of(path: &std::path::Path) -> String {
+    let t = open(path).unwrap();
+    let opts = ReaderOpts { subagent: is_subagent_path(path), ..Default::default() };
+    tscope_service::changes::dump(&tscope_service::changes::changes(&build(&t, &Rules::builtin(), &opts), &t))
+}
+
+/// 05 M2-9: each change's hunks read back from the record, where it was made, and a file
+/// provably back as it was (已撤销).
+#[test]
+fn changes() {
+    let mut out = String::new();
+    let dir = tempfile::tempdir().unwrap();
+    fixtures_gen::write_all(dir.path(), &fixtures_gen::changes()).unwrap();
+    out.push_str(&format!(
+        "=== changes\n{}\n",
+        changes_of(&dir.path().join("0b0e0000-0000-4000-8000-000000000006.jsonl"))
+    ));
+    // Codex: one patch that changes two files, and one outside any call.
+    let rec = |ty: &str, payload: &str| {
+        format!(r#"{{"timestamp":"2026-01-01T00:00:00.000Z","type":"{ty}","payload":{payload}}}"#)
+    };
+    let codex = dir.path().join("rollout-2026-01-01T00-00-00-x.jsonl");
+    let lines = [
+        rec("session_meta", r#"{"id":"th1","cwd":"/w","thread_source":"user"}"#),
+        r#"{"timestamp":"2026-01-01T00:00:01.000Z","type":"response_item","metadata":{"user_input_order":0},"payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"go"}]}}"#.to_string(),
+        rec("response_item", r#"{"type":"custom_tool_call","call_id":"c1","name":"exec","input":"tools.apply_patch(...)"}"#),
+        rec("event_msg", r#"{"type":"item_completed","item":{"type":"FileChange","id":"y","changes":{"/w/src/a.rs":{"type":"update","unified_diff":"@@ -4,3 +4,3 @@\n fn a() {\n-    1\n+    2\n }\n"},"/w/src/b.rs":{"type":"add","unified_diff":"@@ -0,0 +1,2 @@\n+pub fn b() {}\n+\n"}},"status":"completed"}}"#),
+        rec("response_item", r#"{"type":"custom_tool_call_output","call_id":"c1","output":"ok"}"#),
+        rec("event_msg", r#"{"type":"item_completed","item":{"type":"FileChange","id":"z","changes":{"/w/src/a.rs":{"type":"update","unified_diff":"--- a\n+++ b\n-    2\n+    3\n"}},"status":"completed"}}"#),
+    ];
+    std::fs::write(&codex, lines.join("\n") + "\n").unwrap();
+    out.push_str(&format!("=== codex\n{}\n", changes_of(&codex)));
+    let pi = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/pi/tree.jsonl");
+    out.push_str(&format!("=== pi tree\n{}", changes_of(&pi)));
+    insta::assert_snapshot!(out);
+}

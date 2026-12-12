@@ -32,7 +32,7 @@ expression: out
 
 你问了什么
    1  把日志从 log 换成 tracing  →  被你中断
-   2  别跑 release，太慢了，用 debug  →  用了 1 步，没有改文件
+   2  别跑 release，太慢了，用 debug  →  用了 1 步，没有编辑文件的调用
    3  继续，把剩下的文件也改掉  →  改了 2 个文件
 
 值得看的地方
