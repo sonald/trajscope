@@ -105,3 +105,50 @@ fn folding_keeps_the_scroll_position(cx: &mut TestAppContext) {
     assert_eq!(opened, Some(true));
     assert!(after + 5 >= before, "list jumped from item {before} to {after}");
 }
+
+/// Enter on a subagent step opens its own reader in the same window; Backspace comes back
+/// (03 §6.1). A dropped file replaces the session; a file that cannot be read leaves it alone.
+#[gpui::test]
+fn subagent_and_open_path(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut all = fixtures_gen::subagent();
+    all.extend(fixtures_gen::basic());
+    fixtures_gen::write_all(dir.path(), &all).unwrap();
+    let main = dir.path().join("0b0e0000-0000-4000-8000-000000000003.jsonl");
+    let sub = dir.path().join("0b0e0000-0000-4000-8000-000000000003/subagents/agent-a5f3c2e1.jsonl");
+    let nav = ReaderNav::new(open(&main).unwrap(), false, 0);
+    let theme = Rc::new(Theme::load(&[]));
+    let (view, cx) = cx.add_window_view(|window, cx| ReaderView::new(nav, theme, Some(false), window, cx));
+    let state = |cx: &mut gpui::VisualTestContext| {
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.rows(), v.nav.rows().as_slice(), "the view draws the service's rows");
+            (dump(&v.nav.model, v.nav.dump_opts()), v.nav.depth())
+        })
+    };
+    let (parent, _) = {
+        cx.simulate_keystrokes("enter j");
+        state(cx)
+    };
+    cx.simulate_keystrokes("enter");
+    let (text, depth) = state(cx);
+    assert_eq!(depth, 1);
+    assert_eq!(text, cli_dump(&sub, 1, ReaderOpts { subagent: true, ..Default::default() }));
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(state(cx), (parent, 0));
+
+    // A file that is not there: the session stays, the window says why.
+    let missing = dir.path().join("missing.jsonl");
+    view.update_in(cx, |v, window, cx| v.open_path(&missing, window, cx));
+    let (text, _) = state(cx);
+    assert!(view.read_with(cx, |v, _| v.notice().unwrap().contains("missing.jsonl")));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(state(cx).1, 1, "still the same session");
+    // Another file: it opens on its first turn, and the old history is gone.
+    let basic = dir.path().join("basic.jsonl");
+    view.update_in(cx, |v, window, cx| v.open_path(&basic, window, cx));
+    let (now, depth) = state(cx);
+    assert_eq!(depth, 0);
+    assert_ne!(now, text);
+    assert_eq!(now, cli_dump(&basic, 1, ReaderOpts::default()));
+    assert!(view.read_with(cx, |v, _| v.notice().is_none()));
+}

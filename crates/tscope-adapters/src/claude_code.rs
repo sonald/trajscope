@@ -56,6 +56,9 @@ static WRAP: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^\s*<(command-name|command-message|local-command-stdout|local-command-caveat|system-reminder|task-notification|bash-input|bash-stdout|user-memory-input|scheduled-task)").unwrap()
 });
 static EXIT_CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^Exit code (-?\d+)").unwrap());
+/// A subagent's result names the agent in its text; inside a subagent file this is the only
+/// place it does (no `toolUseResult`).
+static AGENT_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^agentId: ([0-9A-Za-z_-]+)").unwrap());
 
 /// Main session files under a Claude Code projects root (subagent files excluded).
 /// Accepts the projects root (`<root>/<project>/<session>.jsonl`) or one project directory.
@@ -370,7 +373,13 @@ impl Builder {
         let exit_code = EXIT_CODE.captures(&text).and_then(|c| c[1].parse().ok());
         let extra = extra.filter(|v| v.is_object());
         let interrupted = extra.and_then(|e| e.get("interrupted")).and_then(Value::as_bool).unwrap_or(false);
-        let agent_id = extra.and_then(|e| e.get("agentId")).and_then(Value::as_str).map(str::to_string);
+        let is_subagent_call = matches!(
+            self.t.events.get(call_seq as usize),
+            Some(Event { kind: EventKind::ToolCall(ToolCall { kind: ToolKind::Subagent, .. }), .. })
+        );
+        let agent_id = extra.and_then(|e| e.get("agentId")).and_then(Value::as_str).map(str::to_string).or_else(|| {
+            is_subagent_call.then(|| AGENT_ID.captures_iter(&text).last().map(|c| c[1].to_string())).flatten()
+        });
         let patch_counts = extra.and_then(|e| e.get("structuredPatch")).and_then(count_patch);
         let head = head_lines(&text, 6, 600);
         let tail = if text.lines().count() > 6 { tail_lines(&text, 6, 600) } else { String::new() };
@@ -582,5 +591,35 @@ mod tests {
         assert_eq!(t.subagents[0].agent_id, "a1");
         assert_eq!(t.subagents[0].trajectory.counts.shown, 1);
         assert_eq!(discover(dir.path()), vec![p]);
+    }
+
+    /// Inside a subagent file a nested subagent's id is only in the result text.
+    #[test]
+    fn nested_subagent_id_comes_from_the_result_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = concat!(
+            r#"{"type":"user","isSidechain":true,"message":{"content":"look around"}}"#,
+            "\n",
+            r#"{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"tool_use","id":"t1","name":"Agent","input":{"description":"dig"}}]}}"#,
+            "\n",
+            r#"{"type":"user","isSidechain":true,"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"found it"},{"type":"text","text":"agentId: a9f (use SendMessage to continue)"}]}]}}"#,
+            "\n",
+            r#"{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"echo"}}]}}"#,
+            "\n",
+            r#"{"type":"user","isSidechain":true,"message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"agentId: zz"}]}}"#,
+            "\n",
+        );
+        let p = write(dir.path(), "s/subagents/agent-a1.jsonl", body);
+        let t = read_file(&p, true).unwrap();
+        let ids: Vec<Option<String>> = t
+            .events
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EventKind::ToolCall(c) => Some(c.result.as_ref().and_then(|r| r.agent_id.clone())),
+                _ => None,
+            })
+            .collect();
+        // Only a subagent call takes an id from its text; a shell printing the words does not.
+        assert_eq!(ids, [Some("a9f".to_string()), None]);
     }
 }

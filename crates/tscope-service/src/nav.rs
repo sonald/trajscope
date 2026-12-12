@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::io;
+use std::mem;
 
 use serde::Serialize;
 use tscope_model::{Trajectory, TurnOrigin};
@@ -110,12 +111,24 @@ pub struct Row {
     pub focusable: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-struct Place {
+/// One entry of the back history (04 C6): a place in this reader, or the reader one level up,
+/// left when a subagent was entered (03 §6.1). Each level keeps its own fold state, because row
+/// keys like `t3.n7` repeat between a session and its subagents.
+enum Place {
+    Here { turn: usize, focus: Option<String>, selected: Option<(usize, usize)>, page: Page },
+    Up(Box<Level>),
+}
+
+struct Level {
+    traj: Trajectory,
+    opts: ReaderOpts,
+    model: ReaderModel,
     turn: usize,
-    focus: Option<String>,
-    selected: Option<(usize, usize)>,
     page: Page,
+    focus: Option<String>,
+    highlight: Option<usize>,
+    /// What was entered from here, for the breadcrumb: "子代理 Find slow queries".
+    entered: String,
 }
 
 pub struct ReaderNav {
@@ -298,7 +311,11 @@ impl ReaderNav {
                 self.opts.expand.insert(id, !open);
                 self.rebuild();
             }
-            RowKind::Step => self.select_focused(),
+            RowKind::Step => match self.focused_step().and_then(|s| s.subagent.clone().map(|id| (id, s.title.clone())))
+            {
+                Some((id, title)) => self.enter_subagent(&id, &title),
+                None => self.select_focused(),
+            },
             RowKind::Reads => {
                 // 乙 merges reads; Enter opens the first one.
                 if let Some(n) = row.lead.split('–').next().and_then(|s| s.trim().parse().ok()) {
@@ -372,7 +389,7 @@ impl ReaderNav {
     }
 
     fn push(&mut self) {
-        self.history.push(Place {
+        self.history.push(Place::Here {
             turn: self.turn,
             focus: self.focus.clone(),
             selected: self.opts.selected,
@@ -381,14 +398,75 @@ impl ReaderNav {
     }
 
     fn back(&mut self) {
-        let Some(p) = self.history.pop() else { return };
-        self.turn = p.turn;
-        self.page = p.page;
-        if self.opts.selected != p.selected {
-            self.opts.selected = p.selected;
-            self.rebuild();
+        match self.history.pop() {
+            None => {}
+            Some(Place::Here { turn, focus, selected, page }) => {
+                self.turn = turn;
+                self.page = page;
+                if self.opts.selected != selected {
+                    self.opts.selected = selected;
+                    self.rebuild();
+                }
+                self.focus = focus;
+            }
+            Some(Place::Up(level)) => {
+                let l = *level;
+                let lent = mem::take(&mut self.traj.subagents);
+                self.traj = l.traj;
+                self.traj.subagents = lent;
+                self.opts = l.opts;
+                self.model = l.model;
+                self.turn = l.turn;
+                self.page = l.page;
+                self.focus = l.focus;
+                self.highlight = l.highlight;
+            }
         }
-        self.focus = p.focus;
+    }
+
+    /// Open a subagent's own reader (03 §6.1); Backspace comes back to the same place.
+    /// Does nothing if the subagent's file was not found.
+    pub fn enter_subagent(&mut self, agent_id: &str, title: &str) {
+        let Some(mut sub) = self.traj.subagent(agent_id).cloned() else { return };
+        // Subagent files sit side by side, so one subagent can link to another it started:
+        // lend it the list, and take it back on the way out.
+        sub.subagents = mem::take(&mut self.traj.subagents);
+        let opts = ReaderOpts { subagent: true, tz_offset_min: self.opts.tz_offset_min, ..Default::default() };
+        let model = build(&sub, &self.rules, &opts);
+        let turn = model.turns.iter().position(|t| t.prompt_seq.is_some()).unwrap_or(0);
+        let up = Level {
+            traj: mem::replace(&mut self.traj, sub),
+            opts: mem::replace(&mut self.opts, opts),
+            model: mem::replace(&mut self.model, model),
+            turn: mem::replace(&mut self.turn, turn),
+            page: mem::replace(&mut self.page, Page::Convo),
+            focus: self.focus.take(),
+            highlight: self.highlight.take(),
+            entered: format!("子代理 {title}"),
+        };
+        self.history.push(Place::Up(Box::new(up)));
+        self.focus_first();
+    }
+
+    /// How many subagents deep the reader is: 0 in the session you opened.
+    pub fn depth(&self) -> usize {
+        self.history.iter().filter(|p| matches!(p, Place::Up(_))).count()
+    }
+
+    /// The breadcrumb inside a subagent: `["主会话", "子代理 …"]`; empty at the top.
+    pub fn trail(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .history
+            .iter()
+            .filter_map(|p| match p {
+                Place::Up(l) => Some(l.entered.clone()),
+                Place::Here { .. } => None,
+            })
+            .collect();
+        if !out.is_empty() {
+            out.insert(0, "主会话".into());
+        }
+        out
     }
 
     /// The rows of the turn on screen, folded as the model says.

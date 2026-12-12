@@ -1,7 +1,7 @@
 //! The reader window (Read-convo, Read-step, Read-raw). Everything it shows comes from
 //! [`ReaderNav`]; keys go straight to [`ReaderNav::key`].
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -27,6 +27,11 @@ pub struct ReaderView {
     header: Option<(String, String)>,
     detail: Option<(usize, StepVm, Result<StepDetail, String>)>,
     raw: Option<Result<RawView, String>>,
+    /// How many subagents deep the list shows, and the scroll position of each level above.
+    depth: usize,
+    scrolls: Vec<ListOffset>,
+    /// A message at the top of the window, e.g. a dropped file that could not be read.
+    notice: Option<String>,
 }
 
 /// Frame timing for `scripts/bench.sh` (05 M1-8): time to the first frame, and optionally
@@ -129,6 +134,9 @@ impl ReaderView {
             header: None,
             detail: None,
             raw: None,
+            depth: 0,
+            scrolls: Vec::new(),
+            notice: None,
         };
         v.cache();
         v
@@ -211,6 +219,25 @@ impl ReaderView {
     }
 
     fn refresh(&mut self) {
+        let depth = self.nav.depth();
+        if depth != self.depth {
+            // Entered or left a subagent: another trajectory, so lay the list out afresh, and
+            // come back to where the level above was scrolled.
+            let rows = self.nav.rows();
+            if depth > self.depth {
+                self.scrolls.push(self.list.logical_scroll_top());
+                self.list.reset(rows.len());
+            } else {
+                self.list.reset(rows.len());
+                if let Some(at) = self.scrolls.pop() {
+                    self.list.scroll_to(at);
+                }
+            }
+            self.depth = depth;
+            self.rows = Rc::new(rows);
+            self.cache();
+            return;
+        }
         let rows = self.nav.rows();
         // Tell the list only about the rows that changed, so folding one round re-lays out
         // that part and keeps the scroll position and the other rows' measured heights.
@@ -269,6 +296,34 @@ impl ReaderView {
         };
     }
 
+    /// Open another session file in this window (a file dropped on it). If it cannot be read,
+    /// the current session stays and the window says why.
+    pub fn open_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        match tscope_service::open(path) {
+            Ok(traj) => {
+                let tz = self.nav.opts.tz_offset_min;
+                self.nav = ReaderNav::new(traj, tscope_service::is_subagent_path(path), tz);
+                self.notice = None;
+                self.depth = 0;
+                self.scrolls.clear();
+                let rows = self.nav.rows();
+                self.list.reset(rows.len());
+                self.rows = Rc::new(rows);
+                self.cache();
+                window.set_window_title(&format!("{} · TrajScope", self.nav.model.title));
+            }
+            Err(e) => {
+                let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into());
+                self.notice = Some(format!("打不开 {name}：{e}"));
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
     /// Where the conversation list is scrolled to (for tests).
     pub fn scroll_top(&self) -> ListOffset {
         self.list.logical_scroll_top()
@@ -316,6 +371,7 @@ impl ReaderView {
     fn top_bar(&self, p: Palette) -> Div {
         let t = &self.theme;
         let m = &self.nav.model;
+        let trail = self.nav.trail();
         let tab = |name: &str, on: bool| {
             div()
                 .h_full()
@@ -350,6 +406,19 @@ impl ReaderView {
                             .text_color(p.faint)
                             .child(m.project.clone().unwrap_or_default()),
                     )
+                    .when(!trail.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .text_size(px(t.small))
+                                .text_color(p.muted)
+                                .child(kbd("Backspace", p))
+                                .child(trail[..trail.len() - 1].join(" › ") + " ›"),
+                        )
+                    })
                     .child(
                         div().truncate().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(m.title.clone()),
                     ),
@@ -672,9 +741,9 @@ impl ReaderView {
     fn help(&self, p: Palette) -> Div {
         let keys = [
             ("j k / ↑ ↓", "上下移动"),
-            ("Enter", "展开段 / 看详情"),
+            ("Enter", "展开段 / 看详情 / 进入子代理"),
             ("Esc", "关闭详情"),
-            ("Backspace", "后退"),
+            ("Backspace", "后退，也从子代理回来"),
             ("[ ]", "上一回合 / 下一回合"),
             ("n p", "下一个 / 上一个值得看的地方"),
             ("o", "在原文里打开当前步骤"),
@@ -877,7 +946,24 @@ impl Render for ReaderView {
             .font_family(t.sans.clone())
             .text_size(px(t.body))
             .line_height(relative(1.6))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                if let Some(path) = paths.paths().first() {
+                    this.open_path(&path.clone(), window, cx);
+                }
+            }))
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(p.sel))
             .child(self.top_bar(p))
+            .children(self.notice.clone().map(|n| {
+                div()
+                    .flex_none()
+                    .px(px(20.))
+                    .py(px(8.))
+                    .bg(p.card)
+                    .border_b_1()
+                    .border_color(p.line)
+                    .text_color(p.bad)
+                    .child(n)
+            }))
             .child(body)
             .when(self.nav.help, |d| d.child(self.help(p)))
     }

@@ -178,6 +178,63 @@ fn walk_keys(t: &Trajectory, subagent: bool, presses: &mut usize, panics: &mut u
     }
 }
 
+/// Enter every subagent a session's steps link to, nested ones too, press a few keys inside,
+/// and come back (03 §6.1). Counts entries, and returns that left the reader somewhere else.
+/// Shows nothing.
+fn walk_subagents(t: &Trajectory, entered: &mut usize, bad_back: &mut usize, panics: &mut usize) {
+    use tscope_service::nav::ReaderNav;
+    fn walk(nav: &mut ReaderNav, n: &mut usize, bad: &mut usize) {
+        let depth = nav.depth();
+        let links: Vec<(String, String)> = nav
+            .model
+            .turns
+            .iter()
+            .flat_map(|turn| tscope_service::reader::steps_in(turn))
+            .filter_map(|s| s.subagent.clone().map(|id| (id, s.title.clone())))
+            .collect();
+        for (id, title) in links {
+            let before = (nav.turn, nav.rows());
+            nav.enter_subagent(&id, &title);
+            *n += 1;
+            if nav.depth() != depth + 1 {
+                *bad += 1;
+                continue;
+            }
+            // `o` and its Backspace cancel out, so the reader must still be inside.
+            for k in "enter j enter o backspace v".split(' ') {
+                nav.key(k);
+                let _ = nav.rows();
+            }
+            let _ = nav.detail();
+            if nav.depth() != depth + 1 {
+                *bad += 1;
+            }
+            nav.key("v");
+            if depth < 4 {
+                walk(nav, n, bad);
+            }
+            nav.key("backspace");
+            if nav.depth() != depth || (nav.turn, nav.rows()) != before {
+                *bad += 1;
+            }
+        }
+    }
+    let t = t.clone();
+    let r = std::panic::catch_unwind(move || {
+        let mut nav = ReaderNav::new(t, false, 0);
+        let (mut n, mut bad) = (0usize, 0usize);
+        walk(&mut nav, &mut n, &mut bad);
+        (n, bad)
+    });
+    match r {
+        Ok((n, b)) => {
+            *entered += n;
+            *bad_back += b;
+        }
+        Err(_) => *panics += 1,
+    }
+}
+
 /// Build the reader for one trajectory, default and all-flat, and check it against the counts.
 fn verify_reader(t: &Trajectory, subagent: bool, turns: &mut usize, bad: &mut usize) {
     let rules = Rules::builtin();
@@ -198,6 +255,7 @@ fn check(root: &Path) -> Result<ExitCode> {
     let (mut sessions, mut subagents, mut bad, mut events) = (0usize, 0usize, 0usize, 0usize);
     let (mut raw, mut turns, mut bad_turns) = (0usize, 0usize, 0usize);
     let (mut presses, mut panics) = (0usize, 0usize);
+    let (mut entered, mut bad_back) = (0usize, 0usize);
     let mut add = |c: &IngestCounts| {
         total.lines += c.lines;
         total.records += c.records;
@@ -225,6 +283,7 @@ fn check(root: &Path) -> Result<ExitCode> {
         add(&t.counts);
         verify_reader(&t, false, &mut turns, &mut bad_turns);
         walk_keys(&t, false, &mut presses, &mut panics);
+        walk_subagents(&t, &mut entered, &mut bad_back, &mut panics);
         for (s, path) in t.subagents.iter().zip(claude_code::subagent_files(f)) {
             subagents += 1;
             events += s.trajectory.events.len();
@@ -248,7 +307,9 @@ fn check(root: &Path) -> Result<ExitCode> {
     );
     println!("阅读器：建了 {turns} 个回合（默认和逐条各一遍），步骤号或段数、轮数不对的 {bad_turns} 个");
     println!("按键脚本：每个回合按一遍，共 {presses} 次按键，崩溃 {panics} 次");
-    let ok = bad == 0 && total.conserved() && raw == total.lines as usize && bad_turns == 0 && panics == 0;
+    println!("子代理：从步骤进入 {entered} 次，按 Backspace 没回到原处的 {bad_back} 次");
+    let ok =
+        bad == 0 && total.conserved() && raw == total.lines as usize && bad_turns == 0 && panics == 0 && bad_back == 0;
     println!("守恒：{}", if ok { "是" } else { "否" });
     if bad > 0 {
         println!("不守恒或读不了的文件 {bad} 个");

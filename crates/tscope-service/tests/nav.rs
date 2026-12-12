@@ -164,3 +164,41 @@ fn help_toggles_and_unknown_keys_are_ignored() {
     assert!(!n.help);
     assert_eq!(nav_dump(&n), before);
 }
+
+#[test]
+fn enter_a_subagent_and_come_back() {
+    let main = "0b0e0000-0000-4000-8000-000000000003";
+    let f = fx(fixtures_gen::subagent(), &format!("{main}.jsonl"));
+    let sub_path = f.path.with_extension("").join("subagents/agent-a5f3c2e1.jsonl");
+    let mut n = nav(&f);
+    let before = nav_dump(&n);
+    // Open the subagent segment and press Enter on its one step.
+    keys(&mut n, "enter j");
+    let focused = n.rows().into_iter().find(|r| r.focused).unwrap();
+    assert_eq!((focused.kind, focused.tag.as_str()), (RowKind::Step, "子代理"));
+    let at_parent = nav_dump(&n);
+    keys(&mut n, "enter");
+    assert_eq!(n.depth(), 1);
+    assert_eq!(n.trail(), ["主会话", "子代理 Find slow queries"]);
+    assert!(n.selected().is_none());
+    // Inside, the reader is the subagent file's own reader.
+    let t = open(&sub_path).unwrap();
+    let opts = ReaderOpts { subagent: true, ..Default::default() };
+    let want = dump(&build(&t, &Rules::builtin(), &opts), DumpOpts { expand_all: false, turn: Some(1) });
+    assert_eq!(nav_dump(&n), want);
+    // Fold state inside is its own: opening the subagent's segment leaves the parent's alone.
+    keys(&mut n, "enter j enter o");
+    assert_eq!(n.page, Page::Raw);
+    assert!(n.raw().unwrap().unwrap().path.ends_with("agent-a5f3c2e1.jsonl"));
+    // Backspace walks back the same history: raw page, then out of the subagent.
+    keys(&mut n, "backspace");
+    assert_eq!((n.page, n.depth()), (Page::Convo, 1));
+    keys(&mut n, "backspace");
+    assert_eq!(n.depth(), 0);
+    assert!(n.trail().is_empty());
+    assert_eq!(nav_dump(&n), at_parent);
+    assert_eq!(n.rows().into_iter().find(|r| r.focused).unwrap().key, focused.key);
+    keys(&mut n, "backspace");
+    assert_eq!(nav_dump(&n), at_parent, "nothing left to go back to");
+    assert_ne!(before, at_parent);
+}
