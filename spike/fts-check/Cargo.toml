@@ -1,0 +1,14 @@
+[package]
+name = "fts-check"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+tantivy = "0.27"
+tantivy-jieba = "0.21"
+tempfile = "3"
+tscope-adapters = { path = "../../crates/tscope-adapters" }
+tscope-model = { path = "../../crates/tscope-model" }

@@ -55,3 +55,32 @@ uv run --no-project --with duckdb python -I spike/duckdb-ingest/bench_claude_jso
 ## 3. sjv-core-extract：semantic-json-viewer 的核心能否单独复用
 
 详见 [sjv-core-extract/README.md](sjv-core-extract/README.md)。14 个核心模块原样复制，脱离 Tauri 编译，Linux 上 `cargo test --release` 211/211 通过。在本机 141 个会话文件（46,707 条）上：建索引每文件 p50 4.3 ms，按条 seek 加解析 p50 22 µs，字符串语义检测 p50 0.8 µs。分析见 [../docs/04-吸收semantic-json-viewer.md](../docs/04-吸收semantic-json-viewer.md)。
+
+## 4. gpui-check：GPUI 能不能在这台 Linux 上跑（05 P0-2）
+
+`scripts/gpui-check.sh` 编译并运行：1440×900 窗口、思源黑体、6000 行变高列表，每帧自动滚 9 px，跑到一半切深色，结束时把帧数、帧率、最慢一帧、首帧时间、内存写进 `spike/gpui-check/result.txt`。
+
+12-12 在 Claude 的命令行里跑（`DISPLAY=:0`）：
+- 能编译（Rust 1.100.0；1.99.1 不行，gpui-pre 0.3.16 用了 `std::mem::DropGuard`）；
+- 能开窗口，Vulkan 选中 Intel(R) Graphics (ARL)；
+- 截图里中文显示正确（浅色）；首帧 642 ms，内存 172 MB；
+- **帧率没测成**：窗口不在你眼前时合成器把它限到约 1 fps（11.4 秒 16 帧）。要你坐在桌面前跑一次脚本，深浅色切换也要你看。
+- 链接时找不到 `libxkbcommon-x11.so`（只有 `.so.0`），脚本在 `target/linklibs` 里建软链接绕过，没改系统。
+
+## 5. store-check：Parquet + DuckDB + SQLite（05 P0-3）
+
+100 万行 zstd Parquet 写出 34 ms（375 KB），DuckDB 读回计数和求和一致，第一次查询 2.2 秒（原因没查），之后 group by 3.2 ms；SQLite catalog 是 WAL；`cargo tree -d` 里没有第二个 arrow；bundled DuckDB 编译 3 分 32 秒。
+
+```sh
+cd spike/store-check && cargo run --release
+```
+
+## 6. fts-check：tantivy + jieba（05 P0-4）
+
+两个字段：`text` 用 jieba 分词，`code` 用小写三元组，查询时要求每个三元组都出现，用来搜标识符和路径的子串。只打印大小、耗时和命中数。
+
+```sh
+cd spike/fts-check && cargo run --release -- ~/.claude/projects parse_dur 分段 "cargo test"
+```
+
+12-12 本机 38 个会话（含子代理）：11466 个文档，正文 12.7 MB，建索引 0.77 秒，索引 27.4 MB（三元组占大头）。`parse_dur` 分词命中 5、子串命中 5；`分段` 分词命中 59；查询都在 0.3 ms 以内。合成数据上 `parse_li` 分词命中 0、子串命中 1，说明子串要靠三元组字段。两个字的中文词没有三元组，只能走分词字段。
