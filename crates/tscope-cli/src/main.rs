@@ -148,6 +148,36 @@ fn raw_lines(path: &Path) -> std::io::Result<usize> {
     Ok(n + usize::from(bytes.last().is_some_and(|&b| b != b'\n')))
 }
 
+/// Walk every turn with a fixed key script (open, move, select, raw page, back, flat view,
+/// highlights). Counts key presses; a panic is caught and counted. Shows nothing.
+fn walk_keys(t: &Trajectory, subagent: bool, presses: &mut usize, panics: &mut usize) {
+    let t = t.clone();
+    let r = std::panic::catch_unwind(move || {
+        let mut nav = tscope_service::nav::ReaderNav::new(t, subagent, 0);
+        let mut n = 0usize;
+        for _ in 0..nav.model.turns.len() {
+            for k in "enter j enter j j o backspace k escape v j enter escape v n p".split(' ') {
+                nav.key(k);
+                let _ = nav.rows();
+                if k == "o" {
+                    let _ = nav.raw();
+                }
+                if k == "enter" {
+                    let _ = nav.detail();
+                }
+                n += 1;
+            }
+            nav.key("]");
+            n += 1;
+        }
+        n
+    });
+    match r {
+        Ok(n) => *presses += n,
+        Err(_) => *panics += 1,
+    }
+}
+
 /// Build the reader for one trajectory, default and all-flat, and check it against the counts.
 fn verify_reader(t: &Trajectory, subagent: bool, turns: &mut usize, bad: &mut usize) {
     let rules = Rules::builtin();
@@ -161,10 +191,13 @@ fn verify_reader(t: &Trajectory, subagent: bool, turns: &mut usize, bad: &mut us
 }
 
 fn check(root: &Path) -> Result<ExitCode> {
+    // Panic messages could quote session text; check prints counts only.
+    std::panic::set_hook(Box::new(|_| {}));
     let files = claude_code::discover(root);
     let mut total = IngestCounts::default();
     let (mut sessions, mut subagents, mut bad, mut events) = (0usize, 0usize, 0usize, 0usize);
     let (mut raw, mut turns, mut bad_turns) = (0usize, 0usize, 0usize);
+    let (mut presses, mut panics) = (0usize, 0usize);
     let mut add = |c: &IngestCounts| {
         total.lines += c.lines;
         total.records += c.records;
@@ -191,6 +224,7 @@ fn check(root: &Path) -> Result<ExitCode> {
         }
         add(&t.counts);
         verify_reader(&t, false, &mut turns, &mut bad_turns);
+        walk_keys(&t, false, &mut presses, &mut panics);
         for (s, path) in t.subagents.iter().zip(claude_code::subagent_files(f)) {
             subagents += 1;
             events += s.trajectory.events.len();
@@ -200,6 +234,7 @@ fn check(root: &Path) -> Result<ExitCode> {
             }
             add(&s.trajectory.counts);
             verify_reader(&s.trajectory, true, &mut turns, &mut bad_turns);
+            walk_keys(&s.trajectory, true, &mut presses, &mut panics);
         }
     }
     println!("会话文件 {sessions}，子代理文件 {subagents}，事件 {events}");
@@ -212,7 +247,8 @@ fn check(root: &Path) -> Result<ExitCode> {
         if raw == total.lines as usize { "和读入数相同" } else { "和读入数不同" }
     );
     println!("阅读器：建了 {turns} 个回合（默认和逐条各一遍），步骤号或段数、轮数不对的 {bad_turns} 个");
-    let ok = bad == 0 && total.conserved() && raw == total.lines as usize && bad_turns == 0;
+    println!("按键脚本：每个回合按一遍，共 {presses} 次按键，崩溃 {panics} 次");
+    let ok = bad == 0 && total.conserved() && raw == total.lines as usize && bad_turns == 0 && panics == 0;
     println!("守恒：{}", if ok { "是" } else { "否" });
     if bad > 0 {
         println!("不守恒或读不了的文件 {bad} 个");
