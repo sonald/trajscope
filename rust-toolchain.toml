@@ -1,0 +1,4 @@
+# gpui-pre 0.3.16 用到 Rust 1.100 才稳定的 std::mem::DropGuard，所以锁 1.100.0（2026-12-12）。
+[toolchain]
+channel = "1.100.0"
+components = ["rustfmt", "clippy"]

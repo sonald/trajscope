@@ -1,0 +1,18 @@
+---
+source: crates/tscope-service/tests/snapshots.rs
+expression: "dump_of(fixtures_gen::subagent(), &format!(\"{id}.jsonl\"),\nReaderOpts::default(), DumpOpts { expand_all: true, turn: None })"
+---
+会话：查一下慢查询
+demo · claude_code · 模型 claude-synthetic-1 · 1 个回合 · 4 步
+
+══ 第 1 回合 · 你 · 10:00 · 33 秒 · 4 段 · 4 步 · 改了 1 个文件
+> 帮我查一下为什么列表接口慢
+  ▾ 子代理 · Find slow queries · 它做了 4 步 · 1 步
+      1  子代理  Find slow queries  ✓ 20.8s
+  ▾ 查看代码 · 读了 1 个文件：list.rs · 1 步
+      2  读  读 src/api/list.rs  ✓ 0.8s
+  ▾ 修改 src/api/list.rs · +12 −20 · 编辑 1 次 · 1 步
+      3  改  改 src/api/list.rs  ✓ 0.8s
+  ▾ 运行测试 · 通过 · 1 步
+      4  测试  Run tests  `cargo test`  ✓ 通过 3.8s
+  回复：改成了一次批量查询。

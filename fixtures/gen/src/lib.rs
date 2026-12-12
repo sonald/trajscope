@@ -1,0 +1,599 @@
+//! Deterministic synthetic Claude Code sessions (05 P0-7).
+//!
+//! Every test, snapshot and benchmark in the repo reads sessions made here, never a real one.
+//! The same seed gives the same bytes.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+/// splitmix64: small, fast, the same everywhere.
+#[derive(Clone, Debug)]
+pub struct Rng(u64);
+
+impl Rng {
+    pub fn new(seed: u64) -> Self {
+        Rng(seed)
+    }
+    pub fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    /// 0..n
+    pub fn below(&mut self, n: u64) -> u64 {
+        self.next_u64() % n.max(1)
+    }
+    pub fn chance(&mut self, percent: u64) -> bool {
+        self.below(100) < percent
+    }
+    pub fn pick<'a, T>(&mut self, xs: &'a [T]) -> &'a T {
+        &xs[self.below(xs.len() as u64) as usize]
+    }
+}
+
+/// Milliseconds since the epoch as `2026-12-12T10:00:00.000Z`.
+pub fn iso(ms: i64) -> String {
+    let secs = ms.div_euclid(1000);
+    let milli = ms.rem_euclid(1000);
+    let days = secs.div_euclid(86_400);
+    let sod = secs.rem_euclid(86_400);
+    // Howard Hinnant's civil_from_days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{milli:03}Z", sod / 3600, sod / 60 % 60, sod % 60)
+}
+
+/// 2026-12-12T10:00:00Z
+pub const START: i64 = 1_797_069_600_000;
+
+/// Writes one Claude Code session, record by record, in the shape the real harness writes.
+#[derive(Clone, Debug)]
+pub struct Session {
+    pub id: String,
+    pub cwd: String,
+    pub now: i64,
+    sidechain: bool,
+    lines: Vec<String>,
+    next_id: u64,
+    msg: u64,
+    /// Set by `half_line`: the file then ends without a newline.
+    tail: Option<String>,
+}
+
+impl Session {
+    pub fn new(id: &str, cwd: &str, start: i64) -> Self {
+        Session {
+            id: id.into(),
+            cwd: cwd.into(),
+            now: start,
+            sidechain: false,
+            lines: Vec::new(),
+            next_id: 0,
+            msg: 0,
+            tail: None,
+        }
+    }
+
+    /// A subagent file: every record carries `isSidechain`.
+    pub fn subagent(id: &str, cwd: &str, start: i64) -> Self {
+        let mut s = Session::new(id, cwd, start);
+        s.sidechain = true;
+        s
+    }
+
+    pub fn advance(&mut self, ms: i64) -> &mut Self {
+        self.now += ms;
+        self
+    }
+
+    fn uid(&mut self, prefix: &str) -> String {
+        self.next_id += 1;
+        format!("{prefix}{:06}", self.next_id)
+    }
+
+    fn base(&mut self, kind: &str) -> serde_json::Map<String, Value> {
+        let uuid = self.uid("u");
+        let mut m = serde_json::Map::new();
+        m.insert("type".into(), kind.into());
+        m.insert("uuid".into(), uuid.into());
+        m.insert("sessionId".into(), self.id.clone().into());
+        m.insert("cwd".into(), self.cwd.clone().into());
+        m.insert("gitBranch".into(), "main".into());
+        m.insert("isSidechain".into(), self.sidechain.into());
+        m.insert("timestamp".into(), iso(self.now).into());
+        m
+    }
+
+    pub fn raw(&mut self, v: Value) -> &mut Self {
+        self.lines.push(v.to_string());
+        self
+    }
+
+    fn push(&mut self, m: serde_json::Map<String, Value>) {
+        self.lines.push(Value::Object(m).to_string());
+    }
+
+    pub fn prompt(&mut self, text: &str) -> &mut Self {
+        self.advance(1_000);
+        let mut m = self.base("user");
+        m.insert("message".into(), json!({"role": "user", "content": text}));
+        self.push(m);
+        self
+    }
+
+    /// A background task's notification, which Claude Code writes as a user message.
+    pub fn notification(&mut self, task: &str, status: &str, summary: &str) -> &mut Self {
+        self.prompt(&format!(
+            "<task-notification>\n<task-id>{task}</task-id>\n<status>{status}</status>\n<summary>{summary}</summary>\n</task-notification>"
+        ))
+    }
+
+    fn assistant(&mut self, content: Value) {
+        let mut m = self.base("assistant");
+        m.insert(
+            "message".into(),
+            json!({"id": format!("msg_{:05}", self.msg), "role": "assistant", "model": "claude-synthetic-1", "content": content}),
+        );
+        self.push(m);
+    }
+
+    fn next_message(&mut self) {
+        self.msg += 1;
+    }
+
+    pub fn text(&mut self, text: &str) -> &mut Self {
+        self.advance(2_000);
+        self.next_message();
+        self.assistant(json!([{"type": "text", "text": text}]));
+        self
+    }
+
+    /// Thinking with `chars` characters of text; 0 writes only the signature, as newer models do.
+    pub fn thinking(&mut self, chars: usize) -> &mut Self {
+        self.advance(1_500);
+        self.next_message();
+        let body: String = "想".repeat(chars);
+        self.assistant(json!([{"type": "thinking", "thinking": body, "signature": "c2lnbmF0dXJl"}]));
+        self
+    }
+
+    /// Several tool calls from one model message (parallel calls): one record each, one message id.
+    pub fn calls(&mut self, calls: &[(&str, Value)]) -> Vec<String> {
+        self.advance(1_200);
+        self.next_message();
+        let mut ids = Vec::new();
+        for (name, input) in calls {
+            let id = self.uid("toolu_");
+            self.assistant(json!([{"type": "tool_use", "id": id, "name": name, "input": input}]));
+            ids.push(id);
+        }
+        ids
+    }
+
+    pub fn call(&mut self, name: &str, input: Value) -> String {
+        self.calls(&[(name, input)]).remove(0)
+    }
+
+    pub fn result(&mut self, id: &str, content: &str, is_error: bool, extra: Value) -> &mut Self {
+        self.advance(800);
+        let mut m = self.base("user");
+        m.insert(
+            "message".into(),
+            json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "is_error": is_error, "content": content}]}),
+        );
+        if !extra.is_null() {
+            m.insert("toolUseResult".into(), extra);
+        }
+        self.push(m);
+        self
+    }
+
+    pub fn read(&mut self, path: &str, lines: usize) -> &mut Self {
+        let id = self.call("Read", json!({"file_path": format!("{}/{path}", self.cwd)}));
+        let body: String = (1..=lines).map(|i| format!("{i:>6}\tline {i}\n")).collect();
+        self.result(&id, &body, false, Value::Null)
+    }
+
+    pub fn grep(&mut self, pattern: &str, hits: usize) -> &mut Self {
+        let id = self.call("Grep", json!({"pattern": pattern, "path": self.cwd}));
+        let body: String = (0..hits).map(|i| format!("src/m{i}.rs\n")).collect();
+        self.result(&id, &body, false, Value::Null)
+    }
+
+    pub fn edit(&mut self, path: &str, added: usize, removed: usize) -> &mut Self {
+        let file = format!("{}/{path}", self.cwd);
+        let id = self.call("Edit", json!({"file_path": file, "old_string": "old", "new_string": "new"}));
+        let mut lines: Vec<String> = (0..removed).map(|i| format!("-old {i}")).collect();
+        lines.extend((0..added).map(|i| format!("+new {i}")));
+        let extra = json!({"filePath": file, "structuredPatch": [{"oldStart": 1, "oldLines": removed, "newStart": 1, "newLines": added, "lines": lines}]});
+        self.result(&id, &format!("The file {file} has been updated."), false, extra)
+    }
+
+    pub fn write(&mut self, path: &str, lines: usize) -> &mut Self {
+        let file = format!("{}/{path}", self.cwd);
+        let content: String = (0..lines).map(|i| format!("line {i}\n")).collect();
+        let id = self.call("Write", json!({"file_path": file, "content": content}));
+        self.result(&id, &format!("File created successfully at: {file}"), false, Value::Null)
+    }
+
+    /// A shell command. A non-zero exit is written the way Claude Code writes it.
+    pub fn bash(&mut self, command: &str, description: &str, output: &str, exit: i32) -> &mut Self {
+        let id = self.call("Bash", json!({"command": command, "description": description}));
+        self.advance(3_000);
+        let (content, err) =
+            if exit == 0 { (output.to_string(), false) } else { (format!("Exit code {exit}\n{output}"), true) };
+        let extra = json!({"stdout": output, "stderr": "", "interrupted": false, "isImage": false});
+        self.result(&id, &content, err, extra)
+    }
+
+    pub fn cargo_test(&mut self, passed: usize, failed: usize) -> &mut Self {
+        let status = if failed == 0 { "ok" } else { "FAILED" };
+        let out = format!(
+            "running {n} tests\ntest result: {status}. {passed} passed; {failed} failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.42s\n",
+            n = passed + failed
+        );
+        self.bash("cargo test", "Run tests", &out, if failed == 0 { 0 } else { 101 })
+    }
+
+    pub fn todo(&mut self, items: usize) -> &mut Self {
+        let todos: Vec<Value> =
+            (0..items).map(|i| json!({"content": format!("item {i}"), "status": "pending"})).collect();
+        let id = self.call("TodoWrite", json!({"todos": todos}));
+        self.result(&id, "Todos have been modified successfully.", false, Value::Null)
+    }
+
+    /// Start a subagent. Returns the agent id; write its file with `Session::subagent`.
+    pub fn agent(&mut self, description: &str, agent_id: &str, report: &str) -> &mut Self {
+        let id = self.call(
+            "Agent",
+            json!({"description": description, "prompt": format!("{description}, report back"), "subagent_type": "general-purpose"}),
+        );
+        self.advance(20_000);
+        let extra = json!({"status": "completed", "agentId": agent_id, "totalDurationMs": 20_000});
+        self.result(&id, report, false, extra)
+    }
+
+    /// The user pressed Esc while a call was running.
+    pub fn interrupt_call(&mut self, command: &str) -> &mut Self {
+        let id = self.call("Bash", json!({"command": command, "description": "Long run"}));
+        self.advance(5_000);
+        let extra = json!({"stdout": "", "stderr": "", "interrupted": true});
+        self.result(&id, "[Request interrupted by user for tool use]", true, extra);
+        let mut m = self.base("user");
+        m.insert(
+            "message".into(),
+            json!({"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user]"}]}),
+        );
+        self.push(m);
+        self
+    }
+
+    pub fn compact(&mut self, trigger: &str, pre_tokens: u64) -> &mut Self {
+        self.advance(30_000);
+        let mut m = self.base("system");
+        m.insert("subtype".into(), "compact_boundary".into());
+        m.insert("content".into(), "Conversation compacted".into());
+        m.insert("compactMetadata".into(), json!({"trigger": trigger, "preTokens": pre_tokens}));
+        self.push(m);
+        let mut m = self.base("user");
+        m.insert("isCompactSummary".into(), true.into());
+        m.insert("message".into(), json!({"role": "user", "content": "This session is being continued from a previous conversation. Summary: synthetic."}));
+        self.push(m);
+        self
+    }
+
+    pub fn away(&mut self, minutes: i64, summary: &str) -> &mut Self {
+        self.advance(minutes * 60_000);
+        let mut m = self.base("system");
+        m.insert("subtype".into(), "away_summary".into());
+        m.insert("content".into(), summary.into());
+        self.push(m);
+        self
+    }
+
+    pub fn title(&mut self, title: &str) -> &mut Self {
+        let v = json!({"type": "ai-title", "aiTitle": title, "sessionId": self.id});
+        self.raw(v)
+    }
+
+    pub fn cost(&mut self, usd: f64) -> &mut Self {
+        let v = json!({"type": "cost-state", "totalCostUSD": usd, "sessionId": self.id});
+        self.raw(v)
+    }
+
+    /// Telemetry and bookkeeping records the reader does not show.
+    pub fn meta(&mut self) -> &mut Self {
+        let mut m = self.base("user");
+        m.insert("isMeta".into(), true.into());
+        m.insert(
+            "message".into(),
+            json!({"role": "user", "content": "<local-command-caveat>synthetic</local-command-caveat>"}),
+        );
+        self.push(m);
+        let v = json!({"type": "file-history-snapshot", "messageId": "m", "snapshot": {}});
+        self.raw(v)
+    }
+
+    pub fn unknown(&mut self, kind: &str) -> &mut Self {
+        self.raw(json!({"type": kind, "sessionId": self.id}))
+    }
+
+    /// A line that is not JSON.
+    pub fn broken(&mut self) -> &mut Self {
+        self.lines.push("{this is not json".into());
+        self
+    }
+
+    /// End the file in the middle of a record, as a crash or a live write leaves it.
+    pub fn half_line(&mut self) -> &mut Self {
+        self.tail = Some(r#"{"type":"assistant","message":{"content":[{"type":"text","text":"unfinis"#.into());
+        self
+    }
+
+    pub fn n_lines(&self) -> usize {
+        self.lines.len() + usize::from(self.tail.is_some())
+    }
+
+    pub fn finish(&self) -> String {
+        let mut s = String::new();
+        for l in &self.lines {
+            s.push_str(l);
+            s.push('\n');
+        }
+        if let Some(t) = &self.tail {
+            s.push_str(t);
+        }
+        s
+    }
+}
+
+/// One fixture file: where it goes and what it holds.
+pub struct Fixture {
+    pub path: PathBuf,
+    pub body: String,
+}
+
+const CWD: &str = "/work/demo";
+
+/// Look, edit, test fails, look again (debug), edit, test passes. Three turns.
+pub fn basic() -> Vec<Fixture> {
+    let mut s = Session::new("0b0e0000-0000-4000-8000-000000000001", CWD, START);
+    s.title("修复解析器的空行问题").prompt("解析器遇到空行会崩，修一下");
+    s.thinking(0).text("先看看解析器。");
+    s.read("src/parser.rs", 120).grep("fn parse_line", 3);
+    s.edit("src/parser.rs", 6, 2);
+    s.cargo_test(41, 2);
+    s.read("src/parser.rs", 40).bash("rg -n 'trim' src/parser.rs", "Find trim calls", "12: let l = l.trim();\n", 0);
+    s.edit("src/parser.rs", 3, 1);
+    s.cargo_test(43, 0);
+    s.text("修好了：空行现在会跳过。43 个测试都通过。");
+    s.prompt("顺便把 README 里的用法更新一下");
+    s.read("README.md", 60).edit("README.md", 4, 4);
+    s.text("README 已更新。");
+    s.prompt("提交吧");
+    s.bash("git status --short", "Show status", " M src/parser.rs\n M README.md\n", 0);
+    s.bash("git commit -am 'Skip blank lines'", "Commit", "[main 1a2b3c4] Skip blank lines\n", 0);
+    s.text("已提交。");
+    s.cost(0.4213);
+    vec![Fixture { path: "basic.jsonl".into(), body: s.finish() }]
+}
+
+/// One long turn with more than 12 segments, so the reader shows rounds.
+pub fn rounds() -> Vec<Fixture> {
+    let mut s = Session::new("0b0e0000-0000-4000-8000-000000000002", CWD, START);
+    s.title("把配置加载改成分层").prompt("把配置加载改成分层的：默认值、文件、环境变量");
+    s.todo(4);
+    for i in 0..7 {
+        let file = format!("src/config/layer{i}.rs");
+        s.read(&file, 80).grep("Config", 5);
+        s.edit(&file, 10 + i, 3);
+        if i % 3 == 1 {
+            s.cargo_test(50 + i, 1);
+            s.bash("cargo test config -- --nocapture", "Run config tests verbosely", "thread 'main' panicked\n", 101);
+            s.edit(&file, 2, 2);
+            s.cargo_test(51 + i, 0);
+        } else {
+            s.bash("cargo clippy --all-targets", "Lint", "Finished\n", 0);
+        }
+        s.text(&format!("第 {i} 层改好了。"));
+    }
+    s.text("分层配置完成。");
+    vec![Fixture { path: "rounds.jsonl".into(), body: s.finish() }]
+}
+
+/// A session that starts a subagent; the subagent's own file sits next to it.
+pub fn subagent() -> Vec<Fixture> {
+    let id = "0b0e0000-0000-4000-8000-000000000003";
+    let mut s = Session::new(id, CWD, START);
+    s.title("查一下慢查询").prompt("帮我查一下为什么列表接口慢");
+    s.agent("Find slow queries", "a5f3c2e1", "The list handler runs one query per row (N+1).");
+    s.read("src/api/list.rs", 200).edit("src/api/list.rs", 12, 20);
+    s.cargo_test(30, 0);
+    s.text("改成了一次批量查询。");
+    let mut a = Session::subagent(id, CWD, START + 2_000);
+    a.prompt("Find slow queries, report back");
+    a.grep("SELECT", 9).read("src/api/list.rs", 200).read("src/db.rs", 90);
+    a.bash("rg -c 'query' src", "Count queries", "src/api/list.rs:7\n", 0);
+    a.text("The list handler runs one query per row (N+1).");
+    vec![
+        Fixture { path: format!("{id}.jsonl").into(), body: s.finish() },
+        Fixture { path: format!("{id}/subagents/agent-a5f3c2e1.jsonl").into(), body: a.finish() },
+    ]
+}
+
+/// Interrupt and correction, compaction, a failed background task, parallel calls, meta and
+/// unknown records, a broken line, a half line at the end.
+pub fn messy() -> Vec<Fixture> {
+    let mut s = Session::new("0b0e0000-0000-4000-8000-000000000004", CWD, START);
+    s.title("迁移到新的日志库").prompt("把日志从 log 换成 tracing");
+    s.meta();
+    let ids = s.calls(&[
+        ("Read", json!({"file_path": format!("{CWD}/src/main.rs")})),
+        ("Read", json!({"file_path": format!("{CWD}/src/lib.rs")})),
+        ("Grep", json!({"pattern": "log::", "path": CWD})),
+    ]);
+    for id in &ids {
+        s.result(id, "…", false, Value::Null);
+    }
+    s.edit("src/main.rs", 8, 8);
+    s.interrupt_call("cargo build --release");
+    s.prompt("别跑 release，太慢了，用 debug");
+    s.bash("cargo build", "Build", "Finished `dev` profile\n", 0);
+    s.unknown("brand-new-record-type");
+    s.broken();
+    s.compact("auto", 162_000);
+    s.prompt("继续，把剩下的文件也改掉");
+    s.edit("src/lib.rs", 5, 5).edit("src/net.rs", 3, 3);
+    s.bash(
+        "cargo build",
+        "Build",
+        "error[E0433]: failed to resolve\nerror: could not compile `demo` (bin \"demo\") due to 2 previous errors\n",
+        101,
+    );
+    s.read("src/net.rs", 50).edit("src/net.rs", 1, 1);
+    s.bash("cargo build", "Build", "Finished `dev` profile\n", 0);
+    s.away(42, "Migrating logging to tracing; build passes.");
+    s.notification("bg-7", "failed", "Background test run failed: 3 tests");
+    s.text("后台测试失败了，我来看看。");
+    s.half_line();
+    vec![Fixture { path: "messy.jsonl".into(), body: s.finish() }]
+}
+
+const FILES: [&str; 12] = [
+    "src/main.rs",
+    "src/lib.rs",
+    "src/app.rs",
+    "src/ui/view.rs",
+    "src/ui/list.rs",
+    "src/store.rs",
+    "src/query.rs",
+    "src/net.rs",
+    "tests/it.rs",
+    "README.md",
+    "Cargo.toml",
+    "docs/guide.md",
+];
+
+/// About 6000 tool calls over 60 turns, for performance checks (02 §9).
+pub fn big(seed: u64) -> Vec<Fixture> {
+    big_with(seed, 6000, "big.jsonl")
+}
+
+pub fn big_with(seed: u64, steps: usize, name: &str) -> Vec<Fixture> {
+    let mut r = Rng::new(seed);
+    let mut s = Session::new("0b0e0000-0000-4000-8000-0000000000b1", CWD, START);
+    s.title("大会话（合成）");
+    let turns = (steps / 100).max(1);
+    let per_turn = steps / turns;
+    let mut made = 0usize;
+    for t in 0..turns {
+        s.prompt(&format!("第 {t} 个任务：{}", r.pick(&["加功能", "修 bug", "重构", "补测试", "写文档"])));
+        if r.chance(30) {
+            s.thinking(r.below(400) as usize);
+        }
+        let target = if t + 1 == turns { steps - made } else { per_turn };
+        let mut k = 0;
+        while k < target {
+            let file = *r.pick(&FILES);
+            match r.below(10) {
+                0..=3 => {
+                    s.read(file, 20 + r.below(200) as usize);
+                }
+                4 => {
+                    s.grep(r.pick(&["fn new", "TODO", "impl", "unwrap"]), r.below(12) as usize);
+                }
+                5..=6 => {
+                    s.edit(file, r.below(30) as usize, r.below(20) as usize);
+                }
+                7 => {
+                    let fail = r.below(4) as usize;
+                    s.cargo_test(40 + r.below(40) as usize, if r.chance(30) { fail + 1 } else { 0 });
+                }
+                8 => {
+                    s.bash("git diff --stat", "Show diff", " 3 files changed\n", 0);
+                }
+                _ => {
+                    s.text(&format!("进度：第 {k} 步。"));
+                    continue;
+                }
+            }
+            k += 1;
+        }
+        made += target;
+        s.text("这一步做完了。");
+        if r.chance(10) {
+            s.away(20 + r.below(60) as i64, "Synthetic away summary.");
+        }
+    }
+    vec![Fixture { path: name.into(), body: s.finish() }]
+}
+
+/// All fixtures for `fixtures/claude_code/`.
+pub fn all(seed: u64) -> Vec<Fixture> {
+    let mut v = basic();
+    v.extend(rounds());
+    v.extend(subagent());
+    v.extend(messy());
+    v.extend(big(seed));
+    v
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Write fixtures under `dir` and return `SHA256SUMS` text.
+pub fn write_all(dir: &Path, fixtures: &[Fixture]) -> io::Result<String> {
+    let mut sums = String::new();
+    for f in fixtures {
+        let p = dir.join(&f.path);
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&p, &f.body)?;
+        sums.push_str(&format!("{}  {}\n", sha256_hex(f.body.as_bytes()), f.path.display()));
+    }
+    Ok(sums)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn iso_dates() {
+        assert_eq!(iso(START), "2026-12-12T10:00:00.000Z");
+        assert_eq!(iso(0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(iso(951_782_400_123), "2000-02-29T00:00:00.123Z");
+    }
+
+    #[test]
+    fn same_seed_same_bytes() {
+        let a = all(1);
+        let b = all(1);
+        assert_eq!(a.len(), b.len());
+        for (x, y) in a.iter().zip(&b) {
+            assert_eq!(x.body, y.body);
+        }
+        assert_ne!(big(1)[0].body, big(2)[0].body);
+    }
+
+    #[test]
+    fn big_has_6000_calls() {
+        let body = &big(1)[0].body;
+        assert_eq!(body.matches(r#""type":"tool_use""#).count(), 6000);
+    }
+}

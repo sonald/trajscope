@@ -1,0 +1,23 @@
+# 活动分段的规则表（03 §5.1）。每个 harness 一节。用户可以改；改了之后分段跟着变。
+# 正则用 Rust regex 语法（不支持前后断言）。和 design/probes/ccseg.py 的规则一一对应，
+# 改动时要同步改 scripts/seg-compare.sh 用的 Python 版，否则对照会不一致。
+
+[claude_code]
+look_tools = ["Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch", "NotebookRead"]
+edit_tools = ["Edit", "MultiEdit", "Write", "NotebookEdit"]
+subagent_tools = ["Agent", "Task"]
+bookkeeping_tools = ["TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"]
+shell_tools = ["Bash"]
+
+[shell]
+test = '\b(cargo\s+(nextest|test)|pytest|py\.test|go\s+test|(npm|pnpm|yarn|bun)\s+(run\s+)?test|jest|vitest|mvn\s+test|gradle\w*\s+test|ctest|make\s+(test|check)|rspec|phpunit|tox\b|nox\b|node\s+--test|deno\s+test|python3?\s+-m\s+(pytest|unittest))'
+lint = '\b(cargo\s+(clippy|fmt)|clippy|ruff|eslint|prettier\s+--check|black\s+--check|mypy|pyright|flake8|golangci-lint|go\s+vet|shellcheck|biome)'
+# `tsc` 算检查，但 `tsc -b` 算构建（Python 版用的是负向断言，这里拆成两条）。
+lint_tsc = '\btsc\b'
+lint_tsc_build = '\btsc\s+-b'
+build = '\b(cargo\s+(build|check)|go\s+build|(npm|pnpm|yarn|bun)\s+(run\s+)?build|make\b|cmake|tsc\s+-b|gcc|g\+\+|clang\b|javac|mvn\s+(package|compile)|gradle\w*\s+build)'
+readonly_first_words = ["cat", "ls", "rg", "grep", "egrep", "find", "fd", "head", "tail", "wc", "awk", "tree", "file", "stat", "du", "df",
+  "pwd", "echo", "which", "jq", "less", "diff", "realpath", "readlink", "nl", "sort", "uniq", "cut", "xxd", "od", "type"]
+readonly_git = '^git\s+(-C\s+\S+\s+)?(status|log|diff|show|branch|blame|ls-files|rev-parse|remote|describe|shortlog|grep)\b'
+# 只读命令里出现写文件的重定向就不算只读。
+redirect = '(^|[^2&])>\s*[^&\s]'

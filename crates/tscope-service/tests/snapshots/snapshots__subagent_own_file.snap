@@ -1,0 +1,15 @@
+---
+source: crates/tscope-service/tests/snapshots.rs
+expression: "dump_of(fixtures_gen::subagent(),\n&format!(\"{id}/subagents/agent-a5f3c2e1.jsonl\"), ReaderOpts::default(),\nDumpOpts { expand_all: true, turn: None })"
+---
+会话：Find slow queries, report back
+demo · claude_code · 模型 claude-synthetic-1 · 1 个回合 · 4 步
+
+══ 第 1 回合 · 主代理 · 10:00 · 13 秒 · 1 段 · 4 步
+> Find slow queries, report back
+  ▾ 查看和运行命令 · 读了 2 个文件 · 搜索 1 次 · 运行 1 条命令 · 4 步
+      1  搜索  搜索 SELECT  ✓ 0.8s
+      2  读  读 src/api/list.rs  ✓ 0.8s
+      3  读  读 src/db.rs  ✓ 0.8s
+      4  命令  Count queries  `rg -c 'query' src`  ✓ 3.8s
+  回复：The list handler runs one query per row (N+1).

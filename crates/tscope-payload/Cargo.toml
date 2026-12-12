@@ -1,0 +1,21 @@
+[package]
+name = "tscope-payload"
+description = "Single-record payload layer: span-preserving JSON, string detection, JSONL index (vendored from semantic-json-viewer)"
+version.workspace = true
+edition = "2021"
+publish.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+dom_query.workspace = true
+
+[dev-dependencies]
+fixtures-gen = { path = "../../fixtures/gen" }
+tempfile.workspace = true
+
+[[bench]]
+name = "step_payload"
+harness = false

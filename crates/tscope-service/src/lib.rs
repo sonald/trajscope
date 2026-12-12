@@ -1,0 +1,29 @@
+//! The only API front ends use (02 §7.1). For now: open one session and build the reader.
+
+pub mod activity;
+pub mod detail;
+pub mod dump;
+pub mod reader;
+
+use std::io;
+use std::path::Path;
+
+use tscope_model::Trajectory;
+
+pub use activity::Rules;
+pub use reader::{ReaderModel, ReaderOpts, build};
+
+/// Open a session file. Only Claude Code for now (05 M1); the format is not sniffed yet.
+/// A subagent file is read on its own, with its sidechain records.
+pub fn open(path: &Path) -> io::Result<Trajectory> {
+    if is_subagent_path(path) {
+        tscope_adapters::claude_code::read_file(path, true)
+    } else {
+        tscope_adapters::claude_code::read_session(path)
+    }
+}
+
+/// Whether a path is a Claude Code subagent file (`…/subagents/agent-*.jsonl`).
+pub fn is_subagent_path(path: &Path) -> bool {
+    path.parent().and_then(|p| p.file_name()).is_some_and(|n| n == "subagents")
+}

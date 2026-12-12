@@ -1,0 +1,22 @@
+[package]
+name = "tscope-service"
+description = "View models: the reader, the overview; the only API front ends use"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+tscope-model.workspace = true
+tscope-payload.workspace = true
+tscope-adapters.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+toml = "0.8"
+
+[dev-dependencies]
+insta.workspace = true
+fixtures-gen = { path = "../../fixtures/gen" }
+tempfile.workspace = true

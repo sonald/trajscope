@@ -1,0 +1,307 @@
+//! TSM (Trajectory Semantic Model), the subset needed for reading one session (05 M1-1).
+//!
+//! An adapter turns one source file into a [`Trajectory`]: an ordered list of [`Event`]s,
+//! each pointing back at the bytes it came from ([`Span`]). Views (the reader, the overview)
+//! are built from this in `tscope-service`; nothing here knows about turns or segments.
+//!
+//! Numbering (03 §8): `seq` numbers every event from 0 in file order and is internal.
+//! The "第 N 步" shown to people only counts tool calls and restarts at 1 in every turn;
+//! the reader computes it.
+
+use serde::Serialize;
+
+/// Where a trajectory came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Harness {
+    ClaudeCode,
+    Codex,
+    Pi,
+    Dataset,
+}
+
+impl Harness {
+    pub fn id(self) -> &'static str {
+        match self {
+            Harness::ClaudeCode => "claude_code",
+            Harness::Codex => "codex",
+            Harness::Pi => "pi",
+            Harness::Dataset => "dataset",
+        }
+    }
+}
+
+/// The bytes one record occupies in its source file. `line` counts from 1 (03 §8, C5).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Span {
+    pub line: u32,
+    pub offset: u64,
+    pub len: u32,
+}
+
+/// Milliseconds since the Unix epoch, UTC.
+pub type Millis = i64;
+
+/// What starts a turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnOrigin {
+    /// You typed something.
+    Human,
+    /// The harness started the turn: a background task notification, a scheduled task.
+    System,
+}
+
+/// Coarse tool family, decided by the adapter from the tool name alone.
+/// The activity (查看 / 修改 / 验证 …) is decided later by the reader's rule table,
+/// which also looks at the command text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolKind {
+    Read,
+    Search,
+    Edit,
+    Write,
+    Shell,
+    Web,
+    Subagent,
+    Bookkeeping,
+    Other,
+}
+
+/// One tool call and, once it arrives, its result.
+#[derive(Clone, Debug, Serialize)]
+pub struct ToolCall {
+    /// The harness's id for the call (`toolu_…`); pairs the call with its result.
+    pub id: String,
+    pub name: String,
+    pub kind: ToolKind,
+    /// Shell command text (Bash, shell, pi bash).
+    pub command: Option<String>,
+    /// The harness's own one-line description (Claude Code Bash `description`, Agent `description`).
+    pub description: Option<String>,
+    /// File path for read / edit / write; URL for web tools.
+    pub path: Option<String>,
+    /// Search pattern (Grep, Glob) or query (WebSearch).
+    pub pattern: Option<String>,
+    /// Lines added and removed, when the call edits a file and the record says how.
+    pub lines_added: Option<u32>,
+    pub lines_removed: Option<u32>,
+    pub result: Option<ToolResult>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ToolResult {
+    pub ts: Option<Millis>,
+    pub span: Span,
+    pub is_error: bool,
+    /// Exit code when the harness records one or the output states it.
+    pub exit_code: Option<i32>,
+    pub interrupted: bool,
+    /// Size of the result text in bytes.
+    pub len: u32,
+    /// First and last few lines of the result text, for titles and summaries.
+    pub head: String,
+    pub tail: String,
+    /// The subagent this call started, if it was a subagent call.
+    pub agent_id: Option<String>,
+}
+
+// Tool calls are the biggest variant and also about half of all events, so boxing them would
+// add an allocation to most events without saving much memory.
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum EventKind {
+    /// Starts a turn. `text` is the whole message.
+    Prompt { origin: TurnOrigin, text: String },
+    /// "[Request interrupted by user]".
+    Interrupt,
+    /// Text the agent wrote.
+    AgentText { text: String },
+    /// Model thinking. Often only a signature is stored; `text` is then empty.
+    Thinking { text: String, signature_len: u32 },
+    /// A tool call. Its result, when it arrives, is stored on the call and also
+    /// marked by a later [`EventKind::ToolResult`] event so its position is known.
+    ToolCall(ToolCall),
+    /// Points at the [`EventKind::ToolCall`] event (by `seq`) this result belongs to.
+    ToolResult { call_seq: u32 },
+    /// Context compaction.
+    Compaction { trigger: Option<String>, pre_tokens: Option<u64> },
+    /// The harness's summary of a long absence (Claude Code `away_summary`).
+    Away { text: String },
+    /// A slash command or its output shown in the transcript; never starts a turn.
+    LocalCommand { text: String },
+    /// A record the adapter knows but does not show (telemetry, titles, permission modes …).
+    Meta { record_type: String },
+    /// A record type the adapter does not know. Shown as "未识别的记录" (03 §8 C4).
+    Unknown { record_type: String },
+    /// A line that is not valid JSON / UTF-8, or a half-written last line (01 ING-8).
+    Broken { reason: BrokenReason },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrokenReason {
+    InvalidJson,
+    InvalidUtf8,
+    /// The last line has no newline yet: the file is still being written.
+    Unfinished,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Event {
+    pub seq: u32,
+    pub ts: Option<Millis>,
+    pub span: Span,
+    pub kind: EventKind,
+}
+
+/// How complete the record is (01 ING-7).
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Fidelity {
+    /// Thinking blocks with a signature but no text.
+    pub thinking_without_text: u32,
+    pub unknown_records: u32,
+    pub broken_lines: u32,
+}
+
+/// Counts kept while reading, so "读入数守恒" can be checked (05 M1-2):
+/// `lines == records + broken` and `records == shown + sidechain + meta + unknown`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct IngestCounts {
+    /// Non-empty lines in the file.
+    pub lines: u32,
+    /// Lines that parsed as JSON objects.
+    pub records: u32,
+    /// Lines that did not (each becomes a [`EventKind::Broken`] event).
+    pub broken: u32,
+    /// Records that produced at least one event.
+    pub shown: u32,
+    /// Records skipped because they belong to a subagent stored inline (sidechain).
+    pub sidechain: u32,
+    /// Known records that are not shown (telemetry, titles, permission modes …).
+    pub meta: u32,
+    /// Records of a type the adapter does not know (each becomes an [`EventKind::Unknown`] event).
+    pub unknown: u32,
+}
+
+impl IngestCounts {
+    /// Whether every line is accounted for exactly once.
+    pub fn conserved(&self) -> bool {
+        self.lines == self.records + self.broken
+            && self.records == self.shown + self.sidechain + self.meta + self.unknown
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Trajectory {
+    /// Session id (Claude Code `sessionId`), or the file stem.
+    pub id: String,
+    pub harness: Harness,
+    pub path: String,
+    /// Title the harness wrote (`ai-title`, `custom-title`).
+    pub title: Option<String>,
+    pub cwd: Option<String>,
+    pub git_branch: Option<String>,
+    pub model: Option<String>,
+    pub started: Option<Millis>,
+    pub ended: Option<Millis>,
+    pub cost_usd: Option<f64>,
+    pub events: Vec<Event>,
+    /// Subagents started from this trajectory, keyed by agent id.
+    pub subagents: Vec<Subagent>,
+    pub fidelity: Fidelity,
+    pub counts: IngestCounts,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Subagent {
+    pub agent_id: String,
+    pub trajectory: Trajectory,
+}
+
+impl Trajectory {
+    pub fn tool_call(&self, seq: u32) -> Option<&ToolCall> {
+        match self.events.get(seq as usize).map(|e| &e.kind) {
+            Some(EventKind::ToolCall(c)) => Some(c),
+            _ => None,
+        }
+    }
+
+    pub fn subagent(&self, agent_id: &str) -> Option<&Trajectory> {
+        self.subagents.iter().find(|s| s.agent_id == agent_id).map(|s| &s.trajectory)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn traj(events: Vec<Event>) -> Trajectory {
+        Trajectory {
+            id: "t".into(),
+            harness: Harness::ClaudeCode,
+            path: "/x.jsonl".into(),
+            title: None,
+            cwd: None,
+            git_branch: None,
+            model: None,
+            started: None,
+            ended: None,
+            cost_usd: None,
+            events,
+            subagents: Vec::new(),
+            fidelity: Fidelity::default(),
+            counts: IngestCounts::default(),
+        }
+    }
+
+    fn call(id: &str) -> ToolCall {
+        ToolCall {
+            id: id.into(),
+            name: "Read".into(),
+            kind: ToolKind::Read,
+            command: None,
+            description: None,
+            path: Some("a.rs".into()),
+            pattern: None,
+            lines_added: None,
+            lines_removed: None,
+            result: None,
+        }
+    }
+
+    #[test]
+    fn conservation_needs_both_equations() {
+        let mut c = IngestCounts { lines: 10, records: 9, broken: 1, shown: 6, sidechain: 1, meta: 1, unknown: 1 };
+        assert!(c.conserved());
+        c.meta = 0;
+        assert!(!c.conserved());
+        c.meta = 1;
+        c.broken = 2;
+        assert!(!c.conserved());
+    }
+
+    #[test]
+    fn events_are_found_by_seq() {
+        let span = Span::default();
+        let t = traj(vec![
+            Event { seq: 0, ts: None, span, kind: EventKind::Prompt { origin: TurnOrigin::Human, text: "hi".into() } },
+            Event { seq: 1, ts: None, span, kind: EventKind::ToolCall(call("c1")) },
+        ]);
+        assert!(t.tool_call(0).is_none());
+        assert_eq!(t.tool_call(1).map(|c| c.id.as_str()), Some("c1"));
+        assert!(t.tool_call(2).is_none());
+        assert!(t.subagent("a").is_none());
+    }
+
+    #[test]
+    fn serializes_with_tagged_kinds() {
+        let e = Event { seq: 3, ts: Some(1), span: Span { line: 4, offset: 10, len: 5 }, kind: EventKind::Interrupt };
+        let v = serde_json::to_value(&e).unwrap();
+        assert_eq!(v["kind"]["type"], "interrupt");
+        assert_eq!(v["span"]["line"], 4);
+        assert_eq!(Harness::Codex.id(), "codex");
+    }
+}

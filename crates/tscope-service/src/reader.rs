@@ -1,0 +1,1204 @@
+//! The single-session reader's view model (03 §2–§5, 05 M1-3).
+//!
+//! Built from a [`Trajectory`] alone; no network, no model. Front ends only draw it.
+//! Turn → (rounds →) segments → steps, with the agent's text placed between or inside them.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::LazyLock;
+
+use regex::Regex;
+use serde::Serialize;
+use tscope_model::{EventKind, Millis, ToolCall, Trajectory, TurnOrigin};
+
+use crate::activity::{Activity, Base, Rules, ShellClass};
+
+/// Turns with more segments than this get a "轮" layer (03 §4).
+pub const ROUND_THRESHOLD: usize = 12;
+
+#[derive(Clone, Debug, Default)]
+pub struct ReaderOpts {
+    /// The selected step: (turn index from 1, step number from 1).
+    pub selected: Option<(usize, usize)>,
+    /// Turns shown as 乙 (one row per call), toggled with `v`.
+    pub flat_turns: HashSet<usize>,
+    /// Expand / collapse overrides by block id (`t3.r2`, `t3.s5`).
+    pub expand: HashMap<String, bool>,
+    /// Offset added to UTC when showing clock times.
+    pub tz_offset_min: i32,
+    /// A subagent file: only its first prompt starts a turn.
+    pub subagent: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ReaderModel {
+    pub title: String,
+    /// Last path component of the working directory.
+    pub project: Option<String>,
+    pub harness: &'static str,
+    pub model: Option<String>,
+    pub started: Option<Millis>,
+    pub cost_usd: Option<f64>,
+    pub n_steps: usize,
+    pub turns: Vec<TurnVm>,
+    pub highlights: Vec<Highlight>,
+    /// A subagent's own run: its first message comes from the main agent.
+    pub subagent: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct TurnVm {
+    /// From 1. Calls before the first prompt go into turn 0, which is only kept when non-empty.
+    pub index: usize,
+    pub origin: TurnOrigin,
+    /// One line for the outline: the prompt's first line, or for a background task's
+    /// notification "后台任务 bg-7 失败：…".
+    pub headline: String,
+    pub prompt: String,
+    pub prompt_seq: Option<u32>,
+    pub ts: Option<Millis>,
+    pub clock: Option<String>,
+    pub duration_ms: Option<i64>,
+    /// Tool calls in the turn (the "第 N 步" count).
+    pub n_steps: usize,
+    pub n_segments: usize,
+    /// Rounds by the 03 §5.1 rule, counted for every turn; only shown when `rounds_shown`.
+    pub n_rounds: usize,
+    pub rounds_shown: bool,
+    pub files_edited: usize,
+    /// The last test or check in the turn failed.
+    pub ends_failed: bool,
+    /// Tags under the turn in the outline (03 §2.2): "测试失败 2 次，已修复", "被你中断"…
+    pub tags: Vec<String>,
+    pub flat: bool,
+    pub blocks: Vec<Block>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "block", rename_all = "snake_case")]
+pub enum Block {
+    Text {
+        seq: u32,
+        text: String,
+        last: bool,
+    },
+    Thinking {
+        seq: u32,
+        chars: usize,
+    },
+    Note {
+        seq: u32,
+        kind: NoteKind,
+        text: String,
+    },
+    Step(StepVm),
+    /// 乙: consecutive reads merged into one line.
+    Reads {
+        title: String,
+        steps: Vec<StepVm>,
+    },
+    Segment(SegmentVm),
+    Round(RoundVm),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteKind {
+    Interrupt,
+    Compaction,
+    Away,
+    LocalCommand,
+    /// A later prompt inside a subagent run.
+    Prompt,
+    Unknown,
+    Broken,
+    Meta,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RoundVm {
+    pub id: String,
+    pub index: usize,
+    pub title: String,
+    pub failed: bool,
+    pub expanded: bool,
+    pub n_steps: usize,
+    pub blocks: Vec<Block>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SegmentVm {
+    pub id: String,
+    pub activity: &'static str,
+    pub title: String,
+    pub summary: String,
+    pub failed: bool,
+    pub expanded: bool,
+    pub n_steps: usize,
+    pub items: Vec<Block>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct StepVm {
+    /// "第 N 步": counts tool calls from 1 within the turn (03 §8).
+    pub n: usize,
+    pub seq: u32,
+    pub tag: &'static str,
+    pub title: String,
+    /// The command, shown faint after the title.
+    pub detail: Option<String>,
+    pub status: StepStatus,
+    /// Short result: "退出码 1", "✗ 2 项失败".
+    pub outcome: Option<String>,
+    pub duration_ms: Option<i64>,
+    pub subagent: Option<String>,
+    pub selected: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepStatus {
+    Ok,
+    Failed,
+    /// Failed in a way that does not matter (`rg` with no match): shown, never flagged.
+    Minor,
+    Interrupted,
+    NoResult,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HighlightKind {
+    TestFailed,
+    Interrupted,
+    Corrected,
+    BackgroundFailed,
+    Compaction,
+}
+
+impl HighlightKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            HighlightKind::TestFailed => "测试失败",
+            HighlightKind::Interrupted => "你中断",
+            HighlightKind::Corrected => "你纠正",
+            HighlightKind::BackgroundFailed => "后台任务失败",
+            HighlightKind::Compaction => "上下文压缩",
+        }
+    }
+}
+
+/// One "值得看的地方" (03 §5.4), counted per event.
+#[derive(Clone, Debug, Serialize)]
+pub struct Highlight {
+    pub kind: HighlightKind,
+    pub turn: usize,
+    pub step: Option<usize>,
+    pub seq: u32,
+    /// The evidence shown when it is opened. Never a confidence number (03 §8 C7).
+    pub evidence: String,
+}
+
+// ---------------------------------------------------------------------------------------------
+
+/// Per-turn counts used to compare with the Python probe (05 M1-3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnCounts {
+    pub calls: usize,
+    pub segments: usize,
+    pub rounds: usize,
+}
+
+static CORRECTION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^\s*(停|别|不对|不是|撤销|不要|错了|no\b|don'?t\b|revert\b|stop\b|wrong\b|undo\b)").unwrap()
+});
+static NOTIFY_FAILED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<status>failed</status>").unwrap());
+static CARGO_FAILED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"test result: FAILED\. \d+ passed; (\d+) failed").unwrap());
+static PYTEST_FAILED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(\d+) failed\b").unwrap());
+static COMPILE_ERRORS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"could not compile .* due to (\d+) previous errors?").unwrap());
+
+/// A call inside a turn, with its activity decided.
+struct Call<'a> {
+    seq: u32,
+    n: usize,
+    call: &'a ToolCall,
+    base: Base,
+    activity: Activity,
+    ts: Option<Millis>,
+}
+
+/// Anything in a turn's body, in order.
+enum Item<'a> {
+    Call(Call<'a>),
+    Other(Block),
+}
+
+struct RawTurn<'a> {
+    origin: TurnOrigin,
+    prompt: String,
+    prompt_seq: Option<u32>,
+    ts: Option<Millis>,
+    last_ts: Option<Millis>,
+    items: Vec<Item<'a>>,
+    after_interrupt: bool,
+}
+
+/// Split a trajectory into turns and decide each call's activity (ccseg3's state machine).
+fn split<'a>(t: &'a Trajectory, rules: &Rules, subagent: bool) -> Vec<RawTurn<'a>> {
+    let mut turns: Vec<RawTurn<'a>> = vec![RawTurn {
+        origin: TurnOrigin::Human,
+        prompt: String::new(),
+        prompt_seq: None,
+        ts: None,
+        last_ts: None,
+        items: Vec::new(),
+        after_interrupt: false,
+    }];
+    let mut failed = false;
+    let mut base_of: HashMap<u32, Base> = HashMap::new();
+    let mut n = 0usize;
+    let mut last_was_interrupt = false;
+    for e in &t.events {
+        let n_turns = turns.len();
+        let cur = turns.last_mut().unwrap();
+        if let Some(ts) = e.ts {
+            cur.last_ts = Some(cur.last_ts.map_or(ts, |l| l.max(ts)));
+        }
+        match &e.kind {
+            EventKind::Prompt { origin, text } => {
+                let starts = !(subagent && n_turns > 1);
+                if starts {
+                    turns.push(RawTurn {
+                        origin: *origin,
+                        prompt: text.clone(),
+                        prompt_seq: Some(e.seq),
+                        ts: e.ts,
+                        last_ts: e.ts,
+                        items: Vec::new(),
+                        after_interrupt: last_was_interrupt,
+                    });
+                    failed = false;
+                    n = 0;
+                } else {
+                    cur.items.push(Item::Other(Block::Note { seq: e.seq, kind: NoteKind::Prompt, text: text.clone() }));
+                }
+                last_was_interrupt = false;
+                continue;
+            }
+            EventKind::ToolCall(call) => {
+                let base = rules.base(call);
+                base_of.insert(e.seq, base);
+                if base == Base::Edit {
+                    failed = false;
+                }
+                let activity = match base {
+                    Base::Look | Base::Command => {
+                        if failed {
+                            Activity::Debug
+                        } else {
+                            Activity::Look
+                        }
+                    }
+                    Base::Edit => Activity::Edit,
+                    Base::Verify(_) => Activity::Verify,
+                    Base::Subagent => Activity::Subagent,
+                    Base::Bookkeeping => Activity::Bookkeeping,
+                };
+                n += 1;
+                cur.items.push(Item::Call(Call { seq: e.seq, n, call, base, activity, ts: e.ts }));
+            }
+            EventKind::ToolResult { call_seq } => {
+                let errored = t.tool_call(*call_seq).and_then(|c| c.result.as_ref()).is_some_and(|r| r.is_error);
+                if errored && !matches!(base_of.get(call_seq), Some(Base::Look) | None) {
+                    failed = true;
+                }
+            }
+            EventKind::AgentText { text } => {
+                cur.items.push(Item::Other(Block::Text { seq: e.seq, text: text.clone(), last: false }))
+            }
+            EventKind::Thinking { text, .. } => {
+                cur.items.push(Item::Other(Block::Thinking { seq: e.seq, chars: text.chars().count() }))
+            }
+            EventKind::Interrupt => {
+                cur.items.push(Item::Other(Block::Note {
+                    seq: e.seq,
+                    kind: NoteKind::Interrupt,
+                    text: "你中断了".into(),
+                }));
+                last_was_interrupt = true;
+                continue;
+            }
+            EventKind::Compaction { trigger, pre_tokens } => {
+                let how = match trigger.as_deref() {
+                    Some("auto") => "自动",
+                    Some("manual") => "手动",
+                    Some(other) => other,
+                    None => "",
+                };
+                let text = match pre_tokens {
+                    Some(n) => format!("上下文压缩（{how}）· 压缩前 {} token", group_digits(*n)),
+                    None => format!("上下文压缩（{how}）"),
+                };
+                cur.items.push(Item::Other(Block::Note { seq: e.seq, kind: NoteKind::Compaction, text }));
+            }
+            EventKind::Away { text } => {
+                cur.items.push(Item::Other(Block::Note { seq: e.seq, kind: NoteKind::Away, text: text.clone() }))
+            }
+            EventKind::LocalCommand { text } => cur.items.push(Item::Other(Block::Note {
+                seq: e.seq,
+                kind: NoteKind::LocalCommand,
+                text: first_line(text, 120),
+            })),
+            EventKind::Unknown { record_type } => cur.items.push(Item::Other(Block::Note {
+                seq: e.seq,
+                kind: NoteKind::Unknown,
+                text: format!("未识别的记录（{record_type}）"),
+            })),
+            EventKind::Broken { reason } => cur.items.push(Item::Other(Block::Note {
+                seq: e.seq,
+                kind: NoteKind::Broken,
+                text: match reason {
+                    tscope_model::BrokenReason::InvalidJson => "这一行不是有效的 JSON".into(),
+                    tscope_model::BrokenReason::InvalidUtf8 => "这一行不是有效的 UTF-8".into(),
+                    tscope_model::BrokenReason::Unfinished => "最后一行还没写完".into(),
+                },
+            })),
+            EventKind::Meta { .. } => {}
+        }
+        last_was_interrupt = false;
+    }
+    if turns[0].items.is_empty() {
+        turns.remove(0);
+    }
+    turns
+}
+
+/// Labels after 03 §5.1: bookkeeping dropped, looks between two edits merged into the edit.
+fn labels(calls: &[&Call<'_>]) -> Vec<Activity> {
+    let mut lab: Vec<Activity> = calls.iter().map(|c| c.activity).collect();
+    let n = lab.len();
+    for i in 0..n {
+        if matches!(lab[i], Activity::Look | Activity::Debug) && i > 0 && lab[i - 1] == Activity::Edit {
+            let mut j = i;
+            while j < n && matches!(lab[j], Activity::Look | Activity::Debug) {
+                j += 1;
+            }
+            if j < n && lab[j] == Activity::Edit {
+                for l in lab.iter_mut().take(j).skip(i) {
+                    *l = Activity::Edit;
+                }
+            }
+        }
+    }
+    lab
+}
+
+/// Segment index for each (non-bookkeeping) call.
+fn segment_ids(lab: &[Activity]) -> Vec<usize> {
+    let mut out = Vec::with_capacity(lab.len());
+    let mut seg = 0usize;
+    for (i, a) in lab.iter().enumerate() {
+        if i > 0 && (*a != lab[i - 1] || *a == Activity::Subagent) {
+            seg += 1;
+        }
+        out.push(seg);
+    }
+    out
+}
+
+/// Round index for each call: a round closes when a verification run ends or a subagent returns.
+fn round_ids(lab: &[Activity]) -> Vec<usize> {
+    let mut out = Vec::with_capacity(lab.len());
+    let mut round = 0usize;
+    let mut size = 0usize;
+    let mut prev: Option<Activity> = None;
+    for a in lab {
+        if prev == Some(Activity::Verify) && *a != Activity::Verify {
+            round += 1;
+            size = 0;
+        }
+        out.push(round);
+        size += 1;
+        if *a == Activity::Subagent {
+            round += 1;
+            size = 0;
+            prev = None;
+            continue;
+        }
+        prev = Some(*a);
+    }
+    let _ = size;
+    out
+}
+
+/// Number of rounds as the probe counts them (a trailing empty round is not counted).
+fn count_rounds(lab: &[Activity]) -> usize {
+    let ids = round_ids(lab);
+    let mut distinct = BTreeSet::new();
+    for id in ids {
+        distinct.insert(id);
+    }
+    distinct.len()
+}
+
+/// Per-turn call, segment and round counts, without building the view (for seg-compare).
+pub fn turn_counts(t: &Trajectory, rules: &Rules, subagent: bool) -> Vec<TurnCounts> {
+    split(t, rules, subagent)
+        .into_iter()
+        .filter(|turn| turn.prompt_seq.is_some())
+        .map(|turn| {
+            let calls: Vec<&Call<'_>> = turn
+                .items
+                .iter()
+                .filter_map(|i| match i {
+                    Item::Call(c) => Some(c),
+                    _ => None,
+                })
+                .collect();
+            let visible: Vec<&Call<'_>> =
+                calls.iter().copied().filter(|c| c.activity != Activity::Bookkeeping).collect();
+            let lab = labels(&visible);
+            let segments = segment_ids(&lab).last().map_or(0, |s| s + 1);
+            TurnCounts { calls: calls.len(), segments, rounds: count_rounds(&lab) }
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------------------------
+
+pub fn build(t: &Trajectory, rules: &Rules, opts: &ReaderOpts) -> ReaderModel {
+    let raw = split(t, rules, opts.subagent);
+    let cwd = t.cwd.as_deref();
+    let mut turns = Vec::new();
+    let mut highlights = Vec::new();
+    let mut n_steps = 0;
+    let first_index = if raw.first().is_some_and(|r| r.prompt_seq.is_none()) { 0 } else { 1 };
+    for (k, turn) in raw.into_iter().enumerate() {
+        let index = first_index + k;
+        let vm = build_turn(index, turn, t, rules, opts, cwd, &mut highlights);
+        n_steps += vm.n_steps;
+        turns.push(vm);
+    }
+    // Mark the last agent text of each turn: it is always shown.
+    for turn in &mut turns {
+        if let Some(Block::Text { last, .. }) = turn.blocks.iter_mut().rev().find(|b| matches!(b, Block::Text { .. })) {
+            *last = true;
+        }
+    }
+    let project = t.cwd.as_deref().and_then(|c| c.trim_end_matches('/').rsplit('/').next()).map(str::to_string);
+    let title = t
+        .title
+        .clone()
+        .or_else(|| turns.iter().find(|tv| tv.origin == TurnOrigin::Human).map(|tv| first_line(&tv.prompt, 60)))
+        .unwrap_or_else(|| t.id.clone());
+    ReaderModel {
+        title,
+        project,
+        harness: t.harness.id(),
+        model: t.model.clone(),
+        started: t.started,
+        cost_usd: t.cost_usd,
+        n_steps,
+        turns,
+        highlights,
+        subagent: opts.subagent,
+    }
+}
+
+fn build_turn<'a>(
+    index: usize,
+    turn: RawTurn<'a>,
+    t: &'a Trajectory,
+    rules: &Rules,
+    opts: &ReaderOpts,
+    cwd: Option<&str>,
+    highlights: &mut Vec<Highlight>,
+) -> TurnVm {
+    let selected_step = opts.selected.filter(|(ti, _)| *ti == index).map(|(_, s)| s);
+    let flat = opts.flat_turns.contains(&index);
+
+    // Highlights that belong to the turn itself.
+    if let Some(seq) = turn.prompt_seq {
+        if turn.origin == TurnOrigin::Human {
+            let by_word = CORRECTION.find(&turn.prompt).map(|m| m.as_str().trim().to_string());
+            if turn.after_interrupt || by_word.is_some() {
+                let evidence = match (turn.after_interrupt, by_word) {
+                    (true, _) => "紧跟在你中断之后的消息".to_string(),
+                    (false, Some(w)) => format!("按措辞判断，命中“{w}”，可能不准"),
+                    _ => unreachable!(),
+                };
+                highlights.push(Highlight { kind: HighlightKind::Corrected, turn: index, step: None, seq, evidence });
+            }
+        } else if NOTIFY_FAILED.is_match(&turn.prompt) {
+            highlights.push(Highlight {
+                kind: HighlightKind::BackgroundFailed,
+                turn: index,
+                step: None,
+                seq,
+                evidence: notification(&turn.prompt)
+                    .and_then(|(_, _, summary)| summary.map(|m| first_line(m, 200)))
+                    .unwrap_or_else(|| headline(&turn.prompt)),
+            });
+        }
+    }
+
+    let calls: Vec<&Call<'_>> = turn
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Call(c) => Some(c),
+            _ => None,
+        })
+        .collect();
+    let n_steps = calls.len();
+    let visible: Vec<&Call<'_>> = calls.iter().copied().filter(|c| c.activity != Activity::Bookkeeping).collect();
+    let lab = labels(&visible);
+    let seg_of_visible = segment_ids(&lab);
+    let round_of_visible = round_ids(&lab);
+    let n_segments = seg_of_visible.last().map_or(0, |s| s + 1);
+    let n_rounds = count_rounds(&lab);
+    let rounds_shown = !flat && n_segments > ROUND_THRESHOLD;
+
+    // Per-call placement: (segment, round, label) by seq.
+    let mut place: HashMap<u32, (usize, usize, Activity)> = HashMap::new();
+    for (i, c) in visible.iter().enumerate() {
+        place.insert(c.seq, (seg_of_visible[i], round_of_visible[i], lab[i]));
+    }
+
+    // Step view models and the highlights that come from steps.
+    let mut steps: HashMap<u32, StepVm> = HashMap::new();
+    let mut last_call_title: Option<(usize, String)> = None;
+    let mut edited: BTreeSet<String> = BTreeSet::new();
+    let mut test_fails = 0usize;
+    let mut last_verify_failed: Option<bool> = None;
+    let mut interrupted = false;
+    for item in &turn.items {
+        match item {
+            Item::Call(c) => {
+                let vm = step_vm(c, t, rules, cwd, selected_step);
+                if c.base == Base::Verify(ShellClass::Test) && vm.status == StepStatus::Failed {
+                    highlights.push(Highlight {
+                        kind: HighlightKind::TestFailed,
+                        turn: index,
+                        step: Some(c.n),
+                        seq: c.seq,
+                        evidence: format!(
+                            "{} · {}",
+                            vm.detail.clone().unwrap_or_else(|| vm.title.clone()),
+                            vm.outcome.clone().unwrap_or_else(|| "失败".into())
+                        ),
+                    });
+                }
+                if c.base == Base::Verify(ShellClass::Test) && vm.status == StepStatus::Failed {
+                    test_fails += 1;
+                }
+                if matches!(c.base, Base::Verify(_)) {
+                    last_verify_failed = Some(vm.status == StepStatus::Failed);
+                }
+                if c.base == Base::Edit
+                    && let Some(p) = &c.call.path
+                {
+                    edited.insert(p.clone());
+                }
+                last_call_title = Some((c.n, vm.title.clone()));
+                steps.insert(c.seq, vm);
+            }
+            Item::Other(Block::Note { seq, kind: NoteKind::Interrupt, .. }) => {
+                interrupted = true;
+                let evidence = match &last_call_title {
+                    Some((n, title)) => format!("中断时正在做第 {n} 步：{title}"),
+                    None => "中断时还没有开始调用工具".into(),
+                };
+                highlights.push(Highlight {
+                    kind: HighlightKind::Interrupted,
+                    turn: index,
+                    step: last_call_title.as_ref().map(|(n, _)| *n),
+                    seq: *seq,
+                    evidence,
+                });
+            }
+            Item::Other(Block::Note { seq, kind: NoteKind::Compaction, text }) => highlights.push(Highlight {
+                kind: HighlightKind::Compaction,
+                turn: index,
+                step: None,
+                seq: *seq,
+                evidence: text.clone(),
+            }),
+            _ => {}
+        }
+    }
+
+    let blocks = if flat {
+        flat_blocks(&turn.items, &mut steps, rules)
+    } else {
+        fold_blocks(index, &turn.items, &place, &mut steps, rounds_shown, t, rules, opts, cwd)
+    };
+
+    let mut tags = Vec::new();
+    if turn.prompt_seq.is_some() && turn.origin == TurnOrigin::System {
+        tags.push("系统触发".to_string());
+    }
+    if highlights.iter().any(|h| h.turn == index && h.kind == HighlightKind::Corrected) {
+        tags.push("你的纠正".to_string());
+    }
+    if test_fails > 0 {
+        tags.push(match last_verify_failed {
+            Some(true) => format!("测试失败 {test_fails} 次，最后一次没过"),
+            _ => format!("测试失败 {test_fails} 次，已修复"),
+        });
+    } else if last_verify_failed == Some(true) {
+        tags.push("最后一次检查没过".to_string());
+    }
+    if interrupted {
+        tags.push("被你中断".to_string());
+    }
+
+    let duration_ms = match (turn.ts, turn.last_ts) {
+        (Some(a), Some(b)) if b >= a => Some(b - a),
+        _ => None,
+    };
+    TurnVm {
+        index,
+        origin: turn.origin,
+        headline: headline(&turn.prompt),
+        prompt: turn.prompt,
+        prompt_seq: turn.prompt_seq,
+        ts: turn.ts,
+        clock: turn.ts.map(|ts| clock(ts, opts.tz_offset_min)),
+        duration_ms,
+        n_steps,
+        n_segments,
+        n_rounds,
+        rounds_shown,
+        files_edited: edited.len(),
+        ends_failed: last_verify_failed == Some(true),
+        tags,
+        flat,
+        blocks,
+    }
+}
+
+/// 甲: segments, optionally grouped into rounds; text and notes placed between or inside.
+#[allow(clippy::too_many_arguments)]
+fn fold_blocks(
+    turn: usize,
+    items: &[Item<'_>],
+    place: &HashMap<u32, (usize, usize, Activity)>,
+    steps: &mut HashMap<u32, StepVm>,
+    rounds_shown: bool,
+    t: &Trajectory,
+    rules: &Rules,
+    opts: &ReaderOpts,
+    cwd: Option<&str>,
+) -> Vec<Block> {
+    // For every item, the segment (and round) of the visible call before and after it.
+    let n = items.len();
+    let mut prev: Vec<Option<(usize, usize)>> = vec![None; n];
+    let mut next: Vec<Option<(usize, usize)>> = vec![None; n];
+    let mut last = None;
+    for i in 0..n {
+        prev[i] = last;
+        if let Item::Call(c) = &items[i]
+            && let Some(&(s, r, _)) = place.get(&c.seq)
+        {
+            last = Some((s, r));
+        }
+    }
+    last = None;
+    for i in (0..n).rev() {
+        next[i] = last;
+        if let Item::Call(c) = &items[i]
+            && let Some(&(s, r, _)) = place.get(&c.seq)
+        {
+            last = Some((s, r));
+        }
+    }
+
+    // Collect items per segment, and top-level items between segments.
+    enum Slot {
+        Seg(usize),
+        Top(Block),
+    }
+    let mut seg_items: Vec<Vec<Block>> = Vec::new();
+    let mut seg_calls: Vec<Vec<(u32, Activity)>> = Vec::new();
+    let mut seg_round: Vec<usize> = Vec::new();
+    let mut order: Vec<Slot> = Vec::new();
+    let ensure = |seg: usize,
+                  round: usize,
+                  seg_items: &mut Vec<Vec<Block>>,
+                  seg_calls: &mut Vec<Vec<(u32, Activity)>>,
+                  seg_round: &mut Vec<usize>,
+                  order: &mut Vec<Slot>| {
+        while seg_items.len() <= seg {
+            seg_items.push(Vec::new());
+            seg_calls.push(Vec::new());
+            seg_round.push(round);
+            order.push(Slot::Seg(seg_items.len() - 1));
+        }
+    };
+    for (i, item) in items.iter().enumerate() {
+        match item {
+            Item::Call(c) => {
+                let step = steps.remove(&c.seq).expect("step built");
+                if let Some(&(s, r, a)) = place.get(&c.seq) {
+                    ensure(s, r, &mut seg_items, &mut seg_calls, &mut seg_round, &mut order);
+                    seg_items[s].push(Block::Step(step));
+                    seg_calls[s].push((c.seq, a));
+                } else {
+                    // Bookkeeping: inside the segment around it, else at top level.
+                    match (prev[i], next[i]) {
+                        (Some((s, _)), _) if s + 1 == seg_items.len() => seg_items[s].push(Block::Step(step)),
+                        (_, Some((s, r))) => {
+                            ensure(s, r, &mut seg_items, &mut seg_calls, &mut seg_round, &mut order);
+                            seg_items[s].push(Block::Step(step));
+                        }
+                        _ => order.push(Slot::Top(Block::Step(step))),
+                    }
+                }
+            }
+            Item::Other(block) => match (prev[i], next[i]) {
+                (Some((a, _)), Some((b, _))) if a == b => seg_items[a].push(block.clone()),
+                _ => order.push(Slot::Top(block.clone())),
+            },
+        }
+    }
+
+    // Build segments.
+    let mut segments: Vec<Option<SegmentVm>> = Vec::new();
+    for (s, items) in seg_items.into_iter().enumerate() {
+        let calls: Vec<&ToolCall> = seg_calls[s].iter().filter_map(|(seq, _)| t.tool_call(*seq)).collect();
+        let activity = seg_calls[s].first().map(|(_, a)| *a).unwrap_or(Activity::Look);
+        let id = format!("t{turn}.s{}", s + 1);
+        let failed = items.iter().any(|b| matches!(b, Block::Step(st) if st.status == StepStatus::Failed));
+        let has_selected = items.iter().any(|b| matches!(b, Block::Step(st) if st.selected));
+        let expanded = opts.expand.get(&id).copied().unwrap_or(failed || has_selected);
+        let (activity_name, title, summary) = describe_segment(activity, &calls, &items, t, rules, cwd);
+        let n_steps = items.iter().filter(|b| matches!(b, Block::Step(_))).count();
+        segments.push(Some(SegmentVm {
+            id,
+            activity: activity_name,
+            title,
+            summary,
+            failed,
+            expanded,
+            n_steps,
+            items,
+        }));
+    }
+    if !rounds_shown {
+        return order
+            .into_iter()
+            .map(|slot| match slot {
+                Slot::Seg(s) => Block::Segment(segments[s].take().unwrap()),
+                Slot::Top(b) => b,
+            })
+            .collect();
+    }
+
+    // Rounds: segments of the same round, plus the top-level items between them.
+    let n_rounds = seg_round.last().map_or(0, |r| r + 1);
+    let mut out = Vec::new();
+    let mut round_blocks: Vec<Vec<Block>> = vec![Vec::new(); n_rounds];
+    let mut emitted = vec![false; n_rounds];
+    let mut current: Option<usize> = None;
+    let mut pending_top: Vec<Block> = Vec::new();
+    for slot in order {
+        match slot {
+            Slot::Seg(s) => {
+                let r = seg_round[s];
+                if current == Some(r) {
+                    round_blocks[r].append(&mut pending_top);
+                } else {
+                    out.append(&mut pending_top);
+                    current = Some(r);
+                    if !emitted[r] {
+                        emitted[r] = true;
+                        out.push(Block::Round(RoundVm {
+                            id: format!("t{turn}.r{}", r + 1),
+                            index: r + 1,
+                            title: String::new(),
+                            failed: false,
+                            expanded: false,
+                            n_steps: 0,
+                            blocks: Vec::new(),
+                        }));
+                    }
+                }
+                round_blocks[r].push(Block::Segment(segments[s].take().unwrap()));
+            }
+            Slot::Top(b) => pending_top.push(b),
+        }
+    }
+    out.append(&mut pending_top);
+    for block in &mut out {
+        if let Block::Round(rv) = block {
+            let r = rv.index - 1;
+            rv.blocks = std::mem::take(&mut round_blocks[r]);
+            let segs: Vec<&SegmentVm> = rv
+                .blocks
+                .iter()
+                .filter_map(|b| match b {
+                    Block::Segment(s) => Some(s),
+                    _ => None,
+                })
+                .collect();
+            rv.n_steps = segs.iter().map(|s| s.n_steps).sum();
+            let (title, failed) = describe_round(&segs, t);
+            rv.title = title;
+            rv.failed = failed;
+            let has_selected = segs.iter().any(|s| s.items.iter().any(|b| matches!(b, Block::Step(st) if st.selected)));
+            rv.expanded = opts.expand.get(&rv.id).copied().unwrap_or(r + 1 == n_rounds || has_selected);
+        }
+    }
+    out
+}
+
+/// 乙: one row per call; consecutive reads merged.
+fn flat_blocks(items: &[Item<'_>], steps: &mut HashMap<u32, StepVm>, rules: &Rules) -> Vec<Block> {
+    let mut out: Vec<Block> = Vec::new();
+    let mut reads: Vec<StepVm> = Vec::new();
+    let flush = |reads: &mut Vec<StepVm>, out: &mut Vec<Block>| match reads.len() {
+        0 => {}
+        1 => out.push(Block::Step(reads.pop().unwrap())),
+        n => {
+            let names: Vec<String> = reads.iter().map(|s| s.title.trim_start_matches("读 ").to_string()).collect();
+            out.push(Block::Reads {
+                title: format!("读 {n} 个文件：{}", list_names(&names, 3)),
+                steps: std::mem::take(reads),
+            });
+        }
+    };
+    for item in items {
+        match item {
+            Item::Call(c) => {
+                let step = steps.remove(&c.seq).expect("step built");
+                if c.call.name == "Read" && !rules.is_shell(c.call) {
+                    reads.push(step);
+                } else {
+                    flush(&mut reads, &mut out);
+                    out.push(Block::Step(step));
+                }
+            }
+            Item::Other(b) => {
+                flush(&mut reads, &mut out);
+                out.push(b.clone());
+            }
+        }
+    }
+    flush(&mut reads, &mut out);
+    out
+}
+
+fn step_vm(c: &Call<'_>, t: &Trajectory, rules: &Rules, cwd: Option<&str>, selected: Option<usize>) -> StepVm {
+    let call = c.call;
+    let path = call.path.as_deref().map(|p| rel(p, cwd));
+    let shell = rules.is_shell(call);
+    let (tag, title) = match c.base {
+        Base::Verify(ShellClass::Test) => ("测试", shell_title(call)),
+        Base::Verify(ShellClass::Lint) => ("检查", shell_title(call)),
+        Base::Verify(_) => ("构建", shell_title(call)),
+        Base::Subagent => ("子代理", call.description.clone().unwrap_or_else(|| "子代理".into())),
+        Base::Bookkeeping => ("记账", call.name.clone()),
+        Base::Edit => match call.name.as_str() {
+            "Write" => ("改", format!("新建 {}", path.clone().unwrap_or_default())),
+            _ => ("改", format!("改 {}", path.clone().unwrap_or_default())),
+        },
+        Base::Look | Base::Command if shell => ("命令", shell_title(call)),
+        _ => match call.name.as_str() {
+            "Read" | "NotebookRead" => ("读", format!("读 {}", path.clone().unwrap_or_default())),
+            "Grep" | "Glob" => ("搜索", format!("搜索 {}", call.pattern.clone().unwrap_or_default())),
+            "LS" => ("搜索", format!("列出 {}", path.clone().unwrap_or_default())),
+            "WebFetch" => ("网页", format!("打开 {}", call.path.clone().unwrap_or_default())),
+            "WebSearch" => ("网页", format!("搜索网页 {}", call.pattern.clone().unwrap_or_default())),
+            name => {
+                let arg = call
+                    .description
+                    .clone()
+                    .or_else(|| path.clone())
+                    .or_else(|| call.pattern.clone())
+                    .or_else(|| call.command.as_deref().map(|c| first_line(c, 80)));
+                (
+                    "其他",
+                    match arg {
+                        Some(a) => format!("{name} · {a}"),
+                        None => name.to_string(),
+                    },
+                )
+            }
+        },
+    };
+    let detail = if shell {
+        call.command.as_deref().map(|c| first_line(c, 160)).filter(|d| Some(d.as_str()) != Some(title.as_str()))
+    } else {
+        None
+    };
+    let (status, outcome) = match &call.result {
+        None => (StepStatus::NoResult, None),
+        Some(r) if r.interrupted => (StepStatus::Interrupted, Some("被中断".to_string())),
+        Some(r) if r.is_error => {
+            let text = format!("{}\n{}", r.head, r.tail);
+            let minor = c.base == Base::Look && r.len < 200;
+            let outcome = failure_label(&text, r.exit_code);
+            (if minor { StepStatus::Minor } else { StepStatus::Failed }, Some(outcome))
+        }
+        Some(_) if matches!(c.base, Base::Verify(_)) => (StepStatus::Ok, Some("通过".to_string())),
+        Some(_) => (StepStatus::Ok, None),
+    };
+    let duration_ms = match (c.ts, call.result.as_ref().and_then(|r| r.ts)) {
+        (Some(a), Some(b)) if b >= a => Some(b - a),
+        _ => None,
+    };
+    let subagent = call.result.as_ref().and_then(|r| r.agent_id.clone()).filter(|id| t.subagent(id).is_some());
+    StepVm {
+        n: c.n,
+        seq: c.seq,
+        tag,
+        title,
+        detail,
+        status,
+        outcome,
+        duration_ms,
+        subagent,
+        selected: selected == Some(c.n),
+    }
+}
+
+fn shell_title(call: &ToolCall) -> String {
+    call.description
+        .clone()
+        .filter(|d| !d.trim().is_empty())
+        .unwrap_or_else(|| first_line(call.command.as_deref().unwrap_or(""), 120))
+}
+
+fn failure_label(text: &str, exit_code: Option<i32>) -> String {
+    if let Some(c) = CARGO_FAILED.captures(text) {
+        return format!("✗ {} 项失败", &c[1]);
+    }
+    if let Some(c) = COMPILE_ERRORS.captures(text) {
+        return format!("✗ {} 个编译错误", &c[1]);
+    }
+    if let Some(c) = PYTEST_FAILED.captures(text) {
+        return format!("✗ {} 项失败", &c[1]);
+    }
+    match exit_code {
+        Some(code) => format!("✗ 退出码 {code}"),
+        None => "✗ 失败".to_string(),
+    }
+}
+
+fn describe_segment(
+    activity: Activity,
+    calls: &[&ToolCall],
+    items: &[Block],
+    t: &Trajectory,
+    rules: &Rules,
+    cwd: Option<&str>,
+) -> (&'static str, String, String) {
+    let shells = calls.iter().filter(|c| rules.is_shell(c)).count();
+    let read_paths: BTreeSet<String> = calls
+        .iter()
+        .filter(|c| matches!(c.name.as_str(), "Read" | "NotebookRead"))
+        .filter_map(|c| c.path.as_deref().map(|p| rel(p, cwd)))
+        .collect();
+    let searches =
+        calls.iter().filter(|c| matches!(c.name.as_str(), "Grep" | "Glob" | "LS" | "WebSearch" | "WebFetch")).count();
+    let last_step = items.iter().rev().find_map(|b| match b {
+        Block::Step(s) => Some(s),
+        _ => None,
+    });
+    match activity {
+        Activity::Look | Activity::Debug => {
+            let mut parts = Vec::new();
+            if !read_paths.is_empty() {
+                let names: Vec<String> = read_paths.iter().cloned().collect();
+                if shells == 0 && searches == 0 {
+                    parts.push(format!("读了 {} 个文件：{}", names.len(), list_names(&names, 3)));
+                } else {
+                    parts.push(format!("读了 {} 个文件", names.len()));
+                }
+            }
+            if searches > 0 {
+                parts.push(format!("搜索 {searches} 次"));
+            }
+            if shells > 0 {
+                parts.push(format!("运行 {shells} 条命令"));
+            }
+            let (name, title) = if activity == Activity::Debug {
+                ("排查", "排查".to_string())
+            } else if shells == 0 {
+                ("查看", "查看代码".to_string())
+            } else {
+                ("查看", "查看和运行命令".to_string())
+            };
+            let summary = parts.join(" · ");
+            (name, title, summary)
+        }
+        Activity::Edit => {
+            let edits: Vec<&&ToolCall> = calls.iter().filter(|c| rules.base(c) == Base::Edit).collect();
+            let files: BTreeSet<String> = edits.iter().filter_map(|c| c.path.as_deref().map(|p| rel(p, cwd))).collect();
+            let added: u32 = edits.iter().filter_map(|c| c.lines_added).sum();
+            let removed: u32 = edits.iter().filter_map(|c| c.lines_removed).sum();
+            let title = if files.len() == 1 {
+                format!("修改 {}", files.iter().next().unwrap())
+            } else {
+                format!("修改 {} 个文件", files.len())
+            };
+            ("修改", title, format!("+{added} −{removed} · 编辑 {} 次", edits.len()))
+        }
+        Activity::Verify => {
+            let classes: Vec<ShellClass> =
+                calls.iter().map(|c| rules.shell_class(c.command.as_deref().unwrap_or(""))).collect();
+            let title = if classes.contains(&ShellClass::Lint) {
+                "运行检查"
+            } else if classes.contains(&ShellClass::Test) {
+                "运行测试"
+            } else {
+                "构建"
+            };
+            let result = last_step.and_then(|s| s.outcome.clone()).unwrap_or_else(|| "没有结果".into());
+            ("验证", title.to_string(), result)
+        }
+        Activity::Subagent => {
+            let call = calls.first();
+            let desc = call.and_then(|c| c.description.clone()).unwrap_or_else(|| "子代理".into());
+            let summary = last_step
+                .and_then(|s| s.subagent.as_ref())
+                .and_then(|id| t.subagent(id))
+                .map(|sub| {
+                    let calls = sub.events.iter().filter(|e| matches!(e.kind, EventKind::ToolCall(_))).count();
+                    let errors = sub
+                        .events
+                        .iter()
+                        .filter(|e| matches!(&e.kind, EventKind::ToolCall(c) if c.result.as_ref().is_some_and(|r| r.is_error)))
+                        .count();
+                    if errors > 0 { format!("它做了 {calls} 步，报错 {errors} 次") } else { format!("它做了 {calls} 步") }
+                })
+                .unwrap_or_default();
+            ("子代理", format!("子代理 · {desc}"), summary)
+        }
+        Activity::Bookkeeping => ("记账", "记账".into(), String::new()),
+    }
+}
+
+/// "查看 16 个文件，改 4 个文件 → 构建 ✗ 3 个编译错误".
+fn describe_round(segs: &[&SegmentVm], _t: &Trajectory) -> (String, bool) {
+    let mut looked = BTreeSet::new();
+    let mut edited = BTreeSet::new();
+    for s in segs {
+        for b in &s.items {
+            if let Block::Step(st) = b {
+                match st.tag {
+                    "读" => {
+                        looked.insert(st.title.clone());
+                    }
+                    "改" => {
+                        edited.insert(st.title.split_once(' ').map_or(st.title.clone(), |(_, p)| p.to_string()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    let mut left = Vec::new();
+    if !looked.is_empty() {
+        left.push(format!("查看 {} 个文件", looked.len()));
+    }
+    if !edited.is_empty() {
+        left.push(format!("改 {} 个文件", edited.len()));
+    }
+    let end = segs.iter().rev().find(|s| s.activity == "验证" || s.activity == "子代理");
+    let failed = end.is_some_and(|s| s.failed);
+    let right = end.map(|s| if s.activity == "验证" { format!("{} {}", s.title, s.summary) } else { s.title.clone() });
+    let left =
+        if left.is_empty() { segs.first().map(|s| s.title.clone()).unwrap_or_default() } else { left.join("，") };
+    let title = match right {
+        Some(r) => format!("{left} → {r}"),
+        None => left,
+    };
+    (title, failed)
+}
+
+// ---------------------------------------------------------------------------------------------
+
+pub fn rel(path: &str, cwd: Option<&str>) -> String {
+    if let Some(cwd) = cwd {
+        let cwd = cwd.trim_end_matches('/');
+        if let Some(rest) = path.strip_prefix(cwd).and_then(|r| r.strip_prefix('/')) {
+            return rest.to_string();
+        }
+    }
+    path.to_string()
+}
+
+fn list_names(names: &[String], max: usize) -> String {
+    let shown: Vec<&str> = names.iter().take(max).map(|n| n.rsplit('/').next().unwrap_or(n)).collect();
+    if names.len() > max { format!("{} 等", shown.join("、")) } else { shown.join("、") }
+}
+
+fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let open = format!("<{name}>");
+    let start = text.find(&open)? + open.len();
+    let end = text[start..].find(&format!("</{name}>"))?;
+    Some(text[start..start + end].trim())
+}
+
+/// A background task's notification: (task id, status, summary).
+pub fn notification(prompt: &str) -> Option<(Option<&str>, &str, Option<&str>)> {
+    let body = tag(prompt, "task-notification")?;
+    Some((tag(body, "task-id"), tag(body, "status")?, tag(body, "summary")))
+}
+
+/// One line describing a turn's prompt.
+pub fn headline(prompt: &str) -> String {
+    if let Some((id, status, summary)) = notification(prompt) {
+        let status = match status {
+            "completed" => "完成",
+            "failed" => "失败",
+            "killed" => "被停止",
+            other => other,
+        };
+        let id = id.map_or(String::new(), |i| format!(" {i} "));
+        let summary = summary.map_or(String::new(), |m| format!("：{}", first_line(m, 120)));
+        return format!("后台任务{id}{status}{summary}");
+    }
+    first_line(prompt, 200)
+}
+
+pub fn first_line(s: &str, max_chars: usize) -> String {
+    let line = s.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    match line.char_indices().nth(max_chars) {
+        Some((i, _)) => format!("{}…", &line[..i]),
+        None => line.to_string(),
+    }
+}
+
+fn group_digits(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// "10:14" in the given offset.
+pub fn clock(ts: Millis, tz_offset_min: i32) -> String {
+    let secs = ts.div_euclid(1000) + tz_offset_min as i64 * 60;
+    let day = secs.rem_euclid(86_400);
+    format!("{:02}:{:02}", day / 3600, (day % 3600) / 60)
+}
+
+pub fn duration_text(ms: i64) -> String {
+    let s = ms / 1000;
+    if s < 60 {
+        format!("{s} 秒")
+    } else if s < 3600 {
+        format!("{} 分钟", (s + 30) / 60)
+    } else {
+        format!("{} 小时 {} 分", s / 3600, (s % 3600) / 60)
+    }
+}

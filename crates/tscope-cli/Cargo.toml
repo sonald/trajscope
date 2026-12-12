@@ -1,0 +1,21 @@
+[package]
+name = "tscope-cli"
+description = "The tscope command"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "tscope"
+path = "src/main.rs"
+
+[dependencies]
+tscope-model.workspace = true
+tscope-adapters.workspace = true
+tscope-service.workspace = true
+tscope-payload.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+serde_json.workspace = true

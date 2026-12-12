@@ -11,3 +11,13 @@ spike/scriptc-bridge/tuispawn
 spike/sjv-core-extract/Cargo.lock
 # local benchmark scratch
 bench/tmp/
+spike/*/target/
+spike/gpui-check/result.txt
+spike/gpui-check/run.log
+spike/gpui-check/build.log
+spike/store-check/build.log
+spike/sjv-core-extract/llm-tools/
+spike/sjv-core-extract/upstream/
+spike/sjv-core-extract/fixtures
+spike/sjv-core-extract/dl/
+fixtures/claude_code/big.jsonl

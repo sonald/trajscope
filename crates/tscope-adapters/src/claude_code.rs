@@ -1,0 +1,586 @@
+//! Claude Code sessions: `~/.claude/projects/<cwd-slug>/<session>.jsonl`, with subagents in
+//! `<session>/subagents/agent-<id>.jsonl` (02 §4.1, 03 §6.1).
+//!
+//! Reads the whole file (no incremental reading yet, 05 M1-2). Every non-empty line is counted
+//! once (see [`IngestCounts::conserved`]).
+
+use std::collections::HashMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use regex::Regex;
+use serde_json::Value;
+use tscope_model::{
+    BrokenReason, Event, EventKind, Fidelity, Harness, IngestCounts, Millis, Span, Subagent, ToolCall, ToolKind,
+    ToolResult, Trajectory, TurnOrigin,
+};
+
+use crate::util::{cut_chars, head_lines, parse_iso_millis, tail_lines};
+
+/// Record types Claude Code writes that are not part of the conversation.
+/// Anything not listed here and not user / assistant / system is "未识别".
+const META_TYPES: &[&str] = &[
+    "attachment",
+    "data-flow-records",
+    "data-flow-incomplete",
+    "api-request",
+    "api-request-blob",
+    "api-request-route",
+    "api-request-shape",
+    "last-prompt",
+    "session-owner",
+    "atis-latch",
+    "mode",
+    "ai-title",
+    "custom-title",
+    "agent-name",
+    "permission-mode",
+    "queue-operation",
+    "file-history-delta",
+    "file-history-snapshot",
+    "tools-used",
+    "cost-state",
+    "frame-link",
+    "artifact-autoreact-ledger",
+    "artifact-comment-monitor",
+    "derived-from",
+    "fork-context-ref",
+    "continued-in",
+    "summary",
+];
+
+/// User messages that wrap harness output rather than something you typed.
+static WRAP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^\s*<(command-name|command-message|local-command-stdout|local-command-caveat|system-reminder|task-notification|bash-input|bash-stdout|user-memory-input|scheduled-task)").unwrap()
+});
+static EXIT_CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^Exit code (-?\d+)").unwrap());
+
+/// Main session files under a Claude Code projects root (subagent files excluded).
+/// Accepts the projects root (`<root>/<project>/<session>.jsonl`) or one project directory.
+pub fn discover(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(root) else { return out };
+    let is_session = |p: &Path| p.extension().is_some_and(|e| e == "jsonl") && p.is_file();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if is_session(&p) {
+            out.push(p);
+            continue;
+        }
+        // A directory named after a session holds its subagents, not more sessions.
+        if p.with_extension("jsonl").is_file() {
+            continue;
+        }
+        let Ok(files) = fs::read_dir(&p) else { continue };
+        out.extend(files.flatten().map(|f| f.path()).filter(|p| is_session(p)));
+    }
+    out.sort();
+    out
+}
+
+/// Subagent files that belong to a main session file.
+pub fn subagent_files(session: &Path) -> Vec<PathBuf> {
+    let dir = session.with_extension("").join("subagents");
+    let mut out: Vec<PathBuf> = fs::read_dir(&dir)
+        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "jsonl")).collect())
+        .unwrap_or_default();
+    out.sort();
+    out
+}
+
+/// Read a main session and its subagents.
+pub fn read_session(path: &Path) -> io::Result<Trajectory> {
+    let mut t = read_file(path, false)?;
+    for sub in subagent_files(path) {
+        let traj = read_file(&sub, true)?;
+        let stem = sub.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+        let agent_id = stem.strip_prefix("agent-").unwrap_or(stem).to_string();
+        t.subagents.push(Subagent { agent_id, trajectory: traj });
+    }
+    Ok(t)
+}
+
+/// Read one file. `is_subagent` keeps sidechain records instead of skipping them.
+pub fn read_file(path: &Path, is_subagent: bool) -> io::Result<Trajectory> {
+    let bytes = fs::read(path)?;
+    let mut b = Builder::new(path, is_subagent);
+    let mut offset = 0usize;
+    let mut line_no = 0u32;
+    while offset < bytes.len() {
+        line_no += 1;
+        let (end, has_newline) = match memchr(b'\n', &bytes[offset..]) {
+            Some(i) => (offset + i, true),
+            None => (bytes.len(), false),
+        };
+        let line = &bytes[offset..end];
+        let trimmed_len = line.iter().rposition(|c| !c.is_ascii_whitespace()).map_or(0, |i| i + 1);
+        if trimmed_len > 0 {
+            let span = Span { line: line_no, offset: offset as u64, len: trimmed_len as u32 };
+            b.line(&line[..trimmed_len], span, has_newline);
+        }
+        offset = end + 1;
+    }
+    Ok(b.finish())
+}
+
+fn memchr(needle: u8, hay: &[u8]) -> Option<usize> {
+    hay.iter().position(|&c| c == needle)
+}
+
+struct Builder {
+    t: Trajectory,
+    is_subagent: bool,
+    calls: HashMap<String, u32>,
+    custom_title: Option<String>,
+}
+
+impl Builder {
+    fn new(path: &Path, is_subagent: bool) -> Self {
+        let id = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
+        Builder {
+            t: Trajectory {
+                id,
+                harness: Harness::ClaudeCode,
+                path: path.display().to_string(),
+                title: None,
+                cwd: None,
+                git_branch: None,
+                model: None,
+                started: None,
+                ended: None,
+                cost_usd: None,
+                events: Vec::new(),
+                subagents: Vec::new(),
+                fidelity: Fidelity::default(),
+                counts: IngestCounts::default(),
+            },
+            is_subagent,
+            calls: HashMap::new(),
+            custom_title: None,
+        }
+    }
+
+    fn push(&mut self, ts: Option<Millis>, span: Span, kind: EventKind) -> u32 {
+        let seq = self.t.events.len() as u32;
+        if let Some(ts) = ts {
+            self.t.started = Some(self.t.started.map_or(ts, |s| s.min(ts)));
+            self.t.ended = Some(self.t.ended.map_or(ts, |e| e.max(ts)));
+        }
+        self.t.events.push(Event { seq, ts, span, kind });
+        seq
+    }
+
+    fn broken(&mut self, span: Span, reason: BrokenReason) {
+        self.t.counts.broken += 1;
+        self.t.fidelity.broken_lines += 1;
+        self.push(None, span, EventKind::Broken { reason });
+    }
+
+    fn line(&mut self, bytes: &[u8], span: Span, has_newline: bool) {
+        self.t.counts.lines += 1;
+        if std::str::from_utf8(bytes).is_err() {
+            return self.broken(span, BrokenReason::InvalidUtf8);
+        }
+        let value: Value = match serde_json::from_slice(bytes) {
+            Ok(Value::Object(m)) => Value::Object(m),
+            _ => {
+                let reason = if has_newline { BrokenReason::InvalidJson } else { BrokenReason::Unfinished };
+                return self.broken(span, reason);
+            }
+        };
+        self.t.counts.records += 1;
+        let before = self.t.events.len();
+        let kind = self.record(&value, span);
+        let produced = self.t.events.len() > before;
+        match kind {
+            Counted::Sidechain => self.t.counts.sidechain += 1,
+            Counted::Unknown => self.t.counts.unknown += 1,
+            Counted::Normal if produced => self.t.counts.shown += 1,
+            Counted::Normal | Counted::Meta => self.t.counts.meta += 1,
+        }
+    }
+
+    fn record(&mut self, r: &Value, span: Span) -> Counted {
+        let ty = r.get("type").and_then(Value::as_str).unwrap_or("");
+        let ts = r.get("timestamp").and_then(Value::as_str).and_then(parse_iso_millis);
+        if matches!(ty, "user" | "assistant" | "system") {
+            if !self.is_subagent && r.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+                return Counted::Sidechain;
+            }
+            if self.t.cwd.is_none() {
+                self.t.cwd = str_field(r, "cwd");
+            }
+            if self.t.git_branch.is_none() {
+                self.t.git_branch = str_field(r, "gitBranch").filter(|b| !b.is_empty());
+            }
+            if let Some(sid) = str_field(r, "sessionId").filter(|_| !self.is_subagent) {
+                self.t.id = sid;
+            }
+        }
+        match ty {
+            "user" => self.user(r, ts, span),
+            "assistant" => self.assistant(r, ts, span),
+            "system" => self.system(r, ts, span),
+            "ai-title" => {
+                if let Some(t) = str_field(r, "aiTitle") {
+                    self.t.title = Some(t);
+                }
+                Counted::Meta
+            }
+            "custom-title" => {
+                self.custom_title = str_field(r, "customTitle");
+                Counted::Meta
+            }
+            "cost-state" => {
+                if let Some(c) = r.get("totalCostUSD").and_then(Value::as_f64) {
+                    self.t.cost_usd = Some(c);
+                }
+                Counted::Meta
+            }
+            t if META_TYPES.contains(&t) => Counted::Meta,
+            other => {
+                self.t.fidelity.unknown_records += 1;
+                let record_type = if other.is_empty() { "(没有 type)".to_string() } else { other.to_string() };
+                self.push(ts, span, EventKind::Unknown { record_type });
+                Counted::Unknown
+            }
+        }
+    }
+
+    fn user(&mut self, r: &Value, ts: Option<Millis>, span: Span) -> Counted {
+        let content = r.pointer("/message/content");
+        if let Some(Value::Array(blocks)) = content
+            && blocks.iter().any(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
+        {
+            for block in blocks {
+                if block.get("type").and_then(Value::as_str) == Some("tool_result") {
+                    self.tool_result(block, r.get("toolUseResult"), ts, span);
+                }
+            }
+            return Counted::Normal;
+        }
+        if r.get("isMeta").and_then(Value::as_bool) == Some(true) {
+            return Counted::Meta;
+        }
+        let text = match content {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Array(blocks)) => blocks
+                .iter()
+                .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+                .filter_map(|b| b.get("text").and_then(Value::as_str))
+                .collect(),
+            _ => String::new(),
+        };
+        if r.get("isCompactSummary").and_then(Value::as_bool) == Some(true) {
+            self.push(ts, span, EventKind::Meta { record_type: "compact_summary".into() });
+            return Counted::Normal;
+        }
+        if text.contains("[Request interrupted by user") || text.contains("Request interrupted") {
+            self.push(ts, span, EventKind::Interrupt);
+            return Counted::Normal;
+        }
+        let kind = match WRAP.captures(&text) {
+            Some(c) => {
+                let tag = c[1].to_ascii_lowercase();
+                if tag == "task-notification" || tag == "scheduled-task" {
+                    EventKind::Prompt { origin: TurnOrigin::System, text }
+                } else {
+                    EventKind::LocalCommand { text }
+                }
+            }
+            None => EventKind::Prompt { origin: TurnOrigin::Human, text },
+        };
+        self.push(ts, span, kind);
+        Counted::Normal
+    }
+
+    fn assistant(&mut self, r: &Value, ts: Option<Millis>, span: Span) -> Counted {
+        if self.t.model.is_none() {
+            self.t.model =
+                r.pointer("/message/model").and_then(Value::as_str).filter(|m| !m.starts_with('<')).map(str::to_string);
+        }
+        let Some(Value::Array(blocks)) = r.pointer("/message/content") else { return Counted::Normal };
+        for block in blocks {
+            match block.get("type").and_then(Value::as_str) {
+                Some("text") => {
+                    let text = block.get("text").and_then(Value::as_str).unwrap_or("");
+                    if !text.trim().is_empty() {
+                        self.push(ts, span, EventKind::AgentText { text: text.to_string() });
+                    }
+                }
+                Some("thinking") | Some("redacted_thinking") => {
+                    let text = block.get("thinking").and_then(Value::as_str).unwrap_or("").to_string();
+                    let signature_len = block
+                        .get("signature")
+                        .or_else(|| block.get("data"))
+                        .and_then(Value::as_str)
+                        .map_or(0, |s| s.len() as u32);
+                    if text.trim().is_empty() {
+                        self.t.fidelity.thinking_without_text += 1;
+                    }
+                    self.push(ts, span, EventKind::Thinking { text, signature_len });
+                }
+                Some("tool_use") => {
+                    let call = tool_call(block);
+                    let id = call.id.clone();
+                    let seq = self.push(ts, span, EventKind::ToolCall(call));
+                    self.calls.insert(id, seq);
+                }
+                _ => {}
+            }
+        }
+        Counted::Normal
+    }
+
+    fn system(&mut self, r: &Value, ts: Option<Millis>, span: Span) -> Counted {
+        match r.get("subtype").and_then(Value::as_str) {
+            Some("compact_boundary") => {
+                let trigger = r.pointer("/compactMetadata/trigger").and_then(Value::as_str).map(str::to_string);
+                let pre_tokens = r.pointer("/compactMetadata/preTokens").and_then(Value::as_u64);
+                self.push(ts, span, EventKind::Compaction { trigger, pre_tokens });
+                Counted::Normal
+            }
+            Some("away_summary") => {
+                let text = str_field(r, "content").unwrap_or_default();
+                self.push(ts, span, EventKind::Away { text });
+                Counted::Normal
+            }
+            Some("local_command") => {
+                let text = str_field(r, "content").unwrap_or_default();
+                self.push(ts, span, EventKind::LocalCommand { text });
+                Counted::Normal
+            }
+            _ => Counted::Meta,
+        }
+    }
+
+    fn tool_result(&mut self, block: &Value, extra: Option<&Value>, ts: Option<Millis>, span: Span) {
+        let Some(id) = block.get("tool_use_id").and_then(Value::as_str) else { return };
+        let Some(&call_seq) = self.calls.get(id) else { return };
+        let text = match block.get("content") {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Array(parts)) => {
+                parts.iter().filter_map(|p| p.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n")
+            }
+            _ => String::new(),
+        };
+        let is_error = block.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+        let exit_code = EXIT_CODE.captures(&text).and_then(|c| c[1].parse().ok());
+        let extra = extra.filter(|v| v.is_object());
+        let interrupted = extra.and_then(|e| e.get("interrupted")).and_then(Value::as_bool).unwrap_or(false);
+        let agent_id = extra.and_then(|e| e.get("agentId")).and_then(Value::as_str).map(str::to_string);
+        let patch_counts = extra.and_then(|e| e.get("structuredPatch")).and_then(count_patch);
+        let head = head_lines(&text, 6, 600);
+        let tail = if text.lines().count() > 6 { tail_lines(&text, 6, 600) } else { String::new() };
+        let result =
+            ToolResult { ts, span, is_error, exit_code, interrupted, len: text.len() as u32, head, tail, agent_id };
+        if let Some(Event { kind: EventKind::ToolCall(call), .. }) = self.t.events.get_mut(call_seq as usize) {
+            if let Some((added, removed)) = patch_counts {
+                call.lines_added = Some(added);
+                call.lines_removed = Some(removed);
+            }
+            call.result = Some(result);
+        }
+        self.push(ts, span, EventKind::ToolResult { call_seq });
+    }
+
+    fn finish(mut self) -> Trajectory {
+        if let Some(t) = self.custom_title.take() {
+            self.t.title = Some(t);
+        }
+        self.t
+    }
+}
+
+enum Counted {
+    Normal,
+    Meta,
+    Sidechain,
+    Unknown,
+}
+
+fn str_field(r: &Value, key: &str) -> Option<String> {
+    r.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+fn tool_kind(name: &str) -> ToolKind {
+    match name {
+        "Read" | "NotebookRead" => ToolKind::Read,
+        "Grep" | "Glob" | "LS" => ToolKind::Search,
+        "Edit" | "MultiEdit" | "NotebookEdit" => ToolKind::Edit,
+        "Write" => ToolKind::Write,
+        "Bash" => ToolKind::Shell,
+        "WebFetch" | "WebSearch" => ToolKind::Web,
+        "Agent" | "Task" => ToolKind::Subagent,
+        "TodoWrite" | "TaskCreate" | "TaskUpdate" | "TaskList" | "TaskGet" => ToolKind::Bookkeeping,
+        _ => ToolKind::Other,
+    }
+}
+
+fn tool_call(block: &Value) -> ToolCall {
+    let name = block.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+    let input = block.get("input").cloned().unwrap_or(Value::Null);
+    let s = |k: &str| input.get(k).and_then(Value::as_str).map(str::to_string);
+    let kind = tool_kind(&name);
+    let path = s("file_path").or_else(|| s("notebook_path")).or_else(|| s("url")).or_else(|| match kind {
+        ToolKind::Search => s("path"),
+        _ => None,
+    });
+    let pattern = s("pattern").or_else(|| s("query"));
+    let (lines_added, lines_removed) = match name.as_str() {
+        "Edit" => (s("new_string").map(|t| line_count(&t)), s("old_string").map(|t| line_count(&t))),
+        "MultiEdit" => {
+            let edits = input.get("edits").and_then(Value::as_array);
+            let sum = |k: &str| {
+                edits.map(|es| es.iter().filter_map(|e| e.get(k).and_then(Value::as_str)).map(line_count).sum())
+            };
+            (sum("new_string"), sum("old_string"))
+        }
+        "Write" => (s("content").map(|t| line_count(&t)), Some(0)),
+        _ => (None, None),
+    };
+    ToolCall {
+        id: block.get("id").and_then(Value::as_str).unwrap_or("").to_string(),
+        kind,
+        command: s("command"),
+        description: s("description").map(|d| cut_chars(&d, 200)),
+        path,
+        pattern,
+        lines_added,
+        lines_removed,
+        result: None,
+        name,
+    }
+}
+
+fn line_count(s: &str) -> u32 {
+    if s.is_empty() { 0 } else { s.lines().count() as u32 }
+}
+
+/// Count `+` and `-` lines in Claude Code's `structuredPatch` (a list of hunks with `lines`).
+fn count_patch(v: &Value) -> Option<(u32, u32)> {
+    let hunks = v.as_array()?;
+    let (mut added, mut removed) = (0, 0);
+    for h in hunks {
+        for line in h.get("lines").and_then(Value::as_array).into_iter().flatten() {
+            match line.as_str().and_then(|l| l.chars().next()) {
+                Some('+') => added += 1,
+                Some('-') => removed += 1,
+                _ => {}
+            }
+        }
+    }
+    Some((added, removed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn write(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let p = dir.join(name);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let mut f = fs::File::create(&p).unwrap();
+        f.write_all(body.as_bytes()).unwrap();
+        p
+    }
+
+    const SESSION: &str = concat!(
+        r#"{"type":"user","sessionId":"s1","cwd":"/w/app","timestamp":"2026-12-12T10:00:00Z","message":{"role":"user","content":"修一下导入"}}"#,
+        "\n",
+        r#"{"type":"assistant","timestamp":"2026-12-12T10:00:05Z","message":{"model":"m1","content":[{"type":"thinking","thinking":"","signature":"abc"}]}}"#,
+        "\n",
+        r#"{"type":"assistant","timestamp":"2026-12-12T10:00:06Z","message":{"model":"m1","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cargo test","description":"Run tests"}}]}}"#,
+        "\n",
+        r#"{"type":"user","timestamp":"2026-12-12T10:00:09Z","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"Exit code 101\nfailed"}]},"toolUseResult":{"stdout":"","interrupted":false}}"#,
+        "\n",
+        r#"{"type":"assistant","isSidechain":true,"message":{"content":[]}}"#,
+        "\n",
+        r#"{"type":"ai-title","aiTitle":"修导入"}"#,
+        "\n",
+        r#"{"type":"brand-new-type"}"#,
+        "\n",
+        "not json\n",
+        r#"{"type":"user","timestamp":"2026-12-12T10:01:00Z","message":{"content":"[Request interrupted by user]"}}"#,
+        "\n",
+        r#"{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto","preTokens":150000}}"#,
+        "\n",
+        r#"{"type":"user","message":{"content":"<task-notification><status>failed</status></task-notification>"}}"#,
+        "\n",
+        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"do"#,
+    );
+
+    #[test]
+    fn reads_a_session_and_counts_every_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = write(dir.path(), "proj/s1.jsonl", SESSION);
+        let t = read_session(&p).unwrap();
+        assert_eq!(t.id, "s1");
+        assert_eq!(t.title.as_deref(), Some("修导入"));
+        assert_eq!(t.cwd.as_deref(), Some("/w/app"));
+        assert_eq!(t.model.as_deref(), Some("m1"));
+        let c = &t.counts;
+        assert_eq!((c.lines, c.records, c.broken, c.sidechain, c.meta, c.unknown), (12, 10, 2, 1, 1, 1));
+        assert!(c.conserved(), "{c:?}");
+        let kinds: Vec<&str> = t
+            .events
+            .iter()
+            .map(|e| match &e.kind {
+                EventKind::Prompt { origin: TurnOrigin::Human, .. } => "prompt",
+                EventKind::Prompt { origin: TurnOrigin::System, .. } => "system",
+                EventKind::Thinking { .. } => "thinking",
+                EventKind::ToolCall(_) => "call",
+                EventKind::ToolResult { .. } => "result",
+                EventKind::Unknown { .. } => "unknown",
+                EventKind::Broken { reason: BrokenReason::InvalidJson } => "broken",
+                EventKind::Broken { reason: BrokenReason::Unfinished } => "unfinished",
+                EventKind::Interrupt => "interrupt",
+                EventKind::Compaction { .. } => "compaction",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "prompt",
+                "thinking",
+                "call",
+                "result",
+                "unknown",
+                "broken",
+                "interrupt",
+                "compaction",
+                "system",
+                "unfinished"
+            ]
+        );
+        let call = t.tool_call(2).unwrap();
+        assert_eq!(call.kind, ToolKind::Shell);
+        assert_eq!(call.description.as_deref(), Some("Run tests"));
+        let r = call.result.as_ref().unwrap();
+        assert!(r.is_error);
+        assert_eq!(r.exit_code, Some(101));
+        assert_eq!(t.fidelity.thinking_without_text, 1);
+        assert_eq!(t.events[0].span.line, 1);
+        assert_eq!(&SESSION.as_bytes()[t.events[2].span.offset as usize..][..1], b"{");
+    }
+
+    #[test]
+    fn subagents_are_attached() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = write(dir.path(), "proj/s2.jsonl", r#"{"type":"user","message":{"content":"hi"}}"#);
+        write(
+            dir.path(),
+            "proj/s2/subagents/agent-a1.jsonl",
+            concat!(r#"{"type":"user","isSidechain":true,"message":{"content":"look"}}"#, "\n"),
+        );
+        let t = read_session(&p).unwrap();
+        assert_eq!(t.subagents.len(), 1);
+        assert_eq!(t.subagents[0].agent_id, "a1");
+        assert_eq!(t.subagents[0].trajectory.counts.shown, 1);
+        assert_eq!(discover(dir.path()), vec![p]);
+    }
+}
