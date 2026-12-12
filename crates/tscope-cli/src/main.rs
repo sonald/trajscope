@@ -325,9 +325,22 @@ fn check(root: &Path) -> Result<ExitCode> {
     let (mut literals, mut bad_literals) = (0usize, 0usize);
     let (mut search_slowest, mut search_total, mut search_hits) = (0f64, 0f64, 0usize);
     let (mut model_calls, mut call_records, mut ungrouped) = (0usize, 0usize, 0usize);
-    let mut usage = Usage::default();
+    let (mut usage, mut side_usage, mut side_calls) = (Usage::default(), Usage::default(), 0usize);
+    // Resumed or forked sessions copy history into another file, so the same response can
+    // appear in several files; anything summing usage across files must dedupe on the id.
+    let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut repeated_ids = 0usize;
     let mut count_calls = |t: &Trajectory| {
         model_calls += t.model_calls.len();
+        for c in &t.model_calls {
+            if let Some(id) = &c.message_id
+                && !seen_ids.insert(id.clone())
+            {
+                repeated_ids += 1;
+            }
+            side_calls += usize::from(!c.side.is_empty());
+            c.side.iter().for_each(|s| side_usage.add(&s.usage));
+        }
         call_records += t.model_calls.iter().map(|c| c.records as usize).sum::<usize>();
         usage.add(&t.usage);
         // Agent output without a model call would be left out of every token count.
@@ -407,8 +420,12 @@ fn check(root: &Path) -> Result<ExitCode> {
         call_records - model_calls
     );
     println!(
-        "用量（每次调用只算一次）：输入 {}，输出 {}，缓存读 {}，缓存写 {}",
+        "用量（每个文件里每次调用只算一次）：输入 {}，输出 {}，缓存读 {}，缓存写 {}；同一 message.id 在别的文件里又出现 {repeated_ids} 次",
         usage.input, usage.output, usage.cache_read, usage.cache_write
+    );
+    println!(
+        "另记的用量（advisor 等，不在调用自己的用量里）：{side_calls} 次调用，输入 {}，输出 {}",
+        side_usage.input, side_usage.output
     );
     println!("原始写法：查了 {literals} 个工具调用，切出的字节不在原行里或解析后对不上的 {bad_literals} 个");
     let ok = bad == 0

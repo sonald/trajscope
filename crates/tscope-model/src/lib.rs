@@ -192,6 +192,19 @@ pub struct ModelCall {
     pub model: Option<String>,
     /// Records the response was split into.
     pub records: u32,
+    /// What the harness records as this call's usage.
+    pub usage: Usage,
+    /// Usage of other models consulted inside the call and not included in `usage`
+    /// (Claude Code `usage.iterations` entries of type `advisor_message`). Each is billed at
+    /// its own model's price.
+    pub side: Vec<SideUsage>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SideUsage {
+    /// The iteration type as recorded (`advisor_message`).
+    pub kind: String,
+    pub model: Option<String>,
     pub usage: Usage,
 }
 

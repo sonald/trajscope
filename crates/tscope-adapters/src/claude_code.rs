@@ -13,8 +13,8 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::Value;
 use tscope_model::{
-    BrokenReason, Event, EventKind, Fidelity, Harness, IngestCounts, Millis, ModelCall, Span, Subagent, ToolCall,
-    ToolKind, ToolResult, Trajectory, TurnOrigin, Usage,
+    BrokenReason, Event, EventKind, Fidelity, Harness, IngestCounts, Millis, ModelCall, SideUsage, Span, Subagent,
+    ToolCall, ToolKind, ToolResult, Trajectory, TurnOrigin, Usage,
 };
 
 use crate::util::{cut_chars, head_lines, parse_iso_millis, tail_lines};
@@ -355,7 +355,7 @@ impl Builder {
     /// even though every record repeats it.
     fn model_call(&mut self, r: &Value) -> u32 {
         let message_id = r.pointer("/message/id").and_then(Value::as_str).map(str::to_string);
-        let usage = r.pointer("/message/usage").map(usage);
+        let usage = r.pointer("/message/usage").map(|u| (usage(u), side_usage(u)));
         let existing = message_id.as_ref().and_then(|id| self.messages.get(id)).copied();
         let g = match existing {
             Some(g) => g,
@@ -367,6 +367,7 @@ impl Builder {
                     model,
                     records: 0,
                     usage: Usage::default(),
+                    side: Vec::new(),
                 });
                 if let Some(id) = message_id {
                     self.messages.insert(id, g);
@@ -376,8 +377,9 @@ impl Builder {
         };
         let call = &mut self.t.model_calls[g as usize];
         call.records += 1;
-        if let Some(u) = usage {
+        if let Some((u, side)) = usage {
             call.usage = u;
+            call.side = side;
         }
         g
     }
@@ -466,6 +468,22 @@ fn usage(u: &Value) -> Usage {
         cache_read: n("cache_read_input_tokens"),
         cache_write: n("cache_creation_input_tokens"),
     }
+}
+
+/// `usage.iterations` entries that are not part of the top-level numbers: the top-level
+/// numbers are the sum of the `message` entries; other types (an advisor model) are extra.
+fn side_usage(u: &Value) -> Vec<SideUsage> {
+    let Some(Value::Array(it)) = u.get("iterations") else { return Vec::new() };
+    it.iter()
+        .filter_map(|x| {
+            let kind = x.get("type").and_then(Value::as_str)?;
+            (kind != "message").then(|| SideUsage {
+                kind: kind.to_string(),
+                model: x.get("model").and_then(Value::as_str).map(str::to_string),
+                usage: usage(x),
+            })
+        })
+        .collect()
 }
 
 fn str_field(r: &Value, key: &str) -> Option<String> {
@@ -691,7 +709,7 @@ mod tests {
             format!(r#"{{"type":"assistant","message":{{"id":"m1","model":"x-1",{u},"content":[{{"type":"text","text":"ok"}}]}}}}"#),
             format!(r#"{{"type":"assistant","message":{{"id":"m1","model":"x-1",{u},"content":[{{"type":"tool_use","id":"t1","name":"Bash","input":{{"command":"ls"}}}}]}}}}"#),
             r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"a"}]}}"#.to_string(),
-            r#"{"type":"assistant","message":{"id":"m2","usage":{"input_tokens":1,"output_tokens":2},"content":[{"type":"text","text":"done"}]}}"#.to_string(),
+            r#"{"type":"assistant","message":{"id":"m2","usage":{"input_tokens":1,"output_tokens":2,"iterations":[{"type":"message","input_tokens":1,"output_tokens":2},{"type":"advisor_message","model":"big-1","input_tokens":900,"output_tokens":30}]},"content":[{"type":"text","text":"done"}]}}"#.to_string(),
             r#"{"type":"assistant","message":{"content":[{"type":"text","text":"no id"}]}}"#.to_string(),
         ]
         .join("\n")
@@ -707,6 +725,16 @@ mod tests {
         // prompt, thinking, text, call, result, text, text
         assert_eq!(groups, [None, Some(0), Some(0), Some(0), None, Some(1), Some(2)]);
         assert_eq!(t.model_call(3).map(|c| c.records), Some(3));
+        // The advisor's tokens are not in the call's own usage; they are kept beside it.
+        assert!(t.model_calls[0].side.is_empty());
+        assert_eq!(
+            t.model_calls[1].side,
+            [SideUsage {
+                kind: "advisor_message".into(),
+                model: Some("big-1".into()),
+                usage: Usage { input: 900, output: 30, ..Usage::default() }
+            }]
+        );
         assert!(t.counts.conserved());
     }
 }
