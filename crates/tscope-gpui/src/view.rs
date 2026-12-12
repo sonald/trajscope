@@ -44,6 +44,20 @@ pub struct Measure {
     worst: Duration,
     over_16: u32,
     over_33: u32,
+    /// Process CPU time (all threads) when scrolling started.
+    cpu_from: Duration,
+}
+
+/// CPU time used by this process so far, user + system, all threads.
+fn cpu_time() -> Duration {
+    // SAFETY: getrusage fills the struct we pass.
+    let ru = unsafe {
+        let mut ru: libc::rusage = std::mem::zeroed();
+        libc::getrusage(libc::RUSAGE_SELF, &mut ru);
+        ru
+    };
+    let us = |t: libc::timeval| Duration::from_micros(t.tv_sec as u64 * 1_000_000 + t.tv_usec as u64);
+    us(ru.ru_utime) + us(ru.ru_stime)
 }
 
 impl Measure {
@@ -60,6 +74,7 @@ impl Measure {
             worst: Duration::ZERO,
             over_16: 0,
             over_33: 0,
+            cpu_from: Duration::ZERO,
         }
     }
 }
@@ -137,6 +152,7 @@ impl ReaderView {
                 return;
             }
             m.scroll_from = Some(now);
+            m.cpu_from = cpu_time();
         }
         let (Some(scroll), Some(from)) = (m.scroll, m.scroll_from) else { return };
         if let Some(last) = m.last {
@@ -152,15 +168,18 @@ impl ReaderView {
             window.request_animation_frame();
         } else {
             let secs = (now - from).as_secs_f64();
+            let cpu = (cpu_time() - m.cpu_from).as_secs_f64();
             let report = format!(
-                "first_frame_ms={:.1} rows={} frames={} seconds={secs:.2} fps={:.1} worst_frame_ms={:.1} frames_over_16.7ms={} frames_over_33ms={}\n",
+                "first_frame_ms={:.1} rows={} frames={} seconds={secs:.2} fps={:.1} worst_frame_ms={:.1} frames_over_16.7ms={} frames_over_33ms={} cpu_ms_per_frame={:.1} cpu_percent={:.0}\n",
                 m.first.unwrap().as_secs_f64() * 1e3,
                 self.rows.len(),
                 m.frames,
                 m.frames as f64 / secs,
                 m.worst.as_secs_f64() * 1e3,
                 m.over_16,
-                m.over_33
+                m.over_33,
+                cpu * 1e3 / m.frames.max(1) as f64,
+                cpu / secs * 100.0
             );
             std::fs::write(&m.report, report).ok();
             self.measure = None;
