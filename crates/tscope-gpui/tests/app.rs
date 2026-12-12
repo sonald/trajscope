@@ -1,0 +1,104 @@
+//! 05 M2-5: with no index, the app starts on the first-open page, finds the harness folders,
+//! indexes them to the end, takes an added folder, and goes on to the home page and a reader.
+//! A synthetic home in a temporary folder; the real one is never read.
+
+use std::fs;
+use std::path::Path;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use tscope_gpui::AppView;
+use tscope_gpui::app::{AppOpts, Screen, source_status};
+use tscope_gpui::theme::Theme;
+
+fn home_with_sessions(home: &Path) {
+    let projects = home.join(".claude/projects/-work-demo");
+    fs::create_dir_all(&projects).unwrap();
+    fixtures_gen::write_all(&projects, &fixtures_gen::basic()).unwrap();
+    fixtures_gen::write_all(&projects, &fixtures_gen::rounds()).unwrap();
+    let pi = home.join(".pi/agent/sessions/--work-demo--");
+    fs::create_dir_all(&pi).unwrap();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/pi/tree.jsonl");
+    fs::copy(src, pi.join("2026-03-01T10-00-00-000Z_tree.jsonl")).unwrap();
+}
+
+fn opts(root: &Path) -> AppOpts {
+    AppOpts {
+        theme: Rc::new(Theme::load(&[])),
+        forced_dark: Some(false),
+        home: Some(root.join("home")),
+        config: Some(root.join("config")),
+        data: root.join("index"),
+        hold_at: None,
+        tz_offset_min: 0,
+    }
+}
+
+/// Look at the job (as the window's timer does) until it has finished.
+fn wait_job(app: &Entity<AppView>, cx: &mut VisualTestContext) {
+    let start = Instant::now();
+    while !app.update(cx, |v, cx| v.look_at_job(cx)) {
+        assert!(start.elapsed() < Duration::from_secs(20), "indexing did not finish");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[gpui::test]
+fn first_open_indexes_and_leads_home(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    home_with_sessions(&dir.path().join("home"));
+    cx.update(gpui_kit::init);
+    let o = opts(dir.path());
+    let (app, cx) = cx.add_window_view(|window, cx| AppView::new(o, window, cx));
+    assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::First);
+    wait_job(&app, cx);
+    let rows = app.read_with(cx, |v, _| {
+        v.job_state
+            .sources
+            .iter()
+            .map(|s| (source_status(s).split(" · ").next().unwrap().to_string(), s.done, s.total))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(rows, [("2 个会话".to_string(), 2, 2), ("没找到".to_string(), 0, 0), ("1 个会话".to_string(), 1, 1)]);
+
+    // Add a folder of pi sessions from somewhere else: it gets a row and is indexed.
+    let extra = dir.path().join("elsewhere");
+    fs::create_dir_all(&extra).unwrap();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/pi/fork.jsonl");
+    fs::copy(src, extra.join("2026-03-01T10-00-00-000Z_fork.jsonl")).unwrap();
+    app.update_in(cx, |v, window, cx| v.add_source(&extra, window, cx));
+    wait_job(&app, cx);
+    let st = app.read_with(cx, |v, _| v.job_state.clone());
+    assert_eq!(st.sources.len(), 4);
+    assert!(st.sources[3].source.added && st.sources[3].finished);
+    // A folder with nothing in it is refused, with a reason on the page.
+    let empty = dir.path().join("empty");
+    fs::create_dir_all(&empty).unwrap();
+    app.update_in(cx, |v, window, cx| v.add_source(&empty, window, cx));
+    assert!(app.read_with(cx, |v, _| v.notice.clone()).is_some_and(|n| n.contains("没有认得的会话文件")));
+
+    // Enter goes home: the four sessions, newest first.
+    cx.simulate_keystrokes("enter");
+    let recent = app.read_with(cx, |v, _| (v.screen, v.recent.iter().map(|r| r.harness).collect::<Vec<_>>()));
+    assert_eq!(recent.0, Screen::Home);
+    assert_eq!(recent.1.len(), 4);
+
+    // Open the first, and come back with Backspace.
+    cx.simulate_keystrokes("enter");
+    assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Reader);
+    let reader = app.read_with(cx, |v, _| v.reader().cloned()).unwrap();
+    let title = reader.read_with(cx, |r, _| r.nav.model.title.clone());
+    assert_eq!(title, app.read_with(cx, |v, _| v.recent[0].title.clone()));
+    cx.simulate_keystrokes("j backspace");
+    assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Home);
+
+    // Started again on the same index: straight to the home page; the added folder is kept.
+    let o = opts(dir.path());
+    let (again, cx) = cx.add_window_view(|window, cx| AppView::new(o, window, cx));
+    assert_eq!(again.read_with(cx, |v, _| v.screen), Screen::Home);
+    wait_job(&again, cx);
+    let st = again.read_with(cx, |v, _| v.job_state.clone());
+    assert_eq!(st.sources.len(), 4);
+    assert!(st.sources.iter().all(|s| s.finished));
+}

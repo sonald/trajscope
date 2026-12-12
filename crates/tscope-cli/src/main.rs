@@ -69,7 +69,7 @@ enum Cmd {
         /// Codex home. Default: ~/.codex
         #[arg(long)]
         codex: Option<PathBuf>,
-        /// pi home. Default: ~/.pi
+        /// pi sessions folder. Default: ~/.pi/agent/sessions
         #[arg(long)]
         pi: Option<PathBuf>,
         /// Where the index lives. Default: TSCOPE_DATA_DIR, else ~/.local/share/trajscope
@@ -351,21 +351,21 @@ fn index(
     pi: Option<PathBuf>,
     data: Option<PathBuf>,
 ) -> Result<ExitCode> {
+    use tscope_model::Harness;
     let data = data.or_else(tscope_service::index::default_root).context("找不到放索引的目录，用 --data 指定")?;
-    let home = || std::env::var_os("HOME").map(PathBuf::from).context("没有 HOME");
-    let claude = match claude {
-        Some(c) => c,
-        None => home()?.join(".claude/projects"),
+    let home = std::env::var_os("HOME").map(PathBuf::from).context("没有 HOME")?;
+    // The defaults (or the folders given), then the folders added in the app.
+    let config = tscope_service::sources::config_root();
+    let mut sources = match &config {
+        Some(c) => tscope_service::sources::load(&home, c),
+        None => tscope_service::sources::defaults(&home),
     };
-    let codex = match codex {
-        Some(c) => c,
-        None => home()?.join(".codex"),
-    };
-    let pi = match pi {
-        Some(c) => c,
-        None => home()?.join(".pi"),
-    };
-    let mut store = match Store::open_writer(&data) {
+    for (h, given) in [(Harness::ClaudeCode, claude), (Harness::Codex, codex), (Harness::Pi, pi)] {
+        if let (Some(root), Some(s)) = (given, sources.iter_mut().find(|s| s.harness == h && !s.added)) {
+            s.root = root;
+        }
+    }
+    let mut store = match tscope_service::index::open_store(&data) {
         Ok(s) => s,
         Err(e) if e.downcast_ref::<Locked>().is_some() => {
             eprintln!("另一个进程正在写索引（{}），这次不写", data.display());
@@ -373,13 +373,15 @@ fn index(
         }
         Err(e) => return Err(e),
     };
-    let r = tscope_service::index::index_claude(&mut store, &claude)?;
-    print_report(&r);
-    let c = tscope_service::index::index_codex(&mut store, &codex)?;
-    print_report(&c);
-    let p = tscope_service::index::index_pi(&mut store, &pi)?;
-    print_report(&p);
-    Ok(if r.failed + c.failed + p.failed == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+    let mut failed = 0;
+    for s in &sources {
+        let scan = tscope_service::index::scan(s);
+        let r = tscope_service::index::index_scan(&mut store, &scan, &mut |_| {})?;
+        print!("{}{}：", tscope_service::sources::label(s.harness), if s.added { "（添加的目录）" } else { "" });
+        print_report(&r);
+        failed += r.failed;
+    }
+    Ok(if failed == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
 fn print_report(r: &tscope_service::index::Report) {
@@ -492,17 +494,13 @@ enum Kind {
 }
 
 impl Kind {
-    /// A Codex home also has a few plain .jsonl files at its top (history, index), and a pi
-    /// session is plain .jsonl too: go by which kind of session file there are most of.
+    /// Which harness wrote most of the session files under `root`, by sniffing each file
+    /// (a Codex home also has a few plain .jsonl files at its top; a pi session is .jsonl too).
     fn of(root: &Path) -> Kind {
-        let n = |k: Kind| k.files(root).len();
-        let (claude, codex, pi) = (n(Kind::ClaudeCode), n(Kind::Codex), n(Kind::Pi));
-        if pi > 0 && pi >= codex && pi >= claude {
-            Kind::Pi
-        } else if codex > 0 && codex >= claude {
-            Kind::Codex
-        } else {
-            Kind::ClaudeCode
+        match tscope_service::sources::detect(root) {
+            Some(tscope_model::Harness::Codex) => Kind::Codex,
+            Some(tscope_model::Harness::Pi) => Kind::Pi,
+            _ => Kind::ClaudeCode,
         }
     }
 

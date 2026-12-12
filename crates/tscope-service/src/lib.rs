@@ -4,10 +4,12 @@ pub mod activity;
 pub mod detail;
 pub mod dump;
 pub mod follow;
+pub mod home;
 pub mod index;
 pub mod nav;
 pub mod reader;
 pub mod search;
+pub mod sources;
 
 use std::io;
 use std::path::Path;

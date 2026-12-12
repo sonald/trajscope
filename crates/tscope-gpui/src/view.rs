@@ -49,7 +49,13 @@ pub struct ReaderView {
     /// The list is in tail mode: it stays at the bottom as rows are added.
     tail: bool,
     live: bool,
+    /// Where the back key and the 「‹ 主页」 link go when there is nothing to go back to in
+    /// the reader (the app shell sets it; a reader opened on its own has none).
+    on_back: Option<BackFn>,
 }
+
+/// What going back out of the reader does (set by the app shell).
+pub type BackFn = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// How often the open file is looked at. One `stat` when nothing changed.
 const POLL: Duration = Duration::from_millis(250);
@@ -179,6 +185,7 @@ impl ReaderView {
             poll_task: None,
             tail: false,
             live: false,
+            on_back: None,
         };
         v.cache();
         v
@@ -317,6 +324,10 @@ impl ReaderView {
     /// The rows on screen, exactly as drawn.
     pub fn rows(&self) -> &[Row] {
         &self.rows
+    }
+
+    pub fn set_on_back(&mut self, f: BackFn) {
+        self.on_back = Some(f);
     }
 
     pub fn is_dark(&self) -> bool {
@@ -622,6 +633,19 @@ impl ReaderView {
             .gap(px(12.))
             .border_b_1()
             .border_color(p.line)
+            .when_some(self.on_back.clone(), |d, back| {
+                d.child(
+                    div()
+                        .id("home")
+                        .flex_none()
+                        .cursor_pointer()
+                        .text_size(px(t.small))
+                        .text_color(p.muted)
+                        .hover(|s| s.text_color(p.ink))
+                        .on_click(move |_, window, cx| back(window, cx))
+                        .child("‹ 主页"),
+                )
+            })
             .child(
                 div()
                     .flex_1()
@@ -1416,6 +1440,16 @@ impl Render for ReaderView {
             }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if this.nav.searching {
+                    return;
+                }
+                if let Some(k) = key_name(&ev.keystroke)
+                    && this.nav.is_back_key(&k)
+                    && !this.nav.can_go_back()
+                    && this.nav.depth() == 0
+                    && let Some(back) = this.on_back.clone()
+                {
+                    cx.stop_propagation();
+                    back(window, cx);
                     return;
                 }
                 if let Some(k) = key_name(&ev.keystroke)

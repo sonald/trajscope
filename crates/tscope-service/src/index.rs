@@ -8,11 +8,12 @@ use std::time::Instant;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use tscope_adapters::claude_code;
-use tscope_model::Trajectory;
+use tscope_model::{Harness, Trajectory};
 use tscope_store::{Change, Doc, Input, Parsed, Store};
 
 use crate::is_subagent_path;
 use crate::reader::{Numbering, numbering};
+use crate::sources::Source;
 
 /// Where the index lives: `$TSCOPE_DATA_DIR`, else `$XDG_DATA_HOME/trajscope`, else
 /// `~/.local/share/trajscope` (macOS: `~/Library/Application Support/trajscope`).
@@ -115,36 +116,23 @@ pub fn claude_files(root: &Path) -> Vec<PathBuf> {
 }
 
 pub const CLAUDE: &str = "claude_code";
+pub const CODEX: &str = "codex";
+pub const PI: &str = "pi";
 
-/// Bring the index up to date with a Claude Code projects root.
-pub fn index_claude(store: &mut Store, root: &Path) -> Result<Report> {
-    let start = Instant::now();
-    let files = claude_files(root);
-    let mut r = Report { files: files.len(), ..Report::default() };
-    for f in &files {
-        match store.sync(f, CLAUDE, |input| claude_parse(f, input)) {
-            Ok(c) => r.add(c),
-            Err(_) => r.failed += 1,
-        }
-    }
-    // Only files under this root are pruned; another root's files stay.
-    let keep: HashSet<PathBuf> = files.into_iter().collect();
-    let gone: Vec<PathBuf> = store
-        .files()?
-        .into_iter()
-        .filter(|f| f.source == CLAUDE)
-        .map(|f| PathBuf::from(f.path))
-        .filter(|p| p.starts_with(root) && !keep.contains(p))
-        .collect();
-    for p in gone {
-        store.remove(&p)?;
-        r.removed += 1;
-    }
-    r.ms = start.elapsed().as_millis();
-    Ok(r)
+/// Bumped whenever an adapter, the numbering or `tscope_store::rows` changes what is stored
+/// for the same file: an index of another version is rebuilt (unchanged files are never read
+/// again otherwise).
+pub const PARSER_VERSION: u32 = 1;
+
+/// Open the index for writing, as this version of the parsers writes it.
+pub fn open_store(root: &Path) -> Result<Store> {
+    Store::open_writer_for(root, PARSER_VERSION)
 }
 
-pub const CODEX: &str = "codex";
+/// Open the index read-only (while another process writes it).
+pub fn open_store_reader(root: &Path) -> Result<Store> {
+    Store::open_reader_for(root, PARSER_VERSION)
+}
 
 /// Read a Codex rollout into the document the store keeps. Compressed, so always whole.
 pub fn codex_parse(path: &Path) -> Result<Parsed> {
@@ -158,25 +146,71 @@ pub fn codex_parse(path: &Path) -> Result<Parsed> {
     })
 }
 
-/// Bring the index up to date with a Codex home (`~/.codex`) or its sessions directory.
-pub fn index_codex(store: &mut Store, root: &Path) -> Result<Report> {
+/// Read a pi session into the document the store keeps. Always whole: a new entry can move
+/// the route shown to another branch, so earlier rows are not final.
+pub fn pi_parse(path: &Path, bytes: &[u8]) -> Parsed {
+    let traj = tscope_adapters::pi::parse(path, bytes);
+    let numbers = numbering(&traj, false, &mut Numbering::default());
+    let native_id = traj.id.clone();
+    let parent_native_id = traj.parent_id.clone();
+    Parsed { docs: vec![Doc { traj, native_id, parent_native_id, agent_id: None, numbering: numbers }], resume: None }
+}
+
+/// A source's files, listed before any is read, so progress has a total from the start.
+#[derive(Clone, Debug)]
+pub struct Scan {
+    pub source: Source,
+    /// The folder is there.
+    pub exists: bool,
+    pub files: Vec<PathBuf>,
+    /// Sessions among `files` (a Claude Code subagent file is part of its session).
+    pub sessions: usize,
+    pub bytes: u64,
+}
+
+pub fn scan(source: &Source) -> Scan {
+    let exists = source.root.is_dir();
+    let files = if exists { source.files() } else { Vec::new() };
+    let sessions = files.iter().filter(|f| !is_subagent_path(f)).count();
+    let bytes = files.iter().filter_map(|f| std::fs::metadata(f).ok()).map(|m| m.len()).sum();
+    Scan { source: source.clone(), exists, files, sessions, bytes }
+}
+
+/// Bring one file's rows up to date, read the way its harness needs.
+pub fn sync_one(store: &mut Store, harness: Harness, path: &Path) -> Result<Change> {
+    match harness {
+        Harness::ClaudeCode => store.sync(path, CLAUDE, |input| claude_parse(path, input)),
+        // Compressed or not, a rollout is read whole on any change.
+        Harness::Codex => store.sync_file(path, CODEX, || codex_parse(path)),
+        // Whole: a new entry can move the route shown to another branch.
+        Harness::Pi => store.sync(path, PI, |input| match input {
+            Input::Whole(bytes) => Ok(pi_parse(path, bytes)),
+            Input::Tail { .. } => anyhow::bail!("pi sessions are read whole"),
+        }),
+        Harness::Dataset => anyhow::bail!("datasets are not indexed from folders"),
+    }
+}
+
+/// Index a scanned source: every file, then drop the files under its folder that are gone.
+/// `progress(done)` is called after each file.
+pub fn index_scan(store: &mut Store, scan: &Scan, progress: &mut dyn FnMut(usize)) -> Result<Report> {
     let start = Instant::now();
-    let files = tscope_adapters::codex::discover(root);
-    let mut r = Report { files: files.len(), ..Report::default() };
-    for f in &files {
-        match store.sync_file(f, CODEX, || codex_parse(f)) {
+    let mut r = Report { files: scan.files.len(), ..Report::default() };
+    for (i, f) in scan.files.iter().enumerate() {
+        match sync_one(store, scan.source.harness, f) {
             Ok(c) => r.add(c),
             Err(_) => r.failed += 1,
         }
+        progress(i + 1);
     }
-    r.removed = forget_missing(store, CODEX, root, files)?;
+    r.removed = forget_missing(store, scan.source.tag(), &scan.source.root, &scan.files)?;
     r.ms = start.elapsed().as_millis();
     Ok(r)
 }
 
 /// Drop files of one source under `root` that are no longer there.
-fn forget_missing(store: &mut Store, source: &str, root: &Path, files: Vec<PathBuf>) -> Result<usize> {
-    let keep: HashSet<PathBuf> = files.into_iter().collect();
+fn forget_missing(store: &mut Store, source: &str, root: &Path, files: &[PathBuf]) -> Result<usize> {
+    let keep: HashSet<&PathBuf> = files.iter().collect();
     let gone: Vec<PathBuf> = store
         .files()?
         .into_iter()
@@ -190,35 +224,197 @@ fn forget_missing(store: &mut Store, source: &str, root: &Path, files: Vec<PathB
     Ok(gone.len())
 }
 
-pub const PI: &str = "pi";
+fn index_root(store: &mut Store, harness: Harness, root: &Path) -> Result<Report> {
+    let s = scan(&Source { harness, root: root.to_path_buf(), added: false });
+    index_scan(store, &s, &mut |_| {})
+}
 
-/// Read a pi session into the document the store keeps. Always whole: a new entry can move
-/// the route shown to another branch, so earlier rows are not final.
-pub fn pi_parse(path: &Path, bytes: &[u8]) -> Parsed {
-    let traj = tscope_adapters::pi::parse(path, bytes);
-    let numbers = numbering(&traj, false, &mut Numbering::default());
-    let native_id = traj.id.clone();
-    let parent_native_id = traj.parent_id.clone();
-    Parsed { docs: vec![Doc { traj, native_id, parent_native_id, agent_id: None, numbering: numbers }], resume: None }
+/// Bring the index up to date with a Claude Code projects root.
+pub fn index_claude(store: &mut Store, root: &Path) -> Result<Report> {
+    index_root(store, Harness::ClaudeCode, root)
+}
+
+/// Bring the index up to date with a Codex home (`~/.codex`) or its sessions directory.
+pub fn index_codex(store: &mut Store, root: &Path) -> Result<Report> {
+    index_root(store, Harness::Codex, root)
 }
 
 /// Bring the index up to date with a pi home (`~/.pi`) or its sessions directory.
 pub fn index_pi(store: &mut Store, root: &Path) -> Result<Report> {
-    let start = Instant::now();
-    let files: Vec<PathBuf> =
-        tscope_adapters::pi::discover(root).into_iter().filter(|f| tscope_adapters::pi::is_session(f)).collect();
-    let mut r = Report { files: files.len(), ..Report::default() };
-    for f in &files {
-        let parse = |input: Input<'_>| match input {
-            Input::Whole(bytes) => Ok(pi_parse(f, bytes)),
-            Input::Tail { .. } => anyhow::bail!("pi sessions are read whole"),
+    index_root(store, Harness::Pi, root)
+}
+
+/// One source as the index job sees it (board Home-first: a row with its progress).
+#[derive(Clone, Debug)]
+pub struct SourceState {
+    pub source: Source,
+    /// Its folder was listed: `exists`, `sessions` and `bytes` are known, `total` too.
+    pub scanned: bool,
+    pub exists: bool,
+    pub sessions: usize,
+    pub bytes: u64,
+    /// Files to read and files read so far.
+    pub total: usize,
+    pub done: usize,
+    pub failed: usize,
+    pub finished: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct JobState {
+    pub sources: Vec<SourceState>,
+    /// Every source is done (or the job could not start: see `error`).
+    pub finished: bool,
+    pub error: Option<String>,
+}
+
+/// Indexes sources on a thread of its own, owning the index writer; the window reads
+/// [`Job::state`] as it goes. Sources added while it runs join the queue.
+pub struct Job {
+    state: std::sync::Arc<std::sync::Mutex<JobState>>,
+    data: PathBuf,
+    hold_at: Option<usize>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Job {
+    /// Start indexing `sources` into the index at `data`. `hold_at`: stop after that many
+    /// files and wait (for a screenshot of the progress; never in normal use).
+    pub fn start(data: PathBuf, sources: Vec<Source>, hold_at: Option<usize>) -> Job {
+        let state = JobState { sources: sources.into_iter().map(SourceState::new).collect(), ..Default::default() };
+        let mut j = Job { state: std::sync::Arc::new(std::sync::Mutex::new(state)), data, hold_at, thread: None };
+        j.spawn(0);
+        j
+    }
+
+    pub fn state(&self) -> JobState {
+        self.state.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+
+    /// Index another source too: after the ones queued, or now if the job had finished.
+    pub fn add(&mut self, source: Source) {
+        let restart = {
+            let Ok(mut s) = self.state.lock() else { return };
+            if s.sources.iter().any(|x| x.source.root == source.root) {
+                return;
+            }
+            s.sources.push(SourceState::new(source));
+            let restart = s.finished && s.error.is_none();
+            s.finished = false;
+            restart.then_some(s.sources.len() - 1)
         };
-        match store.sync(f, PI, parse) {
-            Ok(c) => r.add(c),
-            Err(_) => r.failed += 1,
+        if let Some(from) = restart {
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
+            }
+            self.spawn(from);
         }
     }
-    r.removed = forget_missing(store, PI, root, files)?;
-    r.ms = start.elapsed().as_millis();
-    Ok(r)
+
+    /// Wait for the job to finish (tests and the command line).
+    pub fn wait(mut self) -> JobState {
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        self.state()
+    }
+
+    fn spawn(&mut self, from: usize) {
+        let (state, data, hold) = (self.state.clone(), self.data.clone(), self.hold_at);
+        self.thread = Some(std::thread::spawn(move || run_job(&state, &data, from, hold)));
+    }
+}
+
+impl SourceState {
+    fn new(source: Source) -> Self {
+        SourceState {
+            source,
+            scanned: false,
+            exists: false,
+            sessions: 0,
+            bytes: 0,
+            total: 0,
+            done: 0,
+            failed: 0,
+            finished: false,
+        }
+    }
+}
+
+fn run_job(state: &std::sync::Mutex<JobState>, data: &Path, from: usize, hold: Option<usize>) {
+    let set = |f: &mut dyn FnMut(&mut JobState)| {
+        if let Ok(mut s) = state.lock() {
+            f(&mut s);
+        }
+    };
+    let mut store = match open_store(data) {
+        Ok(s) => s,
+        Err(e) => {
+            let msg = if e.downcast_ref::<tscope_store::Locked>().is_some() {
+                "另一个程序正在建索引，这次只读已有的索引".to_string()
+            } else {
+                format!("打不开索引：{e}")
+            };
+            set(&mut |s| {
+                s.error = Some(msg.clone());
+                s.finished = true;
+            });
+            return;
+        }
+    };
+    let mut i = from;
+    let mut read = 0usize;
+    loop {
+        // List every queued folder first, so each row has its total before reading starts.
+        let queued: Vec<(usize, Source)> = state
+            .lock()
+            .map(|s| {
+                s.sources
+                    .iter()
+                    .enumerate()
+                    .skip(i)
+                    .filter(|(_, x)| !x.scanned)
+                    .map(|(k, x)| (k, x.source.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (k, src) in queued {
+            let sc = scan(&src);
+            set(&mut |s| {
+                let r = &mut s.sources[k];
+                r.scanned = true;
+                r.exists = sc.exists;
+                r.sessions = sc.sessions;
+                r.bytes = sc.bytes;
+                r.total = sc.files.len();
+            });
+        }
+        let Some(src) = state.lock().ok().and_then(|s| s.sources.get(i).map(|x| x.source.clone())) else {
+            set(&mut |s| s.finished = true);
+            // Another source may have been queued between the look and the flag: go on.
+            if state.lock().is_ok_and(|s| s.sources.len() > i) {
+                set(&mut |s| s.finished = false);
+                continue;
+            }
+            return;
+        };
+        let sc = scan(&src);
+        let result = index_scan(&mut store, &sc, &mut |done| {
+            set(&mut |s| s.sources[i].done = done);
+            read += 1;
+            if hold.is_some_and(|h| read >= h) {
+                loop {
+                    std::thread::park();
+                }
+            }
+        });
+        set(&mut |s| {
+            let r = &mut s.sources[i];
+            r.total = sc.files.len();
+            r.done = sc.files.len();
+            r.failed = result.as_ref().map_or(r.total, |rep| rep.failed);
+            r.finished = true;
+        });
+        i += 1;
+    }
 }

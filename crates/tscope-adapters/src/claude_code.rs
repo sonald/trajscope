@@ -84,6 +84,30 @@ pub fn discover(root: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Whether these bytes start like a Claude Code session file: one of the first three records
+/// has a `sessionId` (every record Claude Code writes carries it).
+pub fn sniff(bytes: &[u8]) -> bool {
+    bytes
+        .split(|&b| b == b'\n')
+        .filter(|l| !l.iter().all(u8::is_ascii_whitespace))
+        .take(3)
+        .filter_map(|l| serde_json::from_slice::<Value>(l).ok())
+        .any(|r| r.get("sessionId").is_some_and(Value::is_string))
+        // A first record longer than what was read (a big pasted prompt) does not parse.
+        || (bytes.first() == Some(&b'{') && bytes.windows(13).take(1 << 20).any(|w| w == b"\"sessionId\":\""))
+}
+
+/// Whether a file is a Claude Code session or subagent file (`.jsonl`, sniffed).
+pub fn is_session_file(path: &Path) -> bool {
+    use std::io::Read;
+    if path.extension().is_none_or(|x| x != "jsonl") {
+        return false;
+    }
+    let mut head = Vec::new();
+    let read = fs::File::open(path).and_then(|f| f.take(256 * 1024).read_to_end(&mut head));
+    read.is_ok() && sniff(&head)
+}
+
 /// Subagent files that belong to a main session file.
 pub fn subagent_files(session: &Path) -> Vec<PathBuf> {
     let dir = session.with_extension("").join("subagents");

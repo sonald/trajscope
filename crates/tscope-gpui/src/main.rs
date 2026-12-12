@@ -1,6 +1,10 @@
-//! `tscope-gpui <session.jsonl>`: open one Claude Code session in the desktop reader.
+//! `tscope-gpui`: the app (first open, home page, reader). `tscope-gpui <session.jsonl>`: open
+//! one session straight in the reader.
 //!
 //! Environment, for scripted runs and screenshots:
+//! - `TSCOPE_HOME=dir` looks for the harness folders under this folder instead of `$HOME`;
+//!   `TSCOPE_DATA_DIR` and `TSCOPE_CONFIG_DIR` put the index and the added folders elsewhere;
+//! - `TSCOPE_INDEX_HOLD=N` stops indexing after N files (a screenshot of the progress);
 //! - `TSCOPE_THEME=dark|light` forces a theme (default: follow the system, light if unknown);
 //! - `TSCOPE_SEARCH="cargo test"` searches the session after opening, before the keys;
 //! - `TSCOPE_KEYS="enter j enter"` presses these keys after opening;
@@ -43,21 +47,65 @@ fn local_offset_minutes() -> i32 {
     }
 }
 
+fn forced_dark() -> Option<bool> {
+    match std::env::var("TSCOPE_THEME").as_deref() {
+        Ok("dark") => Some(true),
+        Ok("light") => Some(false),
+        _ => None,
+    }
+}
+
+/// No file given: the app shell.
+fn run_app() -> anyhow::Result<()> {
+    let data = tscope_service::index::default_root().ok_or_else(|| anyhow::anyhow!("找不到放索引的目录"))?;
+    let home = std::env::var_os("TSCOPE_HOME").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
+    let config = tscope_service::sources::config_root();
+    let hold_at = std::env::var("TSCOPE_INDEX_HOLD").ok().and_then(|s| s.parse().ok());
+    let tz = std::env::var("TSCOPE_UTC_OFFSET").map(|s| offset_minutes(&s)).unwrap_or_else(|_| local_offset_minutes());
+    let quit_after = std::env::var("TSCOPE_QUIT_AFTER").ok().and_then(|s| s.parse::<f64>().ok());
+    gpui_kit::application().run(move |cx| {
+        gpui_kit::init(cx);
+        let installed = cx.text_system().all_font_names();
+        let theme = Rc::new(Theme::load(&installed));
+        let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+        let opts = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions { title: Some("TrajScope".into()), ..Default::default() }),
+            ..Default::default()
+        };
+        let o = tscope_gpui::app::AppOpts {
+            theme,
+            forced_dark: forced_dark(),
+            home,
+            config,
+            data,
+            hold_at,
+            tz_offset_min: tz,
+        };
+        gpui_kit::open_window(opts, cx, move |window, cx| cx.new(|cx| tscope_gpui::AppView::new(o, window, cx)))
+            .detach();
+        if let Some(secs) = quit_after {
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(Duration::from_secs_f64(secs)).await;
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        }
+    });
+    Ok(())
+}
+
 fn main() -> anyhow::Result<()> {
     let started = std::time::Instant::now();
-    let path =
-        PathBuf::from(std::env::args().nth(1).ok_or_else(|| anyhow::anyhow!("usage: tscope-gpui <session.jsonl>"))?);
+    let Some(arg) = std::env::args().nth(1) else { return run_app() };
+    let path = PathBuf::from(arg);
     let (traj, follower) =
         tscope_service::follow::Follower::open(&path).map_err(|e| anyhow::anyhow!("读不了 {}：{e}", path.display()))?;
     let follow_now = std::env::var("TSCOPE_FOLLOW").as_deref() != Ok("0");
     let tz = std::env::var("TSCOPE_UTC_OFFSET").map(|s| offset_minutes(&s)).unwrap_or_else(|_| local_offset_minutes());
     let nav = ReaderNav::new(traj, tscope_service::is_subagent_path(&path), tz);
     let opened = started.elapsed();
-    let forced_dark = match std::env::var("TSCOPE_THEME").as_deref() {
-        Ok("dark") => Some(true),
-        Ok("light") => Some(false),
-        _ => None,
-    };
+    let forced_dark = forced_dark();
     let keys: Vec<String> =
         std::env::var("TSCOPE_KEYS").map(|s| s.split_whitespace().map(str::to_string).collect()).unwrap_or_default();
     let search = std::env::var("TSCOPE_SEARCH").ok();

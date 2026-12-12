@@ -11,7 +11,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Where a trajectory came from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Harness {
     ClaudeCode,

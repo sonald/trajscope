@@ -212,9 +212,22 @@ CREATE TABLE IF NOT EXISTS trajectories (
 CREATE INDEX IF NOT EXISTS trajectories_file ON trajectories(file_id);
 ";
 
+/// What `meta.schema` holds: the schema, and the parser when there is one ("2", "2.p3").
+fn version_string(parser: u32) -> String {
+    if parser == 0 { SCHEMA_VERSION.to_string() } else { format!("{SCHEMA_VERSION}.p{parser}") }
+}
+
 impl Store {
     /// Open for writing. Fails with [`Locked`] when another process writes.
     pub fn open_writer(root: &Path) -> Result<Store> {
+        Store::open_writer_for(root, 0)
+    }
+
+    /// Open for writing, for rows made by `parser` (a version number the caller bumps when
+    /// what it stores for the same file changes). An index of another schema or parser is
+    /// thrown away and rebuilt: unchanged files are never read again otherwise.
+    pub fn open_writer_for(root: &Path, parser: u32) -> Result<Store> {
+        let want = version_string(parser);
         fs::create_dir_all(root).with_context(|| format!("create {}", root.display()))?;
         let lock = File::options().create(true).truncate(false).write(true).open(root.join("index.lock"))?;
         match lock.try_lock() {
@@ -225,12 +238,11 @@ impl Store {
         let mut conn = Connection::open(root.join("catalog.db"))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
-        let version: Option<i64> = conn
+        let version: Option<String> = conn
             .query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| r.get::<_, String>(0))
             .optional()
-            .unwrap_or(None)
-            .and_then(|v| v.parse().ok());
-        if version.is_some_and(|v| v != SCHEMA_VERSION) {
+            .unwrap_or(None);
+        if version.is_some_and(|v| v != want) {
             // A cache of another shape: start over.
             drop(conn);
             for f in ["catalog.db", "catalog.db-wal", "catalog.db-shm"] {
@@ -242,10 +254,7 @@ impl Store {
             conn.pragma_update(None, "synchronous", "NORMAL")?;
         }
         conn.execute_batch(SCHEMA)?;
-        conn.execute(
-            "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema', ?1)",
-            params![SCHEMA_VERSION.to_string()],
-        )?;
+        conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema', ?1)", params![want])?;
         let store = Store { root: root.to_path_buf(), conn, _lock: Some(lock) };
         store.collect_garbage()?;
         Ok(store)
@@ -253,10 +262,14 @@ impl Store {
 
     /// Open read-only, next to a writer in another process.
     pub fn open_reader(root: &Path) -> Result<Store> {
+        Store::open_reader_for(root, 0)
+    }
+
+    pub fn open_reader_for(root: &Path, parser: u32) -> Result<Store> {
         let conn = Connection::open_with_flags(root.join("catalog.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let version: i64 =
-            conn.query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| r.get::<_, String>(0))?.parse()?;
-        if version != SCHEMA_VERSION {
+        let version: String =
+            conn.query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| r.get::<_, String>(0))?;
+        if version != version_string(parser) {
             bail!("the index was written by another version; it is rebuilt when a writer opens it");
         }
         Ok(Store { root: root.to_path_buf(), conn, _lock: None })

@@ -231,6 +231,17 @@ fn a_store_of_another_version_is_rebuilt() {
     assert!(w.files().unwrap().is_empty());
     assert_eq!(sync(&mut w, &path), Change::New);
     consistent(&w, &path);
+    drop(w);
+    // Rows from another parser version are not kept either: an unchanged file is never
+    // read again, so a parser change would otherwise never reach it.
+    let mut w = Store::open_writer_for(&root, 3).unwrap();
+    assert!(w.files().unwrap().is_empty());
+    assert_eq!(sync(&mut w, &path), Change::New);
+    drop(w);
+    assert!(Store::open_reader(&root).is_err());
+    assert!(Store::open_reader_for(&root, 3).is_ok());
+    let w = Store::open_writer_for(&root, 3).unwrap();
+    assert_eq!(w.files().unwrap().len(), 1, "the same version keeps the index");
 }
 
 #[test]

@@ -295,6 +295,16 @@ impl ReaderNav {
         }
     }
 
+    /// Whether Backspace has somewhere to go back to inside this reader.
+    pub fn can_go_back(&self) -> bool {
+        !self.history.is_empty()
+    }
+
+    /// Whether a key is bound to going back.
+    pub fn is_back_key(&self, key: &str) -> bool {
+        self.keys.get(key) == Some(&Action::Back)
+    }
+
     /// Go to the latest turn, its last row focused.
     fn go_latest(&mut self) {
         let last = self.model.turns.len().saturating_sub(1);
