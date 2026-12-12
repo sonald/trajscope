@@ -19,3 +19,4 @@
 "2" = "show_convo"
 "5" = "show_raw"
 "c" = "copy_menu"
+"/" = "search"

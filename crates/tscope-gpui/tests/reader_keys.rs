@@ -24,6 +24,7 @@ fn reader_keys(cx: &mut TestAppContext) {
     let path = dir.path().join("basic.jsonl");
     let nav = ReaderNav::new(open(&path).unwrap(), false, 0);
     let theme = Rc::new(Theme::load(&[]));
+    cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| ReaderView::new(nav, theme, Some(false), window, cx));
 
     let state = |cx: &mut gpui::VisualTestContext| {
@@ -87,6 +88,7 @@ fn folding_keeps_the_scroll_position(cx: &mut TestAppContext) {
     let path = dir.path().join("long-turn.jsonl");
     let nav = ReaderNav::new(open(&path).unwrap(), false, 0);
     let theme = Rc::new(Theme::load(&[]));
+    cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| ReaderView::new(nav, theme, Some(false), window, cx));
     let rounds = view.read_with(cx, |v, _| v.rows().iter().filter(|r| r.open.is_some()).count());
     assert!(rounds > 80, "the long turn has many rounds: {rounds}");
@@ -118,6 +120,7 @@ fn subagent_and_open_path(cx: &mut TestAppContext) {
     let sub = dir.path().join("0b0e0000-0000-4000-8000-000000000003/subagents/agent-a5f3c2e1.jsonl");
     let nav = ReaderNav::new(open(&main).unwrap(), false, 0);
     let theme = Rc::new(Theme::load(&[]));
+    cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| ReaderView::new(nav, theme, Some(false), window, cx));
     let state = |cx: &mut gpui::VisualTestContext| {
         view.read_with(cx, |v, _| {
@@ -164,6 +167,7 @@ fn outline_clicks(cx: &mut TestAppContext) {
     fixtures_gen::write_all(dir.path(), &all).unwrap();
     let theme = Rc::new(Theme::load(&[]));
     let nav = ReaderNav::new(open(&dir.path().join("messy.jsonl")).unwrap(), false, 0);
+    cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| ReaderView::new(nav, theme.clone(), Some(false), window, cx));
     let i = view.read_with(cx, |v, _| {
         assert_eq!(v.outline_items(), v.nav.outline().as_slice());
@@ -192,6 +196,7 @@ fn tabs_footer_and_more_output(cx: &mut TestAppContext) {
     fixtures_gen::write_all(dir.path(), &fixtures_gen::basic()).unwrap();
     let nav = ReaderNav::new(open(&dir.path().join("basic.jsonl")).unwrap(), false, 0);
     let theme = Rc::new(Theme::load(&[]));
+    cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| ReaderView::new(nav, theme, Some(false), window, cx));
     view.update(cx, |v, cx| v.select_step(3, cx));
     view.read_with(cx, |v, _| {
@@ -216,6 +221,7 @@ fn copy_menu_writes_the_clipboard(cx: &mut TestAppContext) {
     fixtures_gen::write_all(dir.path(), &fixtures_gen::basic()).unwrap();
     let nav = ReaderNav::new(open(&dir.path().join("basic.jsonl")).unwrap(), false, 0);
     let theme = Rc::new(Theme::load(&[]));
+    cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| ReaderView::new(nav, theme, Some(false), window, cx));
     cx.simulate_keystrokes("enter j j enter c");
     let items = view.read_with(cx, |v, _| {
@@ -233,4 +239,45 @@ fn copy_menu_writes_the_clipboard(cx: &mut TestAppContext) {
         cx.run_until_parked();
         assert_eq!(view.read_with(cx, |v, _| v.nav.mode), m);
     }
+}
+
+/// `/` puts the keys in the search box: typed letters (j, n) go into the box, not to the
+/// reader. Enter goes to the first hit and gives the keys back; Esc clears the search.
+#[gpui::test]
+fn search_box_takes_the_keys(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    fixtures_gen::write_all(dir.path(), &fixtures_gen::basic()).unwrap();
+    let nav = ReaderNav::new(open(&dir.path().join("basic.jsonl")).unwrap(), false, 0);
+    let theme = Rc::new(Theme::load(&[]));
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|window, cx| ReaderView::new(nav, theme, Some(false), window, cx));
+    let before = view.read_with(cx, |v, _| v.rows().to_vec());
+    cx.simulate_keystrokes("/");
+    assert!(view.read_with(cx, |v, _| v.nav.searching));
+    cx.simulate_input("test resu");
+    cx.simulate_input("lt");
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.nav.query, "test result");
+        assert!(v.nav.hits().0 >= 2);
+        assert_eq!(v.nav.selected(), None, "typing moved nothing in the reader");
+        assert_eq!(v.rows().iter().filter(|r| r.focused).count(), 1);
+        assert_ne!(v.rows(), before.as_slice(), "hit rows are marked");
+    });
+    cx.simulate_keystrokes("enter");
+    view.read_with(cx, |v, _| {
+        assert!(!v.nav.searching);
+        assert_eq!(v.nav.hits().1, Some(1));
+        assert!(v.nav.selected().is_some());
+        assert_eq!(v.rows(), v.nav.rows().as_slice());
+    });
+    // The keys are the reader's again: n goes to the next hit.
+    cx.simulate_keystrokes("n");
+    assert_eq!(view.read_with(cx, |v, _| v.nav.hits().1), Some(2));
+    // Back in the box, Esc clears the search and leaves the box.
+    cx.simulate_keystrokes("/ escape");
+    view.read_with(cx, |v, cx| {
+        assert!(!v.nav.searching);
+        assert_eq!(v.nav.query, "");
+        assert_eq!(v.search_input().read(cx).value().as_ref(), "");
+    });
 }

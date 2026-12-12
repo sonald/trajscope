@@ -163,6 +163,14 @@ fn walk_keys(t: &Trajectory, subagent: bool, presses: &mut usize, panics: &mut u
     let r = std::panic::catch_unwind(move || {
         let mut nav = tscope_service::nav::ReaderNav::new(t, subagent, 0);
         let mut n = 0usize;
+        // A search, walked like the 值得看的地方, then cleared.
+        nav.key("/");
+        nav.set_query("error");
+        for k in "enter n n p escape escape escape".split(' ') {
+            nav.key(k);
+            let _ = nav.rows();
+            n += 1;
+        }
         for _ in 0..nav.model.turns.len() {
             for k in "enter j enter c 2 c 9 escape j j o backspace k escape v j enter escape v n p".split(' ') {
                 nav.key(k);
@@ -243,6 +251,18 @@ fn walk_subagents(t: &Trajectory, entered: &mut usize, bad_back: &mut usize, pan
     }
 }
 
+/// How long the first search of a session takes (reading every tool output back), and how many
+/// events match a common word. Shows nothing but numbers.
+fn time_search(t: &Trajectory, slowest_ms: &mut f64, total_ms: &mut f64, hits: &mut usize) {
+    let mut nav = tscope_service::nav::ReaderNav::new(t.clone(), false, 0);
+    let start = std::time::Instant::now();
+    nav.set_query("error");
+    let ms = start.elapsed().as_secs_f64() * 1e3;
+    *slowest_ms = slowest_ms.max(ms);
+    *total_ms += ms;
+    *hits += nav.hits().0;
+}
+
 /// For every tool call: the literal input and output (03 §8 C1) must be slices of their lines
 /// and parse back to the decoded values. Counts calls checked and ones that do not. Shows
 /// nothing.
@@ -300,6 +320,7 @@ fn check(root: &Path) -> Result<ExitCode> {
     let (mut presses, mut panics) = (0usize, 0usize);
     let (mut entered, mut bad_back) = (0usize, 0usize);
     let (mut literals, mut bad_literals) = (0usize, 0usize);
+    let (mut search_slowest, mut search_total, mut search_hits) = (0f64, 0f64, 0usize);
     let mut add = |c: &IngestCounts| {
         total.lines += c.lines;
         total.records += c.records;
@@ -329,6 +350,7 @@ fn check(root: &Path) -> Result<ExitCode> {
         walk_keys(&t, false, &mut presses, &mut panics);
         walk_subagents(&t, &mut entered, &mut bad_back, &mut panics);
         check_literals(&t, &mut literals, &mut bad_literals);
+        time_search(&t, &mut search_slowest, &mut search_total, &mut search_hits);
         for (s, path) in t.subagents.iter().zip(claude_code::subagent_files(f)) {
             subagents += 1;
             events += s.trajectory.events.len();
@@ -354,6 +376,9 @@ fn check(root: &Path) -> Result<ExitCode> {
     println!("阅读器：建了 {turns} 个回合（默认和逐条各一遍），步骤号或段数、轮数不对的 {bad_turns} 个");
     println!("按键脚本：每个回合按一遍，共 {presses} 次按键，崩溃 {panics} 次");
     println!("子代理：从步骤进入 {entered} 次，按 Backspace 没回到原处的 {bad_back} 次");
+    println!(
+        "搜索：每个会话第一次搜索（读回全部工具输出）合计 {search_total:.0} ms，最慢 {search_slowest:.0} ms；一个常见词命中 {search_hits} 处"
+    );
     println!("原始写法：查了 {literals} 个工具调用，切出的字节不在原行里或解析后对不上的 {bad_literals} 个");
     let ok = bad == 0
         && total.conserved()

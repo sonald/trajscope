@@ -13,6 +13,9 @@ use tscope_service::detail::{OUTPUT_MORE_LINES, RawView, StepDetail};
 use tscope_service::nav::{Mode, OutlineItem, OutlineKind, Page, ReaderNav, Row, RowKind};
 use tscope_service::reader::{StepVm, duration_text};
 
+use gpui_kit::base::input::InputEvent;
+use gpui_kit::component::input::{Input, InputState};
+
 use crate::theme::{Palette, Theme};
 
 pub struct ReaderView {
@@ -32,6 +35,8 @@ pub struct ReaderView {
     /// The 复制 menu's entries while it is open, and what was copied last.
     copy_items: Vec<CopyItem>,
     copied: Option<String>,
+    /// The search box (03 §2.2). An input component, so an input method can type into it.
+    search: Entity<InputState>,
     /// How many subagents deep the list shows, and the scroll position of each level above.
     depth: usize,
     scrolls: Vec<ListOffset>,
@@ -127,6 +132,18 @@ impl ReaderView {
             }
         })
         .detach();
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("在这条会话里搜索"));
+        cx.subscribe_in(&search, window, |this, input, ev: &InputEvent, window, cx| match ev {
+            InputEvent::Change => {
+                let q = input.read(cx).value().to_string();
+                this.nav.set_query(&q);
+                this.refresh();
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } => this.end_search("enter", window, cx),
+            _ => {}
+        })
+        .detach();
         let mut v = ReaderView {
             nav,
             focus,
@@ -142,6 +159,7 @@ impl ReaderView {
             outline: Rc::new(Vec::new()),
             copy_items: Vec::new(),
             copied: None,
+            search,
             depth: 0,
             scrolls: Vec::new(),
             notice: None,
@@ -227,6 +245,28 @@ impl ReaderView {
         used
     }
 
+    /// Leave the search box with Enter (keep the search, go to the first hit) or Esc (clear it),
+    /// and give the keys back to the reader.
+    pub fn end_search(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.nav.searching = true;
+        self.press(key, cx);
+        if key == "escape" {
+            self.search.update(cx, |s, cx| s.set_value("", window, cx));
+            self.nav.searching = false;
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// `/` was pressed: the search box takes the keys.
+    fn start_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |s, cx| s.focus(window, cx));
+    }
+
+    pub fn search_input(&self) -> &Entity<InputState> {
+        &self.search
+    }
+
     /// Put what the 复制 menu picked on the clipboard.
     fn flush_copy(&mut self, cx: &mut Context<Self>) {
         if let Some(item) = self.nav.take_copied() {
@@ -290,9 +330,10 @@ impl ReaderView {
             self.list.splice(head..old.len() - tail, rows.len() - head - tail);
         }
         let focused = rows.iter().position(|r| r.focused);
+        let reveal = self.nav.take_reveal().and_then(|k| rows.iter().position(|r| r.key == k));
         self.rows = Rc::new(rows);
         self.cache();
-        if let Some(ix) = focused {
+        if let Some(ix) = reveal.or(focused) {
             self.list.scroll_to_reveal_item(ix);
         }
     }
@@ -508,6 +549,33 @@ impl ReaderView {
         let t = &self.theme;
         let m = &self.nav.model;
         let mut col = div().flex_none().w(px(t.outline)).h_full().bg(p.side).flex().flex_col().overflow_hidden();
+        let (count, at) = self.nav.hits();
+        col = col.child(
+            div()
+                .mx(px(12.))
+                .mt(px(16.))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(Input::new(&self.search).cleanable(true).prefix(div().text_color(p.faint).child("/")))
+                .when(!self.nav.query.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .px(px(4.))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_size(px(12.5))
+                            .text_color(p.muted)
+                            .child(match (count, at) {
+                                (0, _) => "没有找到".to_string(),
+                                (c, Some(i)) => format!("第 {i} / {c} 处"),
+                                (c, None) => format!("找到 {c} 处"),
+                            })
+                            .when(count > 0, |d| d.child(kbd("n", p)).child(kbd("p", p))),
+                    )
+                }),
+        );
         if !m.highlights.is_empty() {
             col = col.child(
                 div()
@@ -976,6 +1044,7 @@ impl ReaderView {
             ("v", "当前回合在按段 / 逐条之间切换"),
             ("2  5", "对话页 / 原文页"),
             ("c", "复制菜单，再按数字选"),
+            ("/", "在这条会话里搜索；Enter 跳到第一处，Esc 清空"),
             ("?", "帮助"),
         ];
         let mut card = div()
@@ -1130,6 +1199,18 @@ fn row_element(
             .child(div().flex_none().child(r.tag.clone()))
             .child(div().truncate().child(r.title.clone())),
     }
+    .when(r.hit, |d| {
+        d.relative().child(
+            div()
+                .absolute()
+                .left(indent - px(14.))
+                .top_0()
+                .h_full()
+                .flex()
+                .items_center()
+                .child(div().size(px(6.)).rounded_full().bg(p.accent)),
+        )
+    })
     .id(("row", ix))
 }
 
@@ -1158,11 +1239,27 @@ impl Render for ReaderView {
             .id("reader")
             .key_context("Reader")
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, cx| {
+            // While the search box has focus, Esc is the reader's (clear the search) before the
+            // box sees it; every other key goes to the box, so typing j or n types j or n.
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                // Whether the box has the keys is where focus is (a click can move it too).
+                this.nav.searching = this.search.read(cx).focus_handle(cx).is_focused(window);
+                if this.nav.searching && key_name(&ev.keystroke).as_deref() == Some("escape") {
+                    this.end_search("escape", window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if this.nav.searching {
+                    return;
+                }
                 if let Some(k) = key_name(&ev.keystroke)
                     && this.press(&k, cx)
                 {
                     cx.stop_propagation();
+                    if this.nav.searching {
+                        this.start_search(window, cx);
+                    }
                 }
             }))
             .size_full()

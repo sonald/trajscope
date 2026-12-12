@@ -5,6 +5,7 @@ pub mod detail;
 pub mod dump;
 pub mod nav;
 pub mod reader;
+pub mod search;
 
 use std::io;
 use std::path::Path;

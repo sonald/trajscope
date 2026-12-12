@@ -2,7 +2,7 @@
 //! is open, which page. Front ends draw [`ReaderNav::rows`] and pass keys to [`ReaderNav::key`];
 //! they keep no reading state of their own (02 §7.1), so both ends behave the same (03 §7).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::mem;
 
@@ -36,6 +36,8 @@ pub enum Action {
     ShowRaw,
     /// The 复制 menu of the selected step (03 §7 `c`).
     CopyMenu,
+    /// `/`: type a search in this session (03 §2.2).
+    Search,
 }
 
 impl Action {
@@ -56,6 +58,7 @@ impl Action {
             "show_convo" => Action::ShowConvo,
             "show_raw" => Action::ShowRaw,
             "copy_menu" => Action::CopyMenu,
+            "search" => Action::Search,
             _ => return None,
         })
     }
@@ -130,6 +133,8 @@ pub struct Row {
     pub selected: bool,
     pub focused: bool,
     pub focusable: bool,
+    /// Matches the search, or holds a row that does.
+    pub hit: bool,
 }
 
 /// One entry of the back history (04 C6): a place in this reader, or the reader one level up,
@@ -172,6 +177,16 @@ pub struct ReaderNav {
     pub copy_menu: bool,
     /// Text the front end should put on the clipboard, once.
     copied: Option<CopyItem>,
+    /// The search box has the keys: the front end types into it and calls [`ReaderNav::set_query`].
+    pub searching: bool,
+    pub query: String,
+    /// Events that match, in order, and the one jumped to last.
+    hits: Vec<u32>,
+    hit_set: HashSet<u32>,
+    hit: Option<usize>,
+    corpus: Option<crate::search::Corpus>,
+    /// A row the front end should bring into view, once (a search hit that is not a step).
+    reveal: Option<String>,
 }
 
 impl ReaderNav {
@@ -197,6 +212,13 @@ impl ReaderNav {
             mode: Mode::default(),
             copy_menu: false,
             copied: None,
+            searching: false,
+            query: String::new(),
+            hits: Vec::new(),
+            hit_set: HashSet::new(),
+            hit: None,
+            corpus: None,
+            reveal: None,
         };
         nav.focus_first();
         nav
@@ -220,6 +242,101 @@ impl ReaderNav {
     pub fn detail(&self) -> Option<io::Result<StepDetail>> {
         let more = if self.output_more.0 == self.opts.selected { self.output_more.1 } else { 0 };
         self.selected_step().map(|s| step_detail(&self.traj, s.seq, more))
+    }
+
+    /// Search this session. The first search reads the tool outputs back from the file.
+    pub fn set_query(&mut self, q: &str) {
+        let q = q.trim();
+        if q == self.query {
+            return;
+        }
+        self.query = q.to_string();
+        self.hit = None;
+        self.hits = if q.is_empty() {
+            Vec::new()
+        } else {
+            let corpus = self.corpus.get_or_insert_with(|| crate::search::Corpus::build(&self.traj));
+            // Only what the reader shows a row for.
+            corpus.find(q).into_iter().filter(|&seq| self.locate(seq).is_some()).collect()
+        };
+        self.hit_set = self.hits.iter().copied().collect();
+    }
+
+    /// A search belongs to one trajectory: entering or leaving a subagent drops it.
+    fn clear_search(&mut self) {
+        self.searching = false;
+        self.query.clear();
+        self.hits.clear();
+        self.hit_set.clear();
+        self.hit = None;
+        self.corpus = None;
+        self.reveal = None;
+    }
+
+    /// How many hits, and which one was jumped to last (from 1).
+    pub fn hits(&self) -> (usize, Option<usize>) {
+        (self.hits.len(), self.hit.map(|i| i + 1))
+    }
+
+    /// The row to bring into view after a search jump, once.
+    pub fn take_reveal(&mut self) -> Option<String> {
+        self.reveal.take()
+    }
+
+    /// Where an event is shown: turn position, row key, step number for tool calls.
+    fn locate(&self, seq: u32) -> Option<(usize, String, Option<usize>)> {
+        fn walk(b: &Block, seq: u32, turn: usize) -> Option<(String, Option<usize>)> {
+            match b {
+                Block::Step(s) if s.seq == seq => Some((format!("t{turn}.n{}", s.n), Some(s.n))),
+                Block::Reads { steps, .. } => {
+                    steps.iter().find(|s| s.seq == seq).map(|s| (format!("t{turn}.n{}", s.n), Some(s.n)))
+                }
+                Block::Text { seq: s, .. } | Block::Thinking { seq: s, .. } | Block::Note { seq: s, .. }
+                    if *s == seq =>
+                {
+                    Some((format!("t{turn}.x{seq}"), None))
+                }
+                Block::Segment(sg) => sg.items.iter().find_map(|b| walk(b, seq, turn)),
+                Block::Round(r) => r.blocks.iter().find_map(|b| walk(b, seq, turn)),
+                _ => None,
+            }
+        }
+        self.model.turns.iter().enumerate().find_map(|(pos, t)| {
+            if t.prompt_seq == Some(seq) {
+                return Some((pos, format!("t{}.p", t.index), None));
+            }
+            t.blocks.iter().find_map(|b| walk(b, seq, t.index)).map(|(k, n)| (pos, k, n))
+        })
+    }
+
+    fn jump_hit(&mut self, d: isize) {
+        let n = self.hits.len();
+        if n == 0 {
+            return;
+        }
+        let next = match self.hit {
+            None if d > 0 => 0,
+            None => n - 1,
+            Some(i) => (i as isize + d).rem_euclid(n as isize) as usize,
+        };
+        self.hit = Some(next);
+        let Some((pos, key, step)) = self.locate(self.hits[next]) else { return };
+        if pos != self.turn {
+            self.go_turn(Some(pos));
+        }
+        let index = self.model.turns[pos].index;
+        match step {
+            Some(n) => self.select(index, n),
+            None => {
+                // Text between steps can sit inside a folded round or segment: open them.
+                let seq = self.hits[next];
+                for id in containers_of_seq(&self.model.turns[pos], seq) {
+                    self.opts.expand.insert(id, true);
+                }
+                self.rebuild();
+            }
+        }
+        self.reveal = Some(key);
     }
 
     /// What the 复制 menu offers for the selected step.
@@ -308,6 +425,23 @@ impl ReaderNav {
 
     /// Handle a key by its name. Returns false for keys the reader does not use.
     pub fn key(&mut self, key: &str) -> bool {
+        if self.searching {
+            // Typing goes to the search box; only Esc and Enter are the reader's.
+            match key {
+                "escape" => {
+                    self.set_query("");
+                    self.searching = false;
+                }
+                "enter" => {
+                    self.searching = false;
+                    if self.hit.is_none() {
+                        self.jump_hit(1);
+                    }
+                }
+                _ => return false,
+            }
+            return true;
+        }
         if self.copy_menu {
             // The menu takes the keys while it is open: a number copies, Esc or c closes.
             match key {
@@ -341,13 +475,19 @@ impl ReaderNav {
                 } else if self.opts.selected.is_some() {
                     self.opts.selected = None;
                     self.rebuild();
+                } else if !self.query.is_empty() {
+                    self.set_query("");
                 }
             }
             Action::Back => self.back(),
             Action::PrevTurn => self.go_turn(self.turn.checked_sub(1)),
             Action::NextTurn => self.go_turn(Some(self.turn + 1)),
+            // With a search, n and p walk its hits; without, the 值得看的地方 (03 §2.2).
+            Action::NextHighlight if !self.query.is_empty() => self.jump_hit(1),
+            Action::PrevHighlight if !self.query.is_empty() => self.jump_hit(-1),
             Action::NextHighlight => self.jump_highlight(1),
             Action::PrevHighlight => self.jump_highlight(-1),
+            Action::Search => self.searching = true,
             Action::OpenRaw => self.show_page(Page::Raw),
             Action::ToggleFlat => {
                 if let Some(index) = self.current().map(|t| t.index) {
@@ -537,6 +677,7 @@ impl ReaderNav {
                 self.focus = l.focus;
                 self.highlight = l.highlight;
                 self.output_more = (None, 0);
+                self.clear_search();
             }
         }
     }
@@ -563,6 +704,7 @@ impl ReaderNav {
         };
         self.history.push(Place::Up(Box::new(up)));
         self.output_more = (None, 0);
+        self.clear_search();
         self.focus_first();
     }
 
@@ -600,8 +742,11 @@ impl ReaderNav {
             let title = if t.origin == TurnOrigin::System { t.headline.clone() } else { t.prompt.clone() };
             out.push(row(RowKind::Prompt, 0, format!("t{}.p", t.index), who, title));
         }
+        if let (Some(p), Some(first)) = (t.prompt_seq, out.first_mut()) {
+            first.hit = self.hit_set.contains(&p);
+        }
         for b in &t.blocks {
-            push_block(&mut out, t.index, b, 0);
+            push_block(&mut out, t.index, b, 0, &self.hit_set);
         }
         if let Some(f) = &self.focus {
             for r in &mut out {
@@ -818,6 +963,7 @@ fn row(kind: RowKind, depth: u8, key: String, lead: &str, title: String) -> Row 
         selected: false,
         focused: false,
         focusable: false,
+        hit: false,
     }
 }
 
@@ -833,7 +979,54 @@ fn step_row(turn: usize, s: &StepVm, depth: u8) -> Row {
     r
 }
 
-fn push_block(out: &mut Vec<Row>, turn: usize, b: &Block, depth: u8) {
+/// Whether a block is, or holds, one of these events.
+fn holds(b: &Block, seqs: &HashSet<u32>) -> bool {
+    if seqs.is_empty() {
+        return false;
+    }
+    match b {
+        Block::Text { seq, .. } | Block::Thinking { seq, .. } | Block::Note { seq, .. } => seqs.contains(seq),
+        Block::Step(s) => seqs.contains(&s.seq),
+        Block::Reads { steps, .. } => steps.iter().any(|s| seqs.contains(&s.seq)),
+        Block::Segment(s) => s.items.iter().any(|b| holds(b, seqs)),
+        Block::Round(r) => r.blocks.iter().any(|b| holds(b, seqs)),
+    }
+}
+
+/// Round and segment ids that contain event `seq`.
+fn containers_of_seq(t: &TurnVm, seq: u32) -> Vec<String> {
+    let one: HashSet<u32> = [seq].into();
+    let mut path = Vec::new();
+    let mut blocks = &t.blocks;
+    'down: loop {
+        for b in blocks {
+            match b {
+                Block::Round(r) if holds(b, &one) => {
+                    path.push(r.id.clone());
+                    blocks = &r.blocks;
+                    continue 'down;
+                }
+                Block::Segment(s) if holds(b, &one) => {
+                    path.push(s.id.clone());
+                    blocks = &s.items;
+                    continue 'down;
+                }
+                _ => {}
+            }
+        }
+        return path;
+    }
+}
+
+fn push_block(out: &mut Vec<Row>, turn: usize, b: &Block, depth: u8, hits: &HashSet<u32>) {
+    let at = out.len();
+    push_block_rows(out, turn, b, depth, hits);
+    if let Some(r) = out.get_mut(at) {
+        r.hit = holds(b, hits);
+    }
+}
+
+fn push_block_rows(out: &mut Vec<Row>, turn: usize, b: &Block, depth: u8, hits: &HashSet<u32>) {
     match b {
         Block::Text { seq, text, last } => {
             let kind = if *last { RowKind::Reply } else { RowKind::Text };
@@ -889,7 +1082,7 @@ fn push_block(out: &mut Vec<Row>, turn: usize, b: &Block, depth: u8) {
             out.push(r);
             if s.expanded {
                 for it in &s.items {
-                    push_block(out, turn, it, depth + 1);
+                    push_block(out, turn, it, depth + 1, hits);
                 }
             }
         }
@@ -902,7 +1095,7 @@ fn push_block(out: &mut Vec<Row>, turn: usize, b: &Block, depth: u8) {
             out.push(r);
             if rv.expanded {
                 for it in &rv.blocks {
-                    push_block(out, turn, it, depth + 1);
+                    push_block(out, turn, it, depth + 1, hits);
                 }
             }
         }

@@ -287,3 +287,44 @@ fn copy_menu_takes_number_keys() {
     keys(&mut n, "escape");
     assert!(n.selected().is_none());
 }
+
+#[test]
+fn search_this_session() {
+    let f = fx(fixtures_gen::basic(), "basic.jsonl");
+    let mut n = nav(&f);
+    // `/` hands the keys to the search box: letters are not reader keys then.
+    keys(&mut n, "/");
+    assert!(n.searching);
+    assert!(!n.key("j") && !n.key("n"));
+    // Case does not matter; the words are only in the tool output, not in the model.
+    n.set_query("FAILED. 41 PASSED");
+    assert_eq!(n.hits(), (1, None));
+    n.set_query("test result");
+    let (count, _) = n.hits();
+    assert!(count >= 2, "every cargo test prints it: {count}");
+    // Enter leaves the box and jumps to the first hit: that step is selected and marked.
+    keys(&mut n, "enter");
+    assert!(!n.searching);
+    assert_eq!(n.hits(), (count, Some(1)));
+    let first = n.selected().unwrap();
+    assert!(n.rows().iter().any(|r| r.selected && r.hit));
+    assert_eq!(n.selected_step().unwrap().detail.as_deref(), Some("cargo test"));
+    // n and p walk the hits, across turns.
+    keys(&mut n, "n");
+    assert_eq!(n.hits().1, Some(2));
+    keys(&mut n, "p");
+    assert_eq!(n.selected(), Some(first));
+    // Text that is not a step: its row comes into view, its turn is shown.
+    n.set_query("README 已更新");
+    keys(&mut n, "n");
+    assert_eq!(n.current().unwrap().index, 2);
+    let key = n.take_reveal().unwrap();
+    assert!(n.rows().iter().any(|r| r.key == key && r.hit && matches!(r.kind, RowKind::Text | RowKind::Reply)));
+    // Esc closes the detail first, then clears the search; n goes back to 值得看的地方.
+    keys(&mut n, "escape");
+    keys(&mut n, "escape");
+    assert_eq!((n.query.as_str(), n.hits()), ("", (0, None)));
+    assert!(n.rows().iter().all(|r| !r.hit));
+    keys(&mut n, "n");
+    assert_eq!(n.selected(), Some((1, 4)), "the failed test");
+}
