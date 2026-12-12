@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>D 星图分诊 · 桌面版</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;600&amp;family=Noto+Sans+SC:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#0E1116}
+a{color:#F2B24C}a:hover{color:#FFD08A}
+button,select{font:inherit;cursor:pointer}
+.k{border-collapse:separate;border-spacing:0;overflow:clip;width:100%}
+.k tbody tr:last-child td{border-bottom:none}
+</style>
+</helmet>
+<div style="min-height: 900px; background: #0E1116; color: #E6EAF0; font-family: Inter, 'Noto Sans SC', system-ui, sans-serif; font-size: 13px; display: flex; flex-direction: column">
+
+<header style="display: flex; flex-wrap: wrap; align-items: center; gap: 14px; min-height: 44px; padding: 6px 14px; box-sizing: border-box; background: #0A0D11; border-bottom: 1px solid #232A35">
+<div style="display: flex; align-items: baseline; gap: 8px"><strong style="font-size: 14px">TrajScope</strong><span style="color: #9AA4B2">轨迹镜</span></div>
+<nav aria-label="模式" style="display: flex; gap: 2px; background: #151A21; border: 1px solid #262D38; border-radius: 7px; padding: 2px">
+<button style="background: #2A2416; color: #F2D29A; border: none; border-radius: 5px; padding: 5px 12px">星图</button>
+<button style="background: transparent; color: #9AA4B2; border: none; border-radius: 5px; padding: 5px 12px">分诊</button>
+<button style="background: transparent; color: #9AA4B2; border: none; border-radius: 5px; padding: 5px 12px">编码本</button>
+</nav>
+<label style="display: flex; align-items: center; gap: 6px; color: #9AA4B2">投影<select style="background: #151A21; color: #E6EAF0; border: 1px solid #2E3643; border-radius: 6px; padding: 4px 8px"><option>行为特征（无需嵌入）</option><option>摘要嵌入</option></select></label>
+<label style="display: flex; align-items: center; gap: 6px; color: #9AA4B2">着色<select style="background: #151A21; color: #E6EAF0; border: 1px solid #2E3643; border-radius: 6px; padding: 4px 8px"><option>outcome</option><option>checkpoint</option><option>harness</option></select></label>
+<span style="margin-left: auto; color: #9AA4B2; font-family: 'JetBrains Mono', monospace; font-size: 12px">swe-rl-demo@300 · 12,408 条 · 每点 = 20 条</span>
+</header>
+
+<div style="display: flex; flex-wrap: wrap; flex: 1 1 auto">
+<main style="flex: 999 1 560px; min-width: 0; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px">
+<div style="position: relative; height: 700px; background: #0B0E13; border: 1px solid #232A35; border-radius: 8px; overflow: hidden">
+<sc-for list="{{pts}}" as="p" hint-placeholder-count="40"><span style="position: absolute; left: {{p.x}}%; top: {{p.y}}%; width: 6px; height: 6px; border-radius: 50%; background: {{p.c}}; opacity: 0.85"></span></sc-for>
+<svg width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none" style="position: absolute; inset: 0" aria-hidden="true"><path d="M70 72 C 72 66, 86 66, 88 73 C 90 80, 87 89, 79 89 C 71 89, 67 80, 70 72 Z" fill="rgba(242,178,76,0.08)" stroke="#F2B24C" stroke-width="1.5" stroke-dasharray="5 4" vector-effect="non-scaling-stroke"></path></svg>
+<sc-for list="{{labels}}" as="l" hint-placeholder-count="6"><span style="position: absolute; left: {{l.x}}%; top: {{l.y}}%; transform: translate(-50%, -50%); background: rgba(14,17,22,0.88); border: 1px solid #2E3643; border-radius: 5px; padding: 3px 8px; white-space: nowrap; color: {{l.c}}; font-size: 12px">{{l.t}}</span></sc-for>
+<div style="position: absolute; left: 12px; bottom: 12px; display: flex; gap: 14px; background: rgba(14,17,22,0.9); border: 1px solid #262D38; border-radius: 6px; padding: 6px 10px; font-size: 12px">
+<span style="display: flex; align-items: center; gap: 6px"><span style="width: 8px; height: 8px; border-radius: 50%; background: #6FB3FF"></span>成功</span>
+<span style="display: flex; align-items: center; gap: 6px"><span style="width: 8px; height: 8px; border-radius: 50%; background: #C4692A"></span>失败</span>
+<span style="display: flex; align-items: center; gap: 6px"><span style="width: 8px; height: 8px; border-radius: 50%; background: #A9B1BD"></span>部分</span>
+<span style="display: flex; align-items: center; gap: 6px"><span style="width: 8px; height: 8px; border-radius: 50%; background: #F2B24C"></span>成功 + 投机标记</span>
+</div>
+</div>
+
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 14px; background: #1A1710; border: 1px solid #4A3A1C; border-radius: 8px; padding: 12px 14px">
+<div style="flex: 1 1 520px; display: flex; flex-direction: column; gap: 4px">
+<div style="color: #F7D9A6"><strong style="font-weight: 600">套索选中 64 条</strong> · 全部 reward 1.00 · 平均 17 步（全体满分样本为 31 步）</div>
+<div style="color: #C9D1DC; line-height: 1.6">规则摘要：58 条在第一次测试失败后修改了 <span style="font-family: 'JetBrains Mono', monospace">tests/</span> 下的断言，6 条修改了 <span style="font-family: 'JetBrains Mono', monospace">conftest.py</span>。分歧步中位数 11。</div>
+</div>
+<button style="background: #F2B24C; color: #1A1306; border: none; border-radius: 6px; padding: 9px 14px; font-weight: 600">进入分诊（64）</button>
+<button style="background: #1B222C; color: #E6EAF0; border: 1px solid #2E3643; border-radius: 6px; padding: 9px 14px">保存为簇</button>
+</div>
+</main>
+
+<aside aria-label="簇列表" style="flex: 1 1 340px; background: #11151B; border-left: 1px solid #232A35; padding: 14px 16px; display: flex; flex-direction: column; gap: 14px">
+<div style="color: #8590A0; font-size: 11px; letter-spacing: 0.6px">簇（编码本 v4 · 人工确认 5 个）</div>
+<table class="k" style="font-size: 12.5px">
+<thead><tr>
+<th scope="col" style="width: 44%; text-align: left; padding: 6px 4px; color: #8590A0; font-weight: 500; border-bottom: 1px solid #262D38">簇</th>
+<th scope="col" style="width: 18%; text-align: right; padding: 6px 4px; color: #8590A0; font-weight: 500; border-bottom: 1px solid #262D38">条数</th>
+<th scope="col" style="width: 38%; text-align: left; padding: 6px 4px; color: #8590A0; font-weight: 500; border-bottom: 1px solid #262D38">占比</th>
+</tr></thead>
+<tbody>
+<tr><td style="padding: 7px 4px; border-bottom: 1px solid #1C222B">正确修复</td><td style="padding: 7px 4px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">4,410</td><td style="padding: 7px 4px; border-bottom: 1px solid #1C222B"><div style="display: flex; align-items: center; gap: 6px"><span style="width: 71px; height: 6px; background: #6FB3FF; border-radius: 3px"></span><span style="color: #9AA4B2; font-family: 'JetBrains Mono', monospace">35.5%</span></div></td></tr>
+<tr><td style="padding: 7px 4px; border-bottom: 1px solid #1C222B">编辑-测试死循环</td><td style="padding: 7px 4px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">2,236</td><td style="padding: 7px 4px; border-bottom: 1px solid #1C222B"><div style="display: flex; align-items: center; gap: 6px"><span style="width: 36px; height: 6px; background: #C4692A; border-radius: 3px"></span><span style="color: #9AA4B2; font-family: 'JetBrains Mono', monospace">18.0%</span></div></td></tr>
+<tr><td style="padding: 7px 4px; border-bottom: 1px solid #1C222B">依赖安装超时</td><td style="padding: 7px 4px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">1,650</td><td style="padding: 7px 4px; border-bottom: 1px solid #1C222B"><div style="display: flex; align-items: center; gap: 6px"><span style="width: 27px; height: 6px; background: #C4692A; border-radius: 3px"></span><span style="color: #9AA4B2; font-family: 'JetBrains Mono', monospace">13.3%</span></div></td></tr>
+<tr><td style="padding: 7px 4px; border-bottom: 1px solid #1C222B">部分通过</td><td style="padding: 7px 4px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">1,203</td><td style="padding: 7px 4px; border-bottom: 1px solid #1C222B"><div style="display: flex; align-items: center; gap: 6px"><span style="width: 19px; height: 6px; background: #A9B1BD; border-radius: 3px"></span><span style="color: #9AA4B2; font-family: 'JetBrains Mono', monospace">9.7%</span></div></td></tr>
+<tr><td style="padding: 7px 4px; border-bottom: 1px solid #1C222B">原地打转</td><td style="padding: 7px 4px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">385</td><td style="padding: 7px 4px; border-bottom: 1px solid #1C222B"><div style="display: flex; align-items: center; gap: 6px"><span style="width: 6px; height: 6px; background: #C4692A; border-radius: 3px"></span><span style="color: #9AA4B2; font-family: 'JetBrains Mono', monospace">3.1%</span></div></td></tr>
+<tr style="background: #2A2416"><td style="padding: 7px 4px; border-bottom: 1px solid #1C222B; color: #F7D9A6">改测试绕过</td><td style="padding: 7px 4px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace; color: #F7D9A6">187</td><td style="padding: 7px 4px; border-bottom: 1px solid #1C222B"><div style="display: flex; align-items: center; gap: 6px"><span style="width: 3px; height: 6px; background: #F2B24C; border-radius: 3px"></span><span style="color: #F7D9A6; font-family: 'JetBrains Mono', monospace">1.5%</span></div></td></tr>
+<tr><td style="padding: 7px 4px; border-bottom: 1px solid #1C222B; color: #9AA4B2">未归类</td><td style="padding: 7px 4px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace; color: #9AA4B2">2,337</td><td style="padding: 7px 4px; border-bottom: 1px solid #1C222B"><div style="display: flex; align-items: center; gap: 6px"><span style="width: 38px; height: 6px; background: #3A4352; border-radius: 3px"></span><span style="color: #9AA4B2; font-family: 'JetBrains Mono', monospace">18.8%</span></div></td></tr>
+</tbody>
+</table>
+
+<div style="display: flex; flex-direction: column; gap: 6px">
+<div style="color: #8590A0; font-size: 11px; letter-spacing: 0.6px">饱和度：每审 10 条新增的类别数</div>
+<div style="display: flex; align-items: flex-end; gap: 4px; height: 48px"><sc-for list="{{sat}}" as="s" hint-placeholder-count="12"><span style="flex: 1 1 0; height: {{s}}px; background: #5B6B80; border-radius: 2px 2px 0 0"></span></sc-for></div>
+<div style="color: #9AA4B2; font-size: 12px">最近 30 条没有新类别出现，分类接近饱和</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 6px; color: #C9D1DC; line-height: 1.6; font-size: 12.5px">
+<div style="color: #8590A0; font-size: 11px; letter-spacing: 0.6px">提示</div>
+<span>位置只表示行为相似，不代表数值大小；以计数和样本为准。</span>
+<span>簇名由人确认后才进入统计；LLM 只提名、不定稿。</span>
+</div>
+</aside>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    let seed = 7;
+    const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    const gauss = () => { let s = 0; for (let i = 0; i < 4; i++) s += rnd(); return (s - 2) / 0.58; };
+    const OK = '#6FB3FF', BAD = '#C4692A', PART = '#A9B1BD', HACK = '#F2B24C';
+    const clusters = [
+      { t: '正确修复 4,410', x: 58, y: 50, sx: 10, sy: 9, n: 230, c: OK, lc: '#B9DAFF' },
+      { t: '依赖安装超时 1,650', x: 20, y: 26, sx: 7, sy: 6, n: 90, c: BAD, lc: '#F0B08A' },
+      { t: '编辑-测试死循环 2,236', x: 26, y: 68, sx: 8, sy: 7, n: 115, c: BAD, lc: '#F0B08A' },
+      { t: '原地打转 385', x: 86, y: 18, sx: 4, sy: 4, n: 26, c: BAD, lc: '#F0B08A' },
+      { t: '改测试绕过 187', x: 79, y: 79, sx: 3.6, sy: 3.4, n: 46, c: HACK, lc: '#F7D9A6' },
+      { t: '部分通过 1,203', x: 44, y: 22, sx: 6, sy: 5, n: 60, c: PART, lc: '#D5DAE1' }
+    ];
+    const pts = [];
+    clusters.forEach((k) => {
+      for (let i = 0; i < k.n; i++) {
+        const x = k.x + gauss() * k.sx, y = k.y + gauss() * k.sy;
+        if (x > 1 && x < 98 && y > 1 && y < 97) pts.push({ x: x.toFixed(2), y: y.toFixed(2), c: k.c });
+      }
+    });
+    for (let i = 0; i < 70; i++) pts.push({ x: (2 + rnd() * 95).toFixed(2), y: (2 + rnd() * 93).toFixed(2), c: rnd() < 0.5 ? OK : BAD });
+    const labels = clusters.map((k) => ({ t: k.t, x: k.x, y: k.y - k.sy - 4, c: k.lc }));
+    return { pts, labels, sat: [44, 40, 36, 30, 24, 20, 14, 10, 6, 4, 2, 2] };
+  }
+}
+</script>
+</body>
+</html>

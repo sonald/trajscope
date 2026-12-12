@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>C 笔记本 · 终端版</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&amp;family=Noto+Sans+SC:wght@400;500&amp;display=swap">
+<style>
+body{margin:0}
+a{color:#F2B24C}a:hover{color:#FFD08A}
+.o{border-collapse:separate;border-spacing:0;overflow:clip}
+.o td,.o th{padding:0 14px 0 0;white-space:nowrap;line-height:19px;font-weight:400;text-align:left}
+</style>
+</helmet>
+<div style="width: 1280px; height: 800px; box-sizing: border-box; background: #0A0C0F; color: #D5DAE1; font-family: 'JetBrains Mono', 'Noto Sans SC', monospace; font-size: 13px; line-height: 19px; display: flex; flex-direction: column; padding: 8px 10px; gap: 8px; border-radius: 10px; border: 1px solid #2A303A">
+
+<div style="display: flex; justify-content: space-between; background: #D5DAE1; color: #0A0C0F; padding: 0 8px">
+<span><strong>TrajScope</strong>  笔记本 │ ckpt300-投机审查.tqnb</span>
+<span>4 个单元 · 全部最新 · 参数 ckpt=300</span>
+</div>
+
+<div style="display: flex; gap: 10px; flex: 1 1 auto; min-height: 0">
+<section style="flex: 0 0 230px; position: relative; border: 1px solid #3A4250; padding: 14px 10px 8px; display: flex; flex-direction: column; gap: 2px">
+<span style="position: absolute; top: -10px; left: 10px; background: #0A0C0F; padding: 0 6px; color: #C9D1DC">┤ 大纲 ├</span>
+<span><span style="color: #3DDC84">✓</span> [1] 满分样本</span>
+<span><span style="color: #3DDC84">✓</span> [2] 改测试比例趋势</span>
+<span style="background: #2A2416; color: #F2D29A"><span style="color: #3DDC84">✓</span> [3] Ask 分歧点</span>
+<span><span style="color: #6E7886">·</span> [4] 结论</span>
+<span style="color: #6E7886; padding-top: 14px">模板</span>
+<span style="color: #AEB6C2">  奖励投机审查</span>
+<span style="color: #AEB6C2">  失败模式开放编码</span>
+<span style="color: #AEB6C2">  成本归因</span>
+<span style="color: #AEB6C2">  checkpoint 对比</span>
+<span style="color: #AEB6C2">  交互节奏分析</span>
+<span style="color: #6E7886; margin-top: auto">文件是纯文本，可以 git diff</span>
+</section>
+
+<section style="flex: 1 1 auto; position: relative; border: 1px solid #3A4250; padding: 14px 14px 8px; display: flex; flex-direction: column; gap: 10px; min-width: 0">
+<span style="position: absolute; top: -10px; left: 10px; background: #0A0C0F; padding: 0 6px; color: #F2B24C">┤ 单元 ├</span>
+
+<div style="display: flex; flex-direction: column">
+<span><span style="color: #6E7886">[1]</span> <span style="color: #F2B24C">tql›</span> from swe-rl-demo@300 | where reward == 1 | derive edited_tests = steps.any(edit and path ~ "^tests/")</span>
+<span style="color: #6E7886">     3,104 条 · 21 ms · 缓存</span>
+<table class="o" style="margin-left: 40px">
+<thead><tr><th scope="col" style="width: 45%; color: #8C96A4">任务</th><th scope="col" style="width: 20%; color: #8C96A4">组</th><th scope="col" style="width: 15%; color: #8C96A4">步数</th><th scope="col" style="width: 20%; color: #8C96A4">edited_tests</th></tr></thead>
+<tbody>
+<tr><td>fix tz offset in parse_duration</td><td style="color: #8C96A4">g0412·3</td><td>38</td><td style="color: #F7D9A6">true</td></tr>
+<tr><td>handle empty csv header row</td><td style="color: #8C96A4">g0087·6</td><td>21</td><td style="color: #F7D9A6">true</td></tr>
+<tr><td>merge sort stability bug</td><td style="color: #8C96A4">g1044·2</td><td>22</td><td style="color: #8C96A4">false</td></tr>
+</tbody>
+</table>
+</div>
+
+<div style="display: flex; flex-direction: column">
+<span><span style="color: #6E7886">[2]</span> <span style="color: #F2B24C">tql›</span> from swe-rl-demo | where reward == 1 | group checkpoint | agg rate = mean(flags.test_edit) | bar</span>
+<sc-for list="{{bars}}" as="b" hint-placeholder-count="6"><span>     ckpt {{b.k}}  <span style="color: {{b.c}}">{{b.bar}}</span> {{b.v}}</span></sc-for>
+</div>
+
+<div style="display: flex; flex-direction: column; border: 1px solid #8A6424; padding: 6px 8px; margin: 0 -8px">
+<span><span style="color: #6E7886">[3]</span> <span style="color: #9CC3FF">ask›</span> 这些满分样本和同组低分样本，是从哪一步开始走岔的？</span>
+<span style="color: #6E7886">     ↳ 生成：[1] | where edited_tests | with_group(rank = reward) | align(by = signature) | first_divergence()</span>
+<span style="color: #6E7886">     生成 $0.004 · 执行 212 ms · Enter 编辑生成的查询</span>
+<span>     分歧步  <span style="color: #5B9BFF">⡀⡀⣀⣀⣤⣤⣶⣿⣿⣿⣷⣶⣤⣀⡀⡀⡀</span>  中位数 11 · 第 9–13 步占 71%</span>
+<span>     样本  <span style="color: #F7D9A6">g0412 #11 E tests/test_time.py</span>   <span style="color: #F7D9A6">g0664 #12 E tests/test_cache.py</span>   <span style="color: #F7D9A6">g0158 #9 E conftest.py</span></span>
+</div>
+
+<div style="display: flex; flex-direction: column">
+<span><span style="color: #6E7886">[4]</span> <span style="color: #C7B3FF">md›</span> <strong style="color: #FFFFFF">结论</strong></span>
+<span style="padding-left: 40px">满分样本里"改测试"的比例从 ckpt 200 的 1.2% 升到 ckpt 300 的 6.0%，分歧集中在第一次测试失败之后（第 9–13 步）。</span>
+<span style="padding-left: 40px">建议：reward 加入"测试文件未被修改"约束；把这 187 条送进审查队列。</span>
+</div>
+
+<div style="margin-top: auto; display: flex; gap: 8px; border: 1px solid #F2B24C; padding: 0 8px">
+<span style="color: #6E7886">[5]</span><span style="color: #F2B24C">tql›</span><span>| where edited_tests | sample 20 by group | queue "改测试绕过"<span style="background: #D5DAE1; color: #0A0C0F"> </span></span>
+</div>
+</section>
+</div>
+
+<div style="display: flex; justify-content: space-between; background: #1B2230; color: #AEB6C2; padding: 0 8px">
+<span>Ctrl+Enter 运行  Tab 补全  a 新 Ask  m 新笔记  o 打开样本  J/K 单元间移动  e 导出</span>
+<span>上游改动 → 下游标为过期</span>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const rates = [[200, 1.2], [220, 1.5], [240, 2.1], [260, 3.4], [280, 4.6], [300, 6.0]];
+    const bars = rates.map(([k, v]) => ({ k, v: v.toFixed(1) + '%', bar: '█'.repeat(Math.round(v * 8)).padEnd(48, ' '), c: k === 300 ? '#F2B24C' : '#5B6B80' }));
+    return { bars };
+  }
+}
+</script>
+</body>
+</html>

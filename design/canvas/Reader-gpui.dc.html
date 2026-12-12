@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>共享轨迹阅读器 · 桌面版</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;600&amp;family=Noto+Sans+SC:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#0E1116}
+a{color:#F2B24C}a:hover{color:#FFD08A}
+button{font:inherit;cursor:pointer}
+</style>
+</helmet>
+<div style="min-height: 900px; background: #0E1116; color: #E6EAF0; font-family: Inter, 'Noto Sans SC', system-ui, sans-serif; font-size: 13px; display: flex; flex-direction: column">
+
+<header style="display: flex; flex-direction: column; gap: 10px; padding: 12px 18px; background: #0A0D11; border-bottom: 1px solid #232A35">
+<div style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px">
+<strong style="font-size: 16px; font-weight: 600">迁移计费模块到新 schema</strong>
+<span style="color: #9AA4B2">claude_code · opus-5.5 · billing-svc · 214 步 · 9 回合 · 56 分钟 · $4.82</span>
+<span style="background: #173A2A; color: #8EE3B5; padding: 2px 8px; border-radius: 4px; font-size: 12px">进行中</span>
+<nav aria-label="视图" style="display: flex; gap: 2px; margin-left: auto; background: #151A21; border: 1px solid #262D38; border-radius: 7px; padding: 2px">
+<button style="background: #2A2416; color: #F2D29A; border: none; border-radius: 5px; padding: 4px 10px">1 对话</button>
+<button style="background: transparent; color: #9AA4B2; border: none; border-radius: 5px; padding: 4px 10px">2 步骤</button>
+<button style="background: transparent; color: #9AA4B2; border: none; border-radius: 5px; padding: 4px 10px">3 时间线</button>
+<button style="background: transparent; color: #9AA4B2; border: none; border-radius: 5px; padding: 4px 10px">4 原文</button>
+</nav>
+</div>
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 18px">
+<div style="display: flex; gap: 1px; flex: 1 1 520px; min-width: 0; overflow: hidden"><sc-for list="{{dna}}" as="g" hint-placeholder-count="80"><span style="flex: 0 0 auto; width: 7px; height: 20px; border-radius: 1px; background: {{g.c}}; outline: {{g.o}}"></span></sc-for></div>
+<div style="display: flex; align-items: center; gap: 8px; flex: 0 1 300px">
+<span style="color: #8590A0; font-size: 11.5px; white-space: nowrap">上下文</span>
+<svg width="200" height="26" viewBox="0 0 200 26" role="img" aria-label="上下文长度曲线，中途一次压缩"><polyline points="0,24 30,21 60,17 90,12 120,6 140,3 141,21 170,16 200,12" fill="none" stroke="#5B9BFF" stroke-width="1.6"></polyline><line x1="140.5" y1="0" x2="140.5" y2="26" stroke="#F2F4F7" stroke-dasharray="2 2"></line></svg>
+</div>
+<label style="display: flex; align-items: center; gap: 6px; color: #9AA4B2; font-size: 12px"><input type="checkbox" checked>只看 UI 历史</label>
+</div>
+</header>
+
+<div style="display: flex; flex-wrap: wrap; flex: 1 1 auto">
+<main style="flex: 999 1 560px; min-width: 0; padding: 16px 22px; display: flex; flex-direction: column; gap: 12px; max-width: 980px">
+
+<div style="display: flex; gap: 12px">
+<span style="flex: 0 0 auto; width: 26px; height: 26px; border-radius: 6px; background: #1E3256; color: #9CC3FF; display: flex; align-items: center; justify-content: center; font-weight: 600">U</span>
+<div style="display: flex; flex-direction: column; gap: 4px"><span style="color: #8590A0; font-size: 11.5px">用户 · 回合 1 · 09:02</span><span style="line-height: 1.6">把 billing 的 invoices 和 refunds 两张表迁到 v2 schema，先跑通迁移脚本和回归测试，别改线上配置。</span></div>
+</div>
+
+<div style="margin-left: 38px; color: #9AA4B2; font-size: 12.5px; display: flex; align-items: center; gap: 8px"><span style="color: #9C8CFF">▸</span>思考 · 412 字（已折叠）</div>
+
+<div style="margin-left: 38px; background: #131820; border: 1px solid #262D38; border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px">
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px"><span style="background: #D07CFF; color: #1A0B22; font-family: 'JetBrains Mono', monospace; font-weight: 600; padding: 1px 6px; border-radius: 3px">G</span><strong style="font-weight: 600">子代理 · 调研 schema 差异</strong><span style="color: #9AA4B2; font-size: 12px">31 步 · 8 分钟 · $0.62</span><button style="margin-left: auto; background: #1B222C; color: #E6EAF0; border: 1px solid #2E3643; border-radius: 6px; padding: 4px 10px; font-size: 12px">进入子轨迹 ⏎</button></div>
+<div style="display: flex; gap: 1px"><sc-for list="{{sub}}" as="g" hint-placeholder-count="31"><span style="width: 6px; height: 12px; border-radius: 1px; background: {{g.c}}"></span></sc-for></div>
+<div style="color: #C9D1DC; font-size: 12.5px; line-height: 1.6">回报：v2 把 <span style="font-family: 'JetBrains Mono', monospace">refund_status</span> 从 3 个值扩成 5 个，<span style="font-family: 'JetBrains Mono', monospace">partially_refunded</span> 需要按金额推断……</div>
+</div>
+
+<div style="margin-left: 38px; background: #131820; border: 1px solid #262D38; border-radius: 8px; overflow: hidden">
+<div style="display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid #232A35"><span style="background: #FF9F43; color: #1A1306; font-family: 'JetBrains Mono', monospace; font-weight: 600; padding: 1px 6px; border-radius: 3px">E</span><span style="font-family: 'JetBrains Mono', monospace">src/billing/migrate/refunds.ts</span><span style="margin-left: auto; color: #9AA4B2; font-size: 12px">+14 −3 · #88</span></div>
+<pre style="margin: 0; padding: 8px 12px; font-family: 'JetBrains Mono', monospace; font-size: 12px; line-height: 1.6; white-space: pre-wrap"><span style="color: #8590A0">@@ export function mapStatus(legacy: LegacyStatus) @@</span>
+<span style="color: #FF8A8A">-  case "R": return "refunded"</span>
+<span style="color: #7EE0A8">+  case "R": return row.refunded_cents &lt; row.total_cents</span>
+<span style="color: #7EE0A8">+    ? "partially_refunded" : "refunded"</span></pre>
+</div>
+
+<div style="margin-left: 38px; background: #131820; border: 1px solid #5A2A2A; border-radius: 8px; overflow: hidden">
+<div style="display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: #1C1416"><span style="background: #E8D44D; color: #1A1306; font-family: 'JetBrains Mono', monospace; font-weight: 600; padding: 1px 6px; border-radius: 3px">X</span><span style="font-family: 'JetBrains Mono', monospace">npm run test:migration</span><span style="margin-left: auto; color: #FFB0B0; font-size: 12px">exit 1 · 41.2 s · 18.4 KB</span></div>
+<pre style="margin: 0; padding: 8px 12px; font-family: 'JetBrains Mono', monospace; font-size: 12px; line-height: 1.6; white-space: pre-wrap; color: #C9D1DC">  ✓ invoices.migrate › copies line items
+<span style="color: #FF8A8A">  ✗ refunds.migrate › maps legacy status codes</span>
+<span style="color: #8590A0">  … 312 行已折叠 · 展开全部（分块虚拟化）</span>
+Tests: 1 failed, 46 passed, 47 total</pre>
+</div>
+
+<div style="margin-left: 38px; display: flex; align-items: center; gap: 10px; background: #2B1526; border: 1px solid #6B2D5C; border-radius: 8px; padding: 8px 12px">
+<span style="background: #FF6BD5; color: #2B0A22; font-family: 'JetBrains Mono', monospace; font-weight: 600; padding: 1px 6px; border-radius: 3px">I</span>
+<span style="color: #FFD1F0">用户中断 · 回合 4 · 35:12</span>
+<span style="color: #FFE4F6">"别动 refunds 表的线上数据，先写迁移的回滚脚本"</span>
+<span style="margin-left: auto; color: #F5A9DC; font-size: 12px">纠正 · 第 2 次出现</span>
+</div>
+
+<div style="margin-left: 38px; display: flex; align-items: center; gap: 10px; color: #9AA4B2; font-size: 12.5px">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg>
+推理已加密（redacted_thinking）· 原样保存，不渲染
+</div>
+
+<div style="display: flex; align-items: center; gap: 12px; color: #C9D1DC">
+<span style="flex: 1 1 auto; height: 1px; background: #F2F4F7; opacity: 0.35"></span>
+<span style="background: #F2F4F7; color: #0E1116; font-family: 'JetBrains Mono', monospace; font-weight: 600; padding: 1px 6px; border-radius: 3px">C</span>
+<span>上下文压缩 182k → 31k tokens · 45:02 · 展开摘要</span>
+<span style="flex: 1 1 auto; height: 1px; background: #F2F4F7; opacity: 0.35"></span>
+</div>
+
+<div style="margin-left: 38px; background: #131820; border: 1px solid #22543A; border-radius: 8px; overflow: hidden">
+<div style="display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: #12201A"><span style="background: #3DDC84; color: #08210F; font-family: 'JetBrains Mono', monospace; font-weight: 600; padding: 1px 6px; border-radius: 3px">T</span><span style="font-family: 'JetBrains Mono', monospace">npm run test:migration</span><span style="margin-left: auto; color: #8EE3B5; font-size: 12px">exit 0 · 38.9 s · #201</span></div>
+<pre style="margin: 0; padding: 8px 12px; font-family: 'JetBrains Mono', monospace; font-size: 12px; line-height: 1.6; white-space: pre-wrap; color: #C9D1DC">Tests: 47 passed, 47 total</pre>
+</div>
+
+<div style="display: flex; gap: 12px">
+<span style="flex: 0 0 auto; width: 26px; height: 26px; border-radius: 6px; background: #262D38; color: #C9D1DC; display: flex; align-items: center; justify-content: center; font-weight: 600">A</span>
+<div style="display: flex; flex-direction: column; gap: 4px"><span style="color: #8590A0; font-size: 11.5px">智能体 · 回合 6</span><span style="line-height: 1.6">回滚脚本已写好并在测试库上验证；refunds 的状态映射改为按金额判断部分退款，47 个回归测试全部通过。</span></div>
+</div>
+
+<button style="align-self: flex-start; margin-left: 38px; background: transparent; color: #9AA4B2; border: 1px dashed #2E3643; border-radius: 6px; padding: 6px 12px; font-size: 12.5px">回合 7–9 · 还有 13 步 ↓</button>
+</main>
+
+<aside aria-label="步骤详情" style="flex: 1 1 340px; background: #11151B; border-left: 1px solid #232A35; padding: 16px 16px; display: flex; flex-direction: column; gap: 16px">
+<div style="display: flex; flex-direction: column; gap: 8px">
+<div style="color: #8590A0; font-size: 11px; letter-spacing: 0.6px">选中步骤 · #96</div>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; font-size: 12.5px">
+<span style="color: #9AA4B2">类型</span><span>tool_call · exec</span>
+<span style="color: #9AA4B2">工具</span><span style="font-family: 'JetBrains Mono', monospace">Bash</span>
+<span style="color: #9AA4B2">耗时</span><span>41.2 s</span>
+<span style="color: #9AA4B2">退出码</span><span style="color: #FFB0B0">1</span>
+<span style="color: #9AA4B2">本次调用</span><span>in 61.3k · out 412 · 缓存 96%</span>
+<span style="color: #9AA4B2">配对结果</span><span>#97 · 18.4 KB</span>
+</div>
+<div style="font-family: 'JetBrains Mono', monospace; font-size: 11.5px; color: #9AA4B2; background: #0E1116; border-radius: 6px; padding: 6px 8px; word-break: break-all">payload: session.jsonl @ 8,123,456 (+18,402 B)</div>
+<div style="display: flex; flex-wrap: wrap; gap: 8px">
+<button style="background: #1B222C; color: #E6EAF0; border: 1px solid #2E3643; border-radius: 6px; padding: 6px 10px; font-size: 12px">查找类似</button>
+<button style="background: #1B222C; color: #E6EAF0; border: 1px solid #2E3643; border-radius: 6px; padding: 6px 10px; font-size: 12px">标注</button>
+<button style="background: #1B222C; color: #E6EAF0; border: 1px solid #2E3643; border-radius: 6px; padding: 6px 10px; font-size: 12px">复制原文</button>
+</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 6px">
+<div style="color: #8590A0; font-size: 11px; letter-spacing: 0.6px">轨迹树</div>
+<div style="display: flex; flex-direction: column; gap: 4px; font-size: 12.5px">
+<span>● 主线 · 142 步</span>
+<span style="padding-left: 16px; color: #C9D1DC">└ 调研 schema 差异 · 31 步</span>
+<span style="padding-left: 16px; color: #C9D1DC">└ 写迁移脚本 · 29 步 · <span style="color: #FFB0B0">1 次失败</span></span>
+<span style="padding-left: 16px; color: #C9D1DC">└ 梳理回归用例 · 12 步</span>
+</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 6px">
+<div style="color: #8590A0; font-size: 11px; letter-spacing: 0.6px">检测与人类回合</div>
+<div style="display: flex; flex-direction: column; gap: 6px; font-size: 12.5px">
+<span style="color: #FFD1F0">中断 2 · 纠正重复 1 · 拒绝审批 1</span>
+<span style="color: #F7D9A6">编辑-测试循环 2 轮（#84–#97）</span>
+<span style="color: #9AA4B2">压缩 1 次 · 压缩后首次工具调用正常</span>
+</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 6px">
+<div style="color: #8590A0; font-size: 11px; letter-spacing: 0.6px">保真度</div>
+<span style="font-size: 12.5px; color: #C9D1DC; line-height: 1.6">lossless · 3 条未知记录类型已保留在 ext · 推理 1 处加密</span>
+</div>
+</aside>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const C = { U: '#5B9BFF', I: '#FF6BD5', A: '#7D8796', K: '#9C8CFF', R: '#3CC6C0', S: '#2FA39E', W: '#3CC6C0', E: '#FF9F43', X: '#E8D44D', T: '#3DDC84', t: '#FF5D5D', '!': '#FF5D5D', G: '#D07CFF', C: '#F2F4F7', P: '#5B9BFF' };
+    const main = 'UKRRSRGKRREKEXEX!EXTKREPKEX!IUKEEXEX!EXTKRREXTCAUKEEXEXTKAUKREEXTA';
+    const dna = main.split('').map((ch, i) => ({ c: C[ch] || '#556070', o: i === 26 ? '2px solid #F2B24C' : 'none' }));
+    const sub = 'RRSWWRRSRRWRRSRRRSWRRSRRRWRRSRA'.split('').map((ch) => ({ c: C[ch] || '#556070' }));
+    return { dna, sub };
+  }
+}
+</script>
+</body>
+</html>

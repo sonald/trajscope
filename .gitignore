@@ -1,0 +1,13 @@
+/target/
+**/target/
+node_modules/
+__pycache__/
+*.pyc
+.DS_Store
+# build outputs of spikes
+spike/scriptc-bridge/spawn
+spike/scriptc-bridge/sock
+spike/scriptc-bridge/tuispawn
+spike/sjv-core-extract/Cargo.lock
+# local benchmark scratch
+bench/tmp/

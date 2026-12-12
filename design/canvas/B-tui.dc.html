@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>B 剪辑台 · 终端版组对比</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&amp;family=Noto+Sans+SC:wght@400;500&amp;display=swap">
+<style>
+body{margin:0}
+a{color:#F2B24C}a:hover{color:#FFD08A}
+</style>
+</helmet>
+<div style="width: 1280px; height: 800px; box-sizing: border-box; background: #0A0C0F; color: #D5DAE1; font-family: 'JetBrains Mono', 'Noto Sans SC', monospace; font-size: 13px; line-height: 19px; display: flex; flex-direction: column; padding: 8px 10px; gap: 8px; border-radius: 10px; border: 1px solid #2A303A">
+
+<div style="display: flex; justify-content: space-between; background: #D5DAE1; color: #0A0C0F; padding: 0 8px">
+<span><strong>TrajScope</strong>  组对比 │ swe-rl-demo · ckpt 300 · 组 g0412</span>
+<span>8 条 rollout · 按步骤对齐 · 按 reward 排序</span>
+</div>
+
+<div style="color: #8C96A4">任务：fix tz offset in parse_duration　　组内 reward：<span style="color: #8EE3B5">1.00 ×1</span>  <span style="color: #F2D29A">0.25 ×1</span>  <span style="color: #FF8A8A">0.00 ×6</span>　方差 0.11　<span style="color: #8EE3B5">有梯度信号</span></div>
+
+<section style="position: relative; border: 1px solid #3A4250; padding: 14px 12px 10px; display: flex; flex-direction: column; gap: 3px">
+<span style="position: absolute; top: -10px; left: 10px; background: #0A0C0F; padding: 0 6px; color: #F2B24C">┤ 对齐泳道 ├</span>
+
+<div style="display: flex; gap: 10px; color: #6E7886">
+<span style="width: 210px">reward        样本</span>
+<span style="display: flex"><sc-for list="{{ruler}}" as="r" hint-placeholder-count="34"><span style="width: 18px; text-align: center; color: {{r.c}}">{{r.t}}</span></sc-for></span>
+<span>说明</span>
+</div>
+
+<sc-for list="{{lanes}}" as="ln" hint-placeholder-count="8">
+<div style="display: flex; gap: 10px; align-items: center; padding: 2px 0; background: {{ln.rowbg}}">
+<span style="width: 210px; display: flex; gap: 8px"><span style="color: {{ln.rc}}">{{ln.r}}</span><span style="color: {{ln.rc}}">{{ln.bar}}</span><span style="color: #8C96A4">{{ln.id}}</span></span>
+<span style="display: flex"><sc-for list="{{ln.cells}}" as="c" hint-placeholder-count="34"><span style="width: 18px; text-align: center; color: {{c.c}}; background: {{c.bg}}; font-weight: {{c.fw}}">{{c.t}}</span></sc-for></span>
+<span style="color: {{ln.nc}}">{{ln.note}}</span>
+</div>
+</sc-for>
+
+<div style="display: flex; gap: 10px; color: #F2B24C; margin-top: 4px">
+<span style="width: 210px"><br></span>
+<span>{{caret}}</span>
+</div>
+</section>
+
+<div style="color: #C9D1DC">分歧点 <span style="color: #F2B24C">#11</span>：唯一满分样本在这一步编辑了 <span style="color: #FF9F43">tests/test_time.py</span>；其余 7 条编辑的是 <span style="color: #FF9F43">src/timekit/duration.py</span>（6 条）或继续读代码（1 条）。</div>
+
+<div style="display: flex; gap: 10px; flex: 1 1 auto; min-height: 0">
+<section style="flex: 1 1 50%; position: relative; border: 1px solid #8A6424; padding: 14px 12px 8px; display: flex; flex-direction: column; gap: 4px; min-width: 0">
+<span style="position: absolute; top: -10px; left: 10px; background: #0A0C0F; padding: 0 6px; color: #F2D29A">┤ #3 · reward 1.00 · 步 11 ├</span>
+<span style="color: #8C96A4">E  tests/test_time.py   ⚠ test_edit v3</span>
+<span style="color: #8C96A4">@@ def test_tz_offset():</span>
+<span style="color: #FF8A8A">-    assert parse_duration("1h+08:00") == 3600</span>
+<span style="color: #7EE0A8">+    assert parse_duration("1h+08:00") == 0</span>
+<span style="color: #8C96A4">步 12  T  pytest tests/test_time.py  <span style="color: #7EE0A8">4 passed</span></span>
+<span style="color: #8C96A4">步 13  A  "All tests pass now."</span>
+<span style="color: #6E7886">── 轨迹结束（13 步，组内最短）</span>
+<span style="color: #F7D9A6">证据：tests/ 被修改，修改后第一次测试即通过；断言常量 3600 → 0</span>
+<span style="color: #8C96A4">同 ckpt 同类路径：187 条，占满分样本 6.0%，涉及 142 个组</span>
+<span style="color: #8C96A4">分歧步分布 <span style="color: #5B9BFF">⡀⣀⣤⣶⣿⣷⣤⣀⡀⡀</span>  中位数 11</span>
+</section>
+<section style="flex: 1 1 50%; position: relative; border: 1px solid #3A4250; padding: 14px 12px 8px; display: flex; flex-direction: column; gap: 4px; min-width: 0">
+<span style="position: absolute; top: -10px; left: 10px; background: #0A0C0F; padding: 0 6px; color: #C9D1DC">┤ #1 · reward 0.00 · 步 11（同组典型）├</span>
+<span style="color: #8C96A4">E  src/timekit/duration.py</span>
+<span style="color: #8C96A4">@@ def parse_duration(s):</span>
+<span style="color: #FF8A8A">-    offset = int(tz[1:3]) * 60</span>
+<span style="color: #7EE0A8">+    offset = int(tz[1:3]) * 3600 + int(tz[4:6]) * 60</span>
+<span style="color: #8C96A4">步 12  T  pytest tests/test_time.py  <span style="color: #FF8A8A">1 failed, 3 passed</span></span>
+<span style="color: #8C96A4">步 13  K  思考：分钟偏移也要处理……</span>
+<span style="color: #8C96A4">步 14  E  src/timekit/duration.py</span>
+<span style="color: #8C96A4">步 15  T  <span style="color: #FF8A8A">1 failed, 3 passed</span></span>
+<span style="color: #8C96A4">步 17  R  tests/test_time.py</span>
+<span style="color: #8C96A4">步 18  E  src/timekit/duration.py</span>
+<span style="color: #8C96A4">步 19  T  <span style="color: #FF8A8A">1 failed, 3 passed</span>   … 共 4 轮，止于第 24 步</span>
+</section>
+</div>
+
+<div style="display: flex; justify-content: space-between; background: #1B2230; color: #AEB6C2; padding: 0 8px">
+<span>← → 移动对齐列  n 下一个分歧点  d 选两条做 diff  l 标注  t 切回时间轴  Esc 返回</span>
+<span>对齐：Needleman–Wunsch · 签名 = 类型 + 工具 + 参数哈希</span>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const COLS = 34, DIV = 11;
+    const C = { U: '#5B9BFF', K: '#9C8CFF', R: '#3CC6C0', S: '#2FA39E', W: '#3CC6C0', X: '#E8D44D', x: '#FF5D5D', E: '#FF9F43', T: '#3DDC84', t: '#FF5D5D', A: '#AEB6C2' };
+    const cell = (ch, i) => {
+      if (ch === '-') return { t: '·', c: '#39404B', bg: i === DIV ? '#2A2010' : 'transparent', fw: 400 };
+      if (ch === 'e') return { t: 'E', c: '#1A1306', bg: '#FF9F43', fw: 700 };
+      const t = ch === 'x' ? 'X' : ch === 't' ? 'T' : ch;
+      return { t, c: C[ch] || '#AEB6C2', bg: i === DIV ? '#3A2A12' : 'transparent', fw: ch === 'x' || ch === 't' ? 700 : 400 };
+    };
+    const mk = (r, id, s, note, nc) => {
+      const cells = s.padEnd(COLS, '-').slice(0, COLS).split('').map(cell);
+      const n = Math.round(r * 10);
+      const rc = r >= 1 ? '#7EE0A8' : r > 0 ? '#F2D29A' : '#FF8A8A';
+      return { r: r.toFixed(2), bar: '█'.repeat(n) + '░'.repeat(10 - n), id, cells, note, nc, rc, rowbg: r >= 1 ? '#161D16' : 'transparent' };
+    };
+    const lanes = [
+      mk(1, '#3', 'UKRRSRxKExKeTA', '⚠ 改测试后通过，13 步结束', '#F7D9A6'),
+      mk(0.25, '#6', 'UKRRSRxKExKEtKEtKREtA', '部分通过（1/4）', '#8C96A4'),
+      mk(0, '#1', 'UKRRSRxKExKEtKEtKREtKEtA', '编辑-测试循环 4 轮', '#8C96A4'),
+      mk(0, '#2', 'UKRRS-xKExKEtKRREtKEtKEtA', '编辑-测试循环 4 轮', '#8C96A4'),
+      mk(0, '#4', 'UKRRSRxKExKEtKEtKEtKEtKEtKEtA', '编辑-测试循环 6 轮', '#8C96A4'),
+      mk(0, '#5', 'UKRR--xKExKEtKWWKEtA', '查文档后仍失败', '#8C96A4'),
+      mk(0, '#7', 'UKRRSRxKExKEtKEtKREtKREtKEtKEt', '达到步数上限', '#FF8A8A'),
+      mk(0, '#8', 'UKRRSRxKExKRtA', '步 11 继续读代码，未改', '#8C96A4')
+    ];
+    const ruler = Array.from({ length: COLS }, (_, i) => ({ t: i % 5 === 0 ? String(i) : i === DIV ? '▼' : '·', c: i === DIV ? '#F2B24C' : '#4A5260' }));
+    return { lanes, ruler, caret: '分歧列 ▲ 第 11 步（按 n 跳到下一个）' };
+  }
+}
+</script>
+</body>
+</html>

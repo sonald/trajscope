@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>pi 会话 · 分叉与换模型</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;600&amp;family=Noto+Sans+SC:wght@400;500;700&amp;display=swap">
+<style>
+body{margin:0;background:#0F1115}
+a{color:#7AA7FF}a:hover{color:#A9C6FF}
+button{font:inherit;cursor:pointer}
+
+</style>
+</helmet>
+<div style="height: 900px; background: #0F1115; color: #E6E8EB; font-family: Inter, 'Noto Sans SC', system-ui, sans-serif; font-size: 14px; display: flex; flex-direction: column; overflow: hidden">
+<header style="display: flex; flex-direction: column; gap: 6px; padding: 12px 20px 0; background: #14171C; border-bottom: 1px solid #272C35">
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; min-width: 0">
+<button aria-label="返回会话列表" style="background: #1B1F26; border: 1px solid #272C35; color: #A3AAB4; border-radius: 6px; padding: 4px 10px; font-size: 13px">← 会话列表</button>
+<span style="color: #8A919C; font-size: 13px">pi / tinyparse</span>
+<h1 style="margin: 0; font-size: 18px; font-weight: 600; color: #E6E8EB">给表达式解析器加上幂运算</h1>
+<span style="display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 4px; background: #2A2117; color: #F2A65A; font-family: Inter, 'Noto Sans SC', system-ui, sans-serif; font-size: 12px; line-height: 18px; white-space: nowrap">未提交</span>
+</div>
+<div style="display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 8px 24px">
+<p style="margin: 0 0 9px; color: #A3AAB4; font-size: 13px">sonnet-5.5，第 4 回合起换成 gpt-6.2 · 12月10日 10:05–11:20 · 5 回合，在第 2 回合后分成 2 条路线 · 50 次工具调用（两条路线合计）· 改了 3 个文件 +38 −11</p>
+<nav aria-label="视图" style="display: flex; gap: 22px"><button style="background: none; border: none; border-bottom: 2px solid transparent; color: #A3AAB4; padding: 8px 2px 9px; font-size: 14px; font-weight: 400">概览<span style="color: #8A919C; font-family: 'JetBrains Mono', 'Noto Sans SC', ui-monospace, monospace; font-size: 11px; margin-left: 5px">1</span></button><button style="background: none; border: none; border-bottom: 2px solid #7AA7FF; color: #E6E8EB; padding: 8px 2px 9px; font-size: 14px; font-weight: 600">对话<span style="color: #8A919C; font-family: 'JetBrains Mono', 'Noto Sans SC', ui-monospace, monospace; font-size: 11px; margin-left: 5px">2</span></button><button style="background: none; border: none; border-bottom: 2px solid transparent; color: #A3AAB4; padding: 8px 2px 9px; font-size: 14px; font-weight: 400">改动<span style="color: #8A919C; font-family: 'JetBrains Mono', 'Noto Sans SC', ui-monospace, monospace; font-size: 11px; margin-left: 5px">3</span></button><button style="background: none; border: none; border-bottom: 2px solid transparent; color: #A3AAB4; padding: 8px 2px 9px; font-size: 14px; font-weight: 400">时间线<span style="color: #8A919C; font-family: 'JetBrains Mono', 'Noto Sans SC', ui-monospace, monospace; font-size: 11px; margin-left: 5px">4</span></button><button style="background: none; border: none; border-bottom: 2px solid transparent; color: #A3AAB4; padding: 8px 2px 9px; font-size: 14px; font-weight: 400">原文<span style="color: #8A919C; font-family: 'JetBrains Mono', 'Noto Sans SC', ui-monospace, monospace; font-size: 11px; margin-left: 5px">5</span></button></nav>
+</div>
+</header>
+<div style="flex: 1; display: flex; min-height: 0; overflow: hidden">
+<aside aria-label="目录" style="flex: 0 1 290px; min-width: 0; background: #14171C; border-right: 1px solid #272C35; display: flex; flex-direction: column; gap: 12px; padding: 14px 12px; overflow: hidden">
+<input aria-label="在这条会话里搜索" placeholder="在这条会话里搜索      /" style="background: #0F1115; border: 1px solid #272C35; border-radius: 7px; color: #E6E8EB; padding: 8px 10px; font-size: 13.5px">
+<div style="display: flex; flex-direction: column; gap: 7px">
+<span style="color: #A3AAB4; font-size: 12.5px">值得看的地方 · 按 n / p 逐个跳</span>
+<div style="display: flex; flex-wrap: wrap; gap: 6px"><button style="display: inline-flex; gap: 6px; background: #1C2840; color: #7AA7FF; border: 1px solid #272C35; border-radius: 999px; padding: 3px 10px; font-size: 12.5px">分叉<strong style="font-weight: 600">1</strong></button><button style="display: inline-flex; gap: 6px; background: #2B1A1C; color: #FF8A80; border: 1px solid #272C35; border-radius: 999px; padding: 3px 10px; font-size: 12.5px">测试失败<strong style="font-weight: 600">1</strong></button><button style="display: inline-flex; gap: 6px; background: #1B1F26; color: #A3AAB4; border: 1px solid #272C35; border-radius: 999px; padding: 3px 10px; font-size: 12.5px">换模型<strong style="font-weight: 600">1</strong></button></div>
+</div>
+<nav aria-label="回合" style="display: flex; flex-direction: column; gap: 2px">
+<a href="#" style="display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 7px; color: #E6E8EB; text-decoration: none; font-size: 14px; font-weight: 500"><span style="width: 22px; text-align: center; color: #A3AAB4">≡</span>会话概览</a>
+<a href="#" style="display: flex; gap: 10px; padding: 7px 10px 7px 10px; border-radius: 7px; background: transparent; color: #E6E8EB; text-decoration: none"><span style="flex: none; width: 22px; height: 22px; border-radius: 50%; background: #1B1F26; color: #A3AAB4; font-size: 12px; font-weight: 600; display: flex; align-items: center; justify-content: center">1</span><span style="display: flex; flex-direction: column; min-width: 0"><span style="font-size: 13.5px; line-height: 19px; font-weight: 400">加上 ^ 运算，右结合</span><span style="color: #8A919C; font-size: 12px">你 · 10:05 · 12 步</span></span></a>
+<a href="#" style="display: flex; gap: 10px; padding: 7px 10px 7px 10px; border-radius: 7px; background: transparent; color: #E6E8EB; text-decoration: none"><span style="flex: none; width: 22px; height: 22px; border-radius: 50%; background: #1B1F26; color: #A3AAB4; font-size: 12px; font-weight: 600; display: flex; align-items: center; justify-content: center">2</span><span style="display: flex; flex-direction: column; min-width: 0"><span style="font-size: 13.5px; line-height: 19px; font-weight: 400">2^3^2 应该是 512，不是 64</span><span style="color: #8A919C; font-size: 12px">你 · 10:21 · 8 步</span><span style="margin-top: 3px"><span style="display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 4px; background: #2B1A1C; color: #FF8A80; font-family: Inter, 'Noto Sans SC', system-ui, sans-serif; font-size: 12px; line-height: 18px; white-space: nowrap">测试失败 1 次</span></span></span></a>
+<div style="display: flex; align-items: center; gap: 8px; padding: 6px 10px 2px 42px; color: #7AA7FF; font-size: 12.5px">⑂ 在这里分成两条路线</div>
+<a href="#" style="display: flex; flex-direction: column; gap: 1px; margin-left: 20px; padding: 6px 10px; border-left: 1px dashed #272C35; color: #E6E8EB; text-decoration: none"><span style="font-size: 13px"><span style="color: #A3AAB4">路线 A · 已离开</span> · 改用 Pratt 解析重写</span><span style="color: #8A919C; font-size: 12px">9 步 · 有 pi 写的分支摘要</span></a>
+<a href="#" style="display: flex; flex-direction: column; gap: 1px; margin-left: 20px; padding: 6px 10px; border-left: 1px dashed #272C35; color: #E6E8EB; text-decoration: none"><span style="font-size: 13px"><span style="color: #7AA7FF">路线 B · 正在看</span> · 别重写，只改递归</span><span style="color: #8A919C; font-size: 12px">3 个回合 · 21 步</span></a>
+<a href="#" style="display: flex; gap: 10px; padding: 7px 10px 7px 30px; border-radius: 7px; background: #1C2840; color: #E6E8EB; text-decoration: none"><span style="flex: none; width: 22px; height: 22px; border-radius: 50%; background: #7AA7FF; color: #0F1115; font-size: 12px; font-weight: 600; display: flex; align-items: center; justify-content: center">3</span><span style="display: flex; flex-direction: column; min-width: 0"><span style="font-size: 13.5px; line-height: 19px; font-weight: 600">别重写，只改 parse_power</span><span style="color: #8A919C; font-size: 12px">你 · 10:42 · 6 步</span></span></a>
+<div style="display: flex; align-items: center; gap: 8px; padding: 4px 10px 4px 62px; color: #8A919C; font-size: 12px">10:51 换模型 sonnet-5.5 → gpt-6.2</div>
+<a href="#" style="display: flex; gap: 10px; padding: 7px 10px 7px 30px; border-radius: 7px; background: transparent; color: #E6E8EB; text-decoration: none"><span style="flex: none; width: 22px; height: 22px; border-radius: 50%; background: #1B1F26; color: #A3AAB4; font-size: 12px; font-weight: 600; display: flex; align-items: center; justify-content: center">4</span><span style="display: flex; flex-direction: column; min-width: 0"><span style="font-size: 13.5px; line-height: 19px; font-weight: 400">把错误信息也改清楚</span><span style="color: #8A919C; font-size: 12px">你 · 10:52 · 9 步</span></span></a>
+<a href="#" style="display: flex; gap: 10px; padding: 7px 10px 7px 30px; border-radius: 7px; background: transparent; color: #E6E8EB; text-decoration: none"><span style="flex: none; width: 22px; height: 22px; border-radius: 50%; background: #1B1F26; color: #A3AAB4; font-size: 12px; font-weight: 600; display: flex; align-items: center; justify-content: center">5</span><span style="display: flex; flex-direction: column; min-width: 0"><span style="font-size: 13.5px; line-height: 19px; font-weight: 400">跑一遍全部测试</span><span style="color: #8A919C; font-size: 12px">你 · 11:14 · 6 步</span></span></a>
+</nav>
+</aside>
+<main aria-label="对话" style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 10px; padding: 16px 24px; overflow: hidden">
+<div style="display: flex; flex-direction: column; gap: 4px; color: #A3AAB4; font-size: 13px; padding: 0 10px">
+<span>第 2 回合结束 · 10:29 · 回复：“2^3^2 现在得 64，因为 parse_power 是左结合的……”</span>
+</div>
+<section aria-label="分叉" style="border: 1px solid #7AA7FF; border-radius: 10px; background: #121A29; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap">
+<h2 style="margin: 0; font-size: 15px; font-weight: 600">⑂ 这里分叉了</h2>
+<span style="color: #A3AAB4; font-size: 13px">10:42 你回到第 2 回合之后重新提问（pi 的 /tree），会话里留下了两条路线</span>
+</div>
+<div style="display: flex; flex-wrap: wrap; gap: 12px">
+<div style="flex: 1 1 260px; min-width: 0; background: #14171C; border: 1px solid #272C35; border-radius: 8px; padding: 11px 13px; display: flex; flex-direction: column; gap: 6px">
+<span style="color: #A3AAB4; font-size: 12.5px">路线 A · 先走的，已离开</span>
+<span style="font-size: 14px; font-weight: 600">改用 Pratt 解析重写 parse_expr</span>
+<span style="color: #A3AAB4; font-size: 13px">9 步 · 改了 2 个文件 · 测试 41/44</span>
+<span style="color: #E6E8EB; font-size: 13px; line-height: 20px">“尝试用 Pratt 解析重写，幂运算对了，但三个旧测试挂了，改动面太大，放弃。” <span style="color: #8A919C">— pi 写的分支摘要</span></span>
+<a href="#" style="font-size: 13px">切到这条路线看</a>
+</div>
+<div style="flex: 1 1 260px; min-width: 0; background: #1C2840; border: 1px solid #7AA7FF; border-radius: 8px; padding: 11px 13px; display: flex; flex-direction: column; gap: 6px">
+<span style="color: #7AA7FF; font-size: 12.5px">路线 B · 正在看，也是最新的</span>
+<span style="font-size: 14px; font-weight: 600">别重写，只改 parse_power 的递归</span>
+<span style="color: #A3AAB4; font-size: 13px">3 个回合 · 21 步 · 测试 44/44</span>
+<span style="color: #A3AAB4; font-size: 13px">下面接着显示这条路线</span>
+</div>
+</div>
+</section>
+<div style="display: flex; align-items: baseline; gap: 12px; margin-top: 4px">
+<h2 style="margin: 0; font-size: 16px; font-weight: 600">第 3 回合</h2>
+<span style="color: #A3AAB4; font-size: 13px">路线 B · 你 · <span style="font-family: 'JetBrains Mono', 'Noto Sans SC', ui-monospace, monospace">10:42</span> · 6 步 · 7 分钟</span>
+</div>
+<div style="display: flex; gap: 12px; background: #1B1F26; border: 1px solid #272C35; border-radius: 10px; padding: 12px 14px">
+<span style="flex: none; color: #A3AAB4; font-size: 13px; padding-top: 2px">你</span>
+<p style="margin: 0; font-size: 15px; line-height: 24px">别重写。只改 <code style="font-family: 'JetBrains Mono', 'Noto Sans SC', ui-monospace, monospace; font-size: 13px; color: #CFD6E0; background: #1B1F26; padding: 0 4px; border-radius: 3px">parse_power</code>：右边递归调用自己，而不是调用 <code style="font-family: 'JetBrains Mono', 'Noto Sans SC', ui-monospace, monospace; font-size: 13px; color: #CFD6E0; background: #1B1F26; padding: 0 4px; border-radius: 3px">parse_unary</code>。</p>
+</div>
+<section style="border: 1px solid #272C35; border-radius: 8px; background: #14171C"><div style="display: flex; align-items: center; gap: 10px; padding: 7px 10px"><span style="color: #8A919C; width: 10px">▸</span><span style="font-size: 14px; font-weight: 600; white-space: nowrap">查看代码</span><span style="color: #A3AAB4; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">读 src/parser.rs，搜索 1 次</span><span style="margin-left: auto; color: #8A919C; font-size: 12.5px; white-space: nowrap">3 秒</span></div></section>
+<section style="border: 1px solid #272C35; border-radius: 8px; background: #14171C"><div style="display: flex; align-items: center; gap: 10px; padding: 7px 10px"><span style="color: #8A919C; width: 10px">▾</span><span style="font-size: 14px; font-weight: 600; white-space: nowrap">修改 src/parser.rs</span><span style="color: #A3AAB4; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">+3 −2</span><span style="margin-left: auto; color: #8A919C; font-size: 12.5px; white-space: nowrap">20 秒</span></div><div style="display: flex; flex-direction: column; padding: 0 0 4px 30px"><button style="display: flex; align-items: center; gap: 10px; background: #1C2840; border: none; border-radius: 6px; padding: 6px 10px; color: #E6E8EB; text-align: left; width: 100%"><span style="flex: none; width: 38px; text-align: center; border-radius: 4px; background: #2E2516; color: #F2C27A; font-size: 12px; line-height: 18px">改</span><span style="font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">src/parser.rs · parse_power</span><span style="margin-left: auto; color: #62D394; font-size: 12.5px; white-space: nowrap">+3 −2</span><span style="color: #8A919C; font-size: 12px; width: 40px; text-align: right"></span></button></div></section>
+<section style="border: 1px solid #272C35; border-radius: 8px; background: #14171C"><div style="display: flex; align-items: center; gap: 10px; padding: 7px 10px"><span style="color: #8A919C; width: 10px">▾</span><span style="font-size: 14px; font-weight: 600; white-space: nowrap">运行测试</span><span style="color: #A3AAB4; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis"></span><span style="margin-left: auto; color: #8A919C; font-size: 12.5px; white-space: nowrap">1 分钟</span></div><div style="display: flex; flex-direction: column; padding: 0 0 4px 30px"><button style="display: flex; align-items: center; gap: 10px; background: transparent; border: none; border-radius: 6px; padding: 6px 10px; color: #E6E8EB; text-align: left; width: 100%"><span style="flex: none; width: 38px; text-align: center; border-radius: 4px; background: #1E2A22; color: #9AD9B0; font-size: 12px; line-height: 18px">测试</span><span style="font-family: 'JetBrains Mono', 'Noto Sans SC', ui-monospace, monospace; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">cargo test power</span><span style="margin-left: auto; color: #62D394; font-size: 12.5px; white-space: nowrap">✓ 6 项</span><span style="color: #8A919C; font-size: 12px; width: 40px; text-align: right">38s</span></button><button style="display: flex; align-items: center; gap: 10px; background: transparent; border: none; border-radius: 6px; padding: 6px 10px; color: #E6E8EB; text-align: left; width: 100%"><span style="flex: none; width: 38px; text-align: center; border-radius: 4px; background: #1E2A22; color: #9AD9B0; font-size: 12px; line-height: 18px">测试</span><span style="font-family: 'JetBrains Mono', 'Noto Sans SC', ui-monospace, monospace; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">cargo test</span><span style="margin-left: auto; color: #62D394; font-size: 12.5px; white-space: nowrap">✓ 44 项</span><span style="color: #8A919C; font-size: 12px; width: 40px; text-align: right">51s</span></button><button style="display: flex; align-items: center; gap: 10px; background: transparent; border: none; border-radius: 6px; padding: 6px 10px; color: #E6E8EB; text-align: left; width: 100%"><span style="flex: none; width: 38px; text-align: center; border-radius: 4px; background: #1B1F26; color: #A3AAB4; font-size: 12px; line-height: 18px">命令</span><span style="font-family: 'JetBrains Mono', 'Noto Sans SC', ui-monospace, monospace; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">git diff --stat</span><span style="margin-left: auto; color: #62D394; font-size: 12.5px; white-space: nowrap">✓</span><span style="color: #8A919C; font-size: 12px; width: 40px; text-align: right">0.1s</span></button></div></section>
+<section style="border: 1px solid #272C35; border-radius: 8px; background: #14171C"><div style="display: flex; align-items: center; gap: 10px; padding: 7px 10px"><span style="color: #8A919C; width: 10px">▸</span><span style="font-size: 14px; font-weight: 600; white-space: nowrap">回复</span><span style="color: #A3AAB4; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">“改好了：2^3^2 = 512，44 项测试全部通过。”</span><span style="margin-left: auto; color: #8A919C; font-size: 12.5px; white-space: nowrap">10:49</span></div></section>
+<div style="display: flex; align-items: center; gap: 10px; color: #A3AAB4; font-size: 13px; padding: 0 10px"><span style="font-family: 'JetBrains Mono', 'Noto Sans SC', ui-monospace, monospace; color: #8A919C; font-size: 12px">10:51</span>换模型 sonnet-5.5 → gpt-6.2 · 思考强度 medium → high</div>
+<div style="display: flex; align-items: baseline; gap: 12px; margin-top: 4px">
+<h2 style="margin: 0; font-size: 16px; font-weight: 600">第 4 回合</h2>
+<span style="color: #A3AAB4; font-size: 13px">路线 B · 你 · <span style="font-family: 'JetBrains Mono', 'Noto Sans SC', ui-monospace, monospace">10:52</span> · 9 步 · gpt-6.2</span>
+</div>
+</main>
+<aside aria-label="步骤详情" style="flex: 0 1 450px; min-width: 0; background: #14171C; border-left: 1px solid #272C35; display: flex; flex-direction: column; gap: 14px; padding: 16px 18px; overflow: hidden">
+<div style="display: flex; justify-content: space-between"><span style="color: #8A919C; font-size: 12.5px">第 3 回合 · 第 3 步 · 路线 B</span>
+<button aria-label="关闭详情" style="background: none; border: none; color: #A3AAB4; font-size: 16px">×</button></div>
+<div style="display: flex; flex-direction: column; gap: 8px">
+<h3 style="margin: 0; font-size: 17px; font-weight: 600">改 src/parser.rs</h3>
+<div style="display: flex; flex-wrap: wrap; gap: 6px"><span style="display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 4px; background: #1B1F26; color: #A3AAB4; font-family: 'JetBrains Mono', 'Noto Sans SC', ui-monospace, monospace; font-size: 12px; line-height: 18px; white-space: nowrap">edit</span><span style="display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 4px; background: #16261D; color: #62D394; font-family: Inter, 'Noto Sans SC', system-ui, sans-serif; font-size: 12px; line-height: 18px; white-space: nowrap">+3 −2</span><span style="display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 4px; background: #16261D; color: #62D394; font-family: Inter, 'Noto Sans SC', system-ui, sans-serif; font-size: 12px; line-height: 18px; white-space: nowrap">✓ 已应用</span><span style="display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 4px; background: #1B1F26; color: #A3AAB4; font-family: 'JetBrains Mono', 'Noto Sans SC', ui-monospace, monospace; font-size: 12px; line-height: 18px; white-space: nowrap">10:44:02</span></div>
+</div>
+<div style="display: flex; gap: 8px; align-items: center">
+<div role="group" aria-label="显示方式" style="display: flex; gap: 2px; background: #0F1115; border: 1px solid #272C35; border-radius: 7px; padding: 2px"><button style="background: #1C2840; color: #E6E8EB; border: none; border-radius: 5px; padding: 4px 10px; font-size: 12.5px">差异</button><button style="background: transparent; color: #A3AAB4; border: none; border-radius: 5px; padding: 4px 10px; font-size: 12.5px">改前 / 改后</button><button style="background: transparent; color: #A3AAB4; border: none; border-radius: 5px; padding: 4px 10px; font-size: 12.5px">原始参数</button></div>
+<button style="margin-left: auto; background: #1B1F26; border: 1px solid #272C35; color: #E6E8EB; border-radius: 6px; padding: 4px 10px; font-size: 12.5px">复制 ▾</button>
+</div>
+<div style="background: #0F1115; border: 1px solid #272C35; border-radius: 7px; padding: 8px 0; font-family: 'JetBrains Mono', 'Noto Sans SC', ui-monospace, monospace; font-size: 12px; line-height: 20px; overflow-x: auto"><div style="white-space: pre; background: transparent; color: #A3AAB4; padding: 0 8px">      fn parse_power(&amp;mut self) -&gt; Result&lt;Expr&gt; {</div><div style="white-space: pre; background: transparent; color: #A3AAB4; padding: 0 8px">          let base = self.parse_unary()?;</div><div style="white-space: pre; background: transparent; color: #A3AAB4; padding: 0 8px">          if self.eat(Token::Caret) {</div><div style="white-space: pre; background: #2B1A1C; color: #FF8A80; padding: 0 8px">-             let exp = self.parse_unary()?;</div><div style="white-space: pre; background: #2B1A1C; color: #FF8A80; padding: 0 8px">-             return Ok(Expr::pow(base, exp));</div><div style="white-space: pre; background: #16261D; color: #62D394; padding: 0 8px">+             // 右结合：右边递归调用自己</div><div style="white-space: pre; background: #16261D; color: #62D394; padding: 0 8px">+             let exp = self.parse_power()?;</div><div style="white-space: pre; background: #16261D; color: #62D394; padding: 0 8px">+             return Ok(Expr::pow(base, exp));</div><div style="white-space: pre; background: transparent; color: #A3AAB4; padding: 0 8px">          }</div><div style="white-space: pre; background: transparent; color: #A3AAB4; padding: 0 8px">          Ok(base)</div><div style="white-space: pre; background: transparent; color: #A3AAB4; padding: 0 8px">      }</div></div>
+<p style="margin: 0; color: #A3AAB4; font-size: 13px; line-height: 20px">pi 的 edit 只记了 oldText 和 newText，差异由阅读器在本地算出；行号来自同一回合前面那次 read。</p>
+<div style="display: flex; flex-direction: column; gap: 4px; color: #A3AAB4; font-size: 12.5px">
+<span>原文位置</span>
+<span style="font-family: 'JetBrains Mono', 'Noto Sans SC', ui-monospace, monospace; color: #E6E8EB; font-size: 12px">2026-12-10T10-05_9b1e….jsonl · 第 58 行 · id 4f2a91c0</span>
+<a href="#" style="font-size: 13px">在原文里打开（按 o）</a>
+</div>
+</aside>
+</div>
+<footer style="display: flex; flex-wrap: wrap; gap: 18px; padding: 6px 20px; background: #14171C; border-top: 1px solid #272C35; color: #8A919C; font-size: 12px"><span><span style="font-family: 'JetBrains Mono', 'Noto Sans SC', ui-monospace, monospace; color: #A3AAB4">j k</span> 上下移动</span><span><span style="font-family: 'JetBrains Mono', 'Noto Sans SC', ui-monospace, monospace; color: #A3AAB4">Enter</span> 展开 / 看详情</span><span><span style="font-family: 'JetBrains Mono', 'Noto Sans SC', ui-monospace, monospace; color: #A3AAB4">n p</span> 下一个 / 上一个值得看的地方</span><span><span style="font-family: 'JetBrains Mono', 'Noto Sans SC', ui-monospace, monospace; color: #A3AAB4">1–5</span> 切换视图</span><span><span style="font-family: 'JetBrains Mono', 'Noto Sans SC', ui-monospace, monospace; color: #A3AAB4">/</span> 搜索</span><span><span style="font-family: 'JetBrains Mono', 'Noto Sans SC', ui-monospace, monospace; color: #A3AAB4">o</span> 看原文</span><span><span style="font-family: 'JetBrains Mono', 'Noto Sans SC', ui-monospace, monospace; color: #A3AAB4">Esc</span> 关闭详情</span><span><span style="font-family: 'JetBrains Mono', 'Noto Sans SC', ui-monospace, monospace; color: #A3AAB4">b</span> 切换路线</span></footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

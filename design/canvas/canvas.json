@@ -1,0 +1,556 @@
+{
+  "v": 3,
+  "createdOnFiles": {
+    "v": 1,
+    "at": "2026-12-11T07:34:53Z"
+  },
+  "title": "TrajScope 轨迹镜 · UI 设计",
+  "launch": {
+    "view": "canvas",
+    "page": "flow"
+  },
+  "pages": [
+    {
+      "id": "flow",
+      "name": "v0.3 完整链路"
+    },
+    {
+      "id": "reader",
+      "name": "会话阅读器 v0.2"
+    },
+    {
+      "id": "v01",
+      "name": "v0.1 搁置：方案 A–D"
+    }
+  ],
+  "boards": {
+    "Main.dc.html": {
+      "x": 0,
+      "y": 0,
+      "w": 1440,
+      "h": 900,
+      "title": "A 数据台 · GPUI 桌面版",
+      "expand": "fill",
+      "page": "v01"
+    },
+    "A-tui.dc.html": {
+      "x": 1520,
+      "y": 0,
+      "w": 1280,
+      "h": 800,
+      "title": "A 数据台 · 终端版",
+      "page": "v01"
+    },
+    "B-gpui.dc.html": {
+      "x": 0,
+      "y": 1300,
+      "w": 1440,
+      "h": 900,
+      "title": "B 剪辑台 · GPUI 桌面版",
+      "expand": "fill",
+      "page": "v01"
+    },
+    "B-tui.dc.html": {
+      "x": 1520,
+      "y": 1300,
+      "w": 1280,
+      "h": 800,
+      "title": "B 剪辑台 · 终端版（组对比模式）",
+      "page": "v01"
+    },
+    "C-gpui.dc.html": {
+      "x": 0,
+      "y": 2600,
+      "w": 1440,
+      "h": 940,
+      "title": "C 笔记本 · GPUI 桌面版",
+      "expand": "fill",
+      "page": "v01"
+    },
+    "C-tui.dc.html": {
+      "x": 1520,
+      "y": 2600,
+      "w": 1280,
+      "h": 800,
+      "title": "C 笔记本 · 终端版",
+      "page": "v01"
+    },
+    "D-gpui.dc.html": {
+      "x": 0,
+      "y": 3900,
+      "w": 1440,
+      "h": 900,
+      "title": "D 星图分诊 · GPUI 桌面版",
+      "expand": "fill",
+      "page": "v01"
+    },
+    "D-tui.dc.html": {
+      "x": 1520,
+      "y": 3900,
+      "w": 1280,
+      "h": 800,
+      "title": "D 星图分诊 · 终端版（分诊模式）",
+      "page": "v01"
+    },
+    "Reader-gpui.dc.html": {
+      "x": 0,
+      "y": 5200,
+      "w": 1440,
+      "h": 900,
+      "title": "共享 · 轨迹阅读器（四个方案共用）",
+      "expand": "fill",
+      "page": "v01"
+    },
+    "Session-gpui.dc.html": {
+      "x": 0,
+      "y": 0,
+      "w": 1440,
+      "h": 900,
+      "title": "对话视图 · 桌面版（第 2 回合，选中一次失败的测试）",
+      "expand": "fill",
+      "page": "reader"
+    },
+    "Overview-gpui.dc.html": {
+      "x": 1520,
+      "y": 0,
+      "w": 1440,
+      "h": 900,
+      "title": "概览 · 桌面版（打开会话后的第一页）",
+      "expand": "fill",
+      "page": "reader"
+    },
+    "Session-tui.dc.html": {
+      "x": 0,
+      "y": 1320,
+      "w": 1280,
+      "h": 800,
+      "title": "对话视图 · 终端版（同一状态）",
+      "page": "reader"
+    },
+    "Fold-options.dc.html": {
+      "x": 1360,
+      "y": 1320,
+      "w": 1440,
+      "h": 900,
+      "title": "已选甲：一个回合 31 步怎么折叠（甲 / 乙 / 丙 对比，留作记录）",
+      "page": "reader"
+    },
+    "Pi-gpui.dc.html": {
+      "x": 0,
+      "y": 2560,
+      "w": 1440,
+      "h": 900,
+      "title": "pi 会话 · 桌面版（分叉的两条路线、换模型、编辑的差异）",
+      "expand": "fill",
+      "page": "reader"
+    },
+    "Rollout-gpui.dc.html": {
+      "x": 0,
+      "y": 3800,
+      "w": 1440,
+      "h": 900,
+      "title": "带评分的 RL 轨迹 · 桌面版（一道题一个回合，按轮列出；选中一次被环境拒绝的编辑）",
+      "expand": "fill",
+      "page": "reader"
+    },
+    "LongTurn-gpui.dc.html": {
+      "x": 0,
+      "y": 5040,
+      "w": 1440,
+      "h": 900,
+      "title": "长回合按\"轮\"分组 · 桌面版（甲；64 步 19 段折成 7 轮，展开最后一轮和点开的一轮）",
+      "expand": "fill",
+      "page": "reader"
+    },
+    "Flow-Map.dc.html": {
+      "x": 0,
+      "y": 0,
+      "w": 1600,
+      "h": 880,
+      "title": "链路图：从主页开始，到各个功能",
+      "page": "flow",
+      "is_interactive": true
+    },
+    "Look-compare.dc.html": {
+      "x": 1680,
+      "y": 0,
+      "w": 1500,
+      "h": 960,
+      "title": "同一个长回合：v0.2、v0.3 浅色、v0.3 深色",
+      "page": "flow"
+    },
+    "Home-first.dc.html": {
+      "x": 0,
+      "y": 1340,
+      "w": 1440,
+      "h": 900,
+      "title": "第一次打开：找到的会话目录和索引进度",
+      "page": "flow",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Home.dc.html": {
+      "x": 1520,
+      "y": 1340,
+      "w": 1440,
+      "h": 900,
+      "title": "主页：接着看、最近的会话、数据集、这一周",
+      "page": "flow",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Sessions.dc.html": {
+      "x": 3040,
+      "y": 1340,
+      "w": 1440,
+      "h": 900,
+      "title": "会话：跨会话搜索\"时区\"",
+      "page": "flow",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Stats.dc.html": {
+      "x": 4560,
+      "y": 1340,
+      "w": 1440,
+      "h": 900,
+      "title": "统计：这一周花在哪",
+      "page": "flow",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Read-overview.dc.html": {
+      "x": 0,
+      "y": 2620,
+      "w": 1440,
+      "h": 900,
+      "title": "阅读器 · 概览",
+      "page": "flow",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Read-convo.dc.html": {
+      "x": 1520,
+      "y": 2620,
+      "w": 1440,
+      "h": 900,
+      "title": "阅读器 · 对话（长回合按轮折叠）",
+      "page": "flow",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Read-step.dc.html": {
+      "x": 3040,
+      "y": 2620,
+      "w": 1440,
+      "h": 900,
+      "title": "阅读器 · 选中一次失败的测试",
+      "page": "flow",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Read-changes.dc.html": {
+      "x": 4560,
+      "y": 2620,
+      "w": 1440,
+      "h": 900,
+      "title": "阅读器 · 改动",
+      "page": "flow",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Read-timeline.dc.html": {
+      "x": 6080,
+      "y": 2620,
+      "w": 1440,
+      "h": 900,
+      "title": "阅读器 · 时间线",
+      "page": "flow",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Read-raw.dc.html": {
+      "x": 7600,
+      "y": 2620,
+      "w": 1440,
+      "h": 900,
+      "title": "阅读器 · 原文",
+      "page": "flow",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Data-open.dc.html": {
+      "x": 0,
+      "y": 3900,
+      "w": 1440,
+      "h": 900,
+      "title": "打开数据集",
+      "page": "flow",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Data-tasks.dc.html": {
+      "x": 1520,
+      "y": 3900,
+      "w": 1440,
+      "h": 900,
+      "title": "题目表（筛\"有对有错\"）",
+      "page": "flow",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Data-group.dc.html": {
+      "x": 3040,
+      "y": 3900,
+      "w": 1440,
+      "h": 900,
+      "title": "一道题的 4 条采样",
+      "page": "flow",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Data-rollout.dc.html": {
+      "x": 4560,
+      "y": 3900,
+      "w": 1440,
+      "h": 900,
+      "title": "读一条采样：选中一次被拒绝的编辑",
+      "page": "flow",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Data-judge.dc.html": {
+      "x": 6080,
+      "y": 3900,
+      "w": 1440,
+      "h": 900,
+      "title": "判定列：先校准，再对全部运行",
+      "page": "flow",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Settings.dc.html": {
+      "x": 0,
+      "y": 5180,
+      "w": 1440,
+      "h": 900,
+      "title": "设置 · 模型（API key）",
+      "page": "flow",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Ask-send.dc.html": {
+      "x": 1520,
+      "y": 5180,
+      "w": 1440,
+      "h": 900,
+      "title": "发送前的清单",
+      "page": "flow",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Ask-answer.dc.html": {
+      "x": 3040,
+      "y": 5180,
+      "w": 1440,
+      "h": 900,
+      "title": "问这条会话",
+      "page": "flow",
+      "expand": "fill",
+      "is_interactive": true
+    }
+  },
+  "order": [
+    "Main.dc.html",
+    "A-tui.dc.html",
+    "B-gpui.dc.html",
+    "B-tui.dc.html",
+    "C-gpui.dc.html",
+    "C-tui.dc.html",
+    "D-gpui.dc.html",
+    "D-tui.dc.html",
+    "Reader-gpui.dc.html",
+    "Session-gpui.dc.html",
+    "Overview-gpui.dc.html",
+    "Session-tui.dc.html",
+    "Fold-options.dc.html",
+    "Pi-gpui.dc.html",
+    "Rollout-gpui.dc.html",
+    "LongTurn-gpui.dc.html",
+    "Flow-Map.dc.html",
+    "Look-compare.dc.html",
+    "Home-first.dc.html",
+    "Home.dc.html",
+    "Sessions.dc.html",
+    "Stats.dc.html",
+    "Read-overview.dc.html",
+    "Read-convo.dc.html",
+    "Read-step.dc.html",
+    "Read-changes.dc.html",
+    "Read-timeline.dc.html",
+    "Read-raw.dc.html",
+    "Data-open.dc.html",
+    "Data-tasks.dc.html",
+    "Data-group.dc.html",
+    "Data-rollout.dc.html",
+    "Data-judge.dc.html",
+    "Settings.dc.html",
+    "Ask-send.dc.html",
+    "Ask-answer.dc.html"
+  ],
+  "notes": {
+    "rowA": {
+      "x": 0,
+      "y": -300,
+      "text": "A 数据台 Grid — 表格优先：轨迹是行，特征是列，像 pandas 一样切片",
+      "kind": "title1",
+      "maxW": 2800,
+      "page": "v01"
+    },
+    "rowB": {
+      "x": 0,
+      "y": 1000,
+      "text": "B 剪辑台 Reel — 时间线优先：轨迹是泳道，对齐、回放、组对比",
+      "kind": "title1",
+      "maxW": 2800,
+      "page": "v01"
+    },
+    "rowC": {
+      "x": 0,
+      "y": 2300,
+      "text": "C 笔记本 Notebook — 分析流程优先：一次分析是一串可复现的单元",
+      "kind": "title1",
+      "maxW": 2800,
+      "page": "v01"
+    },
+    "rowD": {
+      "x": 0,
+      "y": 3600,
+      "text": "D 星图分诊 Atlas — 全景到分诊：先看地图，圈出一簇，逐条标注",
+      "kind": "title1",
+      "maxW": 2800,
+      "page": "v01"
+    },
+    "synthetic": {
+      "x": 2900,
+      "y": 0,
+      "w": 320,
+      "text": "样稿中的任务、数字、路径全部是合成数据，不来自任何真实会话。四个方案共用同一个核心、同一个阅读器（最下面一行）和同一套快捷键。",
+      "fill": "gray",
+      "page": "v01"
+    },
+    "shelved": {
+      "x": 2900,
+      "y": 520,
+      "w": 320,
+      "page": "v01",
+      "fill": "orange",
+      "text": "2026-12-12 起搁置。这四个方案都从 RL 语料出发，单独读一条 Claude Code 或 pi 会话时不够清楚。2026-12-12 定了两个场景都是主场景：数据集的题目列表跟阅读器一起做，组对比和统计接着做，都按阅读器的写法重画，不沿用 A–D。"
+    },
+    "readerTitle": {
+      "x": 0,
+      "y": -300,
+      "page": "reader",
+      "kind": "title1",
+      "maxW": 2960,
+      "text": "会话阅读器 v0.2 — 打开一条会话：读懂它，找到出问题的那一步，看清输入输出，再回到原文"
+    },
+    "readerSynthetic": {
+      "x": 3040,
+      "y": 0,
+      "w": 320,
+      "page": "reader",
+      "fill": "gray",
+      "text": "样稿里的会话、命令、路径、数字都是合成的，形状参照本机 Claude Code 会话的统计：约 8 次提问、每回合十几到几十次工具调用、子代理、压缩、中断、长时间离开。"
+    },
+    "piSource": {
+      "x": 1520,
+      "y": 2560,
+      "w": 340,
+      "page": "reader",
+      "fill": "blue",
+      "text": "pi 的格式依据官方文档，以及 HF 上公开数据集 MaxDevv/real-pi-coding-agent-traces-sessions 里 15 个会话的结构统计（只数记录类型，没读内容）。这 15 个会话里只有 1 个有分叉，bash 调用都没有说明字段，所以行标题直接用命令本身。本机没有 pi 数据。"
+    },
+    "rlSource": {
+      "x": 1520,
+      "y": 3800,
+      "w": 380,
+      "page": "reader",
+      "fill": "blue",
+      "text": "这条 RL 轨迹是虚构的，只套用了 HF 公开数据集样本里见到的模式：nebius/SWE-agent-trajectories 的一行里，24 次编辑有 15 次被环境的 lint 检查拒绝，以 submitted (exit_context) 结束，补丁里带着 reproduce.py，评测 5 项失败；SWE-Gym/OpenHands-Sampled-Trajectories 的一行里，同一个调用原样发了 6 次，最后是空提交。“同组”那一行参照 OpenHands/CodeScout_Training_Rollouts：查的那道题在同一步有 4 条采样，在文件里是分散的。这块画的是 SWE 修复类轨迹（反复改、反复测）；CodeScout 那种只读、十几步就结束的定位任务没画，那时目录直接列调用。有的数据集（sweagent/iter2-rl-rollouts）没有训练步和组信息，那时这一行只按题目归组，或者不显示。时间线标成无数据，因为这类数据没有逐步时间。"
+    },
+    "longTurn": {
+      "x": 1520,
+      "y": 5040,
+      "w": 380,
+      "page": "reader",
+      "fill": "blue",
+      "text": "轮：每次构建、测试或检查之后收一轮，子代理也单独收一轮。回合超过 12 段才加这一层（本机 131 个会话里，89 个 10 步以上的回合有 21 个超过）。\n\n默认只展开最后一轮和你点开或选中步骤所在的轮；失败写在轮的标题上，不靠展开来提示。\n\n按 v 切成逐条列出（乙）。数据是编的。"
+    },
+    "flowTitle": {
+      "x": 0,
+      "y": -300,
+      "page": "flow",
+      "kind": "title1",
+      "maxW": 3200,
+      "text": "v0.3 完整链路 — 从主页开始，开发者读本机会话，研究员读数据集，两条线在阅读器汇合"
+    },
+    "rowDev": {
+      "x": 0,
+      "y": 1080,
+      "page": "flow",
+      "kind": "title1",
+      "maxW": 5960,
+      "text": "开发者：打开应用、找会话、看花费"
+    },
+    "rowRead": {
+      "x": 0,
+      "y": 2360,
+      "page": "flow",
+      "kind": "title1",
+      "maxW": 8960,
+      "text": "读一条会话：概览、对话、一步、改动、时间线、原文"
+    },
+    "rowData": {
+      "x": 0,
+      "y": 3640,
+      "page": "flow",
+      "kind": "title1",
+      "maxW": 7440,
+      "text": "研究员：打开数据集、按题看采样、判定列"
+    },
+    "rowLLM": {
+      "x": 0,
+      "y": 4920,
+      "page": "flow",
+      "kind": "title1",
+      "maxW": 4400,
+      "text": "LLM：填 key、发送前确认、问这条会话"
+    },
+    "flowSynthetic": {
+      "x": 3260,
+      "y": 0,
+      "w": 360,
+      "page": "flow",
+      "fill": "gray",
+      "text": "样稿里的会话、项目、数据集和数字都是编的；example-lab/... 是虚构的数据集名。画板里的行和按钮大多是链接，在播放模式里可以沿着链路点过去。"
+    },
+    "flowLook": {
+      "x": 3260,
+      "y": 520,
+      "w": 360,
+      "page": "flow",
+      "fill": "blue",
+      "text": "样式的上限（03 §12.1）：正文 15px；一行只放标题和最多一个事实；用留白和细线分组，不给每行加框；蓝色表示选中，红色只表示失败；放不下就少放，不缩字号。2026-12-12 定：这个密度可以，默认浅色，支持深色，以后考虑支持主题（只换颜色和字体）。"
+    },
+    "readerSuperseded": {
+      "x": 3040,
+      "y": 520,
+      "w": 320,
+      "page": "reader",
+      "fill": "orange",
+      "text": "2026-12-12：样式在 v0.3 改了（更松，默认浅色），整条链路见\"v0.3 完整链路\"页。这一页的规则仍然有效，只是画法旧了。"
+    }
+  },
+  "designSystems": []
+}

@@ -1,0 +1,10 @@
+{
+  "name": "scriptc-bridge-spike",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "scriptc build spawn.ts -o spawn && scriptc build sock.ts -o sock && scriptc build tuispawn.ts -o tuispawn"
+  },
+  "dependencies": { "tui": "0.4.1" },
+  "devDependencies": { "scriptc": "0.5.2" }
+}

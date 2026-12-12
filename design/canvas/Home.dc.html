@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>主页</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Noto+Sans+SC:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#FAF9F7}
+a{color:#2D59B5;text-decoration:none}a:hover{color:#234894}
+button{font:inherit;cursor:pointer}
+input{font:inherit}
+
+</style>
+</helmet>
+<div style="min-height: 900px; height: 900px; display: flex; flex-direction: column; background: #FAF9F7; color: #1D1C1A; font-family: Inter, 'Noto Sans SC', 'PingFang SC', system-ui, sans-serif; font-size: 15px; line-height: 1.6; overflow: hidden"><div style="flex: 1; display: flex; min-height: 0">
+<nav aria-label="主导航" style="flex: none; width: 220px; background: #F2F0EC; display: flex; flex-direction: column; padding: 20px 12px; gap: 4px">
+<div style="display: flex; align-items: baseline; gap: 8px; padding: 0 12px 20px"><span style="font-size: 16px; font-weight: 600">TrajScope</span><span style="font-size: 13px; color: #6F6A62">轨迹镜</span></div>
+<a href="Home.dc.html" style="display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 12px; border-radius: 8px; background: #E9EEF8; color: #1D1C1A; font-weight: 500; text-decoration: none"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#1D1C1A" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="flex: none"><path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/></svg>主页</a><a href="Sessions.dc.html" style="display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 12px; border-radius: 8px; background: transparent; color: #57534C; font-weight: 400; text-decoration: none"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#6F6A62" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="flex: none"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>会话</a><a href="Data-tasks.dc.html" style="display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 12px; border-radius: 8px; background: transparent; color: #57534C; font-weight: 400; text-decoration: none"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#6F6A62" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="flex: none"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v12c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3"/></svg>数据集</a><a href="Stats.dc.html" style="display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 12px; border-radius: 8px; background: transparent; color: #57534C; font-weight: 400; text-decoration: none"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#6F6A62" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="flex: none"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>统计</a>
+<div style="flex: 1"></div>
+<a href="Settings.dc.html" style="display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 12px; border-radius: 8px; background: transparent; color: #57534C; text-decoration: none"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#6F6A62" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="flex: none"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>设置</a>
+</nav>
+<main style="flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden">
+
+<div style="flex: 1; min-height: 0; overflow: hidden; display: flex; justify-content: center"><div style="width: 100%; max-width: 1120px; padding: 40px 56px; box-sizing: border-box; display: flex; flex-direction: column; gap: 32px"><label style="display: flex; align-items: center; gap: 10px; height: 48px; padding: 0 14px; border: 1px solid #D3CDC3; border-radius: 10px; background: #FFFFFF"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#6F6A62" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="flex: none"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input aria-label="搜索会话、命令、文件名，或数据集" placeholder="搜索会话、命令、文件名，或数据集" style="flex: 1; min-width: 0; border: none; outline: none; background: transparent; color: #1D1C1A; font-size: 16px"><kbd style="font-family: 'JetBrains Mono', 'Noto Sans SC', ui-monospace, monospace; font-size: 12px; color: #57534C; border: 1px solid #D3CDC3; border-bottom-width: 2px; border-radius: 5px; padding: 0 5px; line-height: 18px">/</kbd></label>
+<a href="Read-convo.dc.html" style="display: flex; align-items: center; gap: 20px; padding: 20px 24px; border-radius: 12px; background: #FFFFFF; border: 1px solid #E6E2DB; color: #1D1C1A; text-decoration: none">
+<div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px">
+<span style="font-size: 13px; color: #6F6A62">接着看</span>
+<span style="font-size: 18px; font-weight: 500">导入改成后台任务队列</span>
+<span style="color: #57534C">读到第 3 回合的第 5 轮</span>
+</div>
+<span style="display: inline-flex; align-items: center; gap: 6px; color: #2D59B5; font-weight: 500">继续<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#2D59B5" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="flex: none"><path d="M9 6l6 6-6 6"/></svg></span>
+</a>
+<div style="display: flex; gap: 56px; align-items: flex-start">
+<section style="flex: 2; min-width: 0; display: flex; flex-direction: column; gap: 6px">
+<div style="display: flex; align-items: baseline; justify-content: space-between"><h2 style="margin: 0; font-size: 13px; font-weight: 500; color: #6F6A62; letter-spacing: 0">最近的会话</h2><a href="Sessions.dc.html" style="font-size: 13px">全部</a></div>
+<div style="display: flex; flex-direction: column"><a href="Read-convo.dc.html" style="display: flex; align-items: center; gap: 14px; min-height: 56px; padding: 8px 0; border-bottom: 1px solid #E6E2DB; color: #1D1C1A; text-decoration: none"><span aria-hidden="true" style="flex: none; width: 8px; height: 8px; border-radius: 50%; background: #2D59B5; box-shadow: 0 0 0 4px #E9EEF8"></span><span style="flex: 1; min-width: 0; display: flex; flex-direction: column"><span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis">给导出接口加分页</span><span style="font-size: 13.5px; color: #6F6A62; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">正在运行 · 运行测试，第 41 步</span></span><span style="flex: none; color: #6F6A62; font-size: 13.5px">刚刚</span></a><a href="Read-convo.dc.html" style="display: flex; align-items: center; gap: 14px; min-height: 56px; padding: 8px 0; border-bottom: 1px solid #E6E2DB; color: #1D1C1A; text-decoration: none"><span style="flex: 1; min-width: 0; display: flex; flex-direction: column"><span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis">导入改成后台任务队列</span><span style="font-size: 13.5px; color: #6F6A62; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">ledger-api</span></span><span style="flex: none; color: #6F6A62; font-size: 13.5px">今天 11:31</span></a><a href="Read-convo.dc.html" style="display: flex; align-items: center; gap: 14px; min-height: 56px; padding: 8px 0; border-bottom: 1px solid #E6E2DB; color: #1D1C1A; text-decoration: none"><span style="flex: 1; min-width: 0; display: flex; flex-direction: column"><span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis">修复 CSV 导入的时区错位</span><span style="font-size: 13.5px; color: #6F6A62; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">ledger-api</span></span><span style="flex: none; color: #6F6A62; font-size: 13.5px">昨天</span></a><a href="Read-convo.dc.html" style="display: flex; align-items: center; gap: 14px; min-height: 56px; padding: 8px 0; border-bottom: 1px solid #E6E2DB; color: #1D1C1A; text-decoration: none"><span style="flex: 1; min-width: 0; display: flex; flex-direction: column"><span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis">升级到 tokio 1.48</span><span style="font-size: 13.5px; color: #6F6A62; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">infra-scripts</span></span><span style="flex: none; display: inline-flex"><span aria-hidden="true" style="flex: none; width: 7px; height: 7px; border-radius: 50%; background: #B23A25; display: inline-block"></span></span><span style="flex: none; color: #6F6A62; font-size: 13.5px">昨天</span></a><a href="Read-convo.dc.html" style="display: flex; align-items: center; gap: 14px; min-height: 56px; padding: 8px 0; border-bottom: 1px solid #E6E2DB; color: #1D1C1A; text-decoration: none"><span style="flex: 1; min-width: 0; display: flex; flex-direction: column"><span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis">登录页加记住我</span><span style="font-size: 13.5px; color: #6F6A62; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">web-console</span></span><span style="flex: none; color: #6F6A62; font-size: 13.5px">12月9日</span></a><a href="Read-convo.dc.html" style="display: flex; align-items: center; gap: 14px; min-height: 56px; padding: 8px 0; border-bottom: 1px solid #E6E2DB; color: #1D1C1A; text-decoration: none"><span style="flex: 1; min-width: 0; display: flex; flex-direction: column"><span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis">整理 CI 缓存</span><span style="font-size: 13.5px; color: #6F6A62; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">infra-scripts</span></span><span style="flex: none; color: #6F6A62; font-size: 13.5px">12月8日</span></a></div>
+</section>
+<div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 40px">
+<section style="display: flex; flex-direction: column; gap: 6px">
+<div style="display: flex; align-items: baseline; justify-content: space-between"><h2 style="margin: 0; font-size: 13px; font-weight: 500; color: #6F6A62; letter-spacing: 0">数据集</h2><a href="Data-open.dc.html" style="font-size: 13px; display: inline-flex; align-items: center; gap: 4px"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2D59B5" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="flex: none"><path d="M12 5v14M5 12h14"/></svg>打开</a></div>
+<div style="display: flex; flex-direction: column"><a href="Data-tasks.dc.html" style="display: flex; align-items: center; gap: 14px; min-height: 56px; padding: 8px 0; border-bottom: 1px solid #E6E2DB; color: #1D1C1A; text-decoration: none"><span style="flex: 1; min-width: 0; display: flex; flex-direction: column"><span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis">example-lab/swe-fix-rollouts</span><span style="font-size: 13.5px; color: #6F6A62; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">1,200 道题 · 每题 4 条采样</span></span><span style="flex: none; color: #6F6A62; font-size: 13.5px"></span></a><a href="#" style="display: flex; align-items: center; gap: 14px; min-height: 56px; padding: 8px 0; border-bottom: 1px solid #E6E2DB; color: #1D1C1A; text-decoration: none"><span style="flex: 1; min-width: 0; display: flex; flex-direction: column"><span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis">example-lab/terminal-evals</span><span style="font-size: 13.5px; color: #6F6A62; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">下载中 · 还剩 1.2 GB</span></span><span style="flex: none; color: #6F6A62; font-size: 13.5px">38%</span></a></div>
+</section>
+<section style="display: flex; flex-direction: column; gap: 12px"><h2 style="margin: 0; font-size: 13px; font-weight: 500; color: #6F6A62; letter-spacing: 0">这一周</h2><a href="Stats.dc.html" style="display: flex; flex-direction: column; gap: 10px; color: #1D1C1A; text-decoration: none">
+<div style="display: flex; gap: 28px">
+<div><div style="font-size: 26px; font-weight: 600">41</div><div style="font-size: 13px; color: #6F6A62">个会话</div></div>
+<div><div style="font-size: 26px; font-weight: 600">18 小时</div><div style="font-size: 13px; color: #6F6A62">运行</div></div>
+<div><div style="font-size: 26px; font-weight: 600">$63</div><div style="font-size: 13px; color: #6F6A62">花费</div></div>
+</div>
+<span style="display: inline-flex; align-items: center; gap: 4px; color: #2D59B5; font-size: 14px">看统计<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2D59B5" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="flex: none"><path d="M9 6l6 6-6 6"/></svg></span>
+</a></section>
+</div>
+</div></div></div>
+</main>
+</div></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

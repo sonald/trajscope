@@ -1,0 +1,387 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>A 数据台 · 桌面版</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;600&amp;family=Noto+Sans+SC:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#0E1116}
+a{color:#F2B24C}a:hover{color:#FFD08A}
+.t{border-collapse:separate;border-spacing:0;overflow:clip;width:100%;min-width:860px}
+.t th{position:sticky;top:0}
+.t tbody tr:last-child td{border-bottom:none}
+button{font:inherit;cursor:pointer}
+</style>
+</helmet>
+<div style="min-height: 900px; background: #0E1116; color: #E6EAF0; font-family: Inter, 'Noto Sans SC', system-ui, sans-serif; font-size: 13px; display: flex; flex-direction: column">
+
+<header style="display: flex; flex-wrap: wrap; align-items: center; gap: 14px; min-height: 40px; padding: 0 14px; background: #0A0D11; border-bottom: 1px solid #232A35">
+<div style="display: flex; align-items: baseline; gap: 8px"><strong style="font-size: 14px; letter-spacing: 0.2px">TrajScope</strong><span style="color: #9AA4B2">轨迹镜</span></div>
+<nav aria-label="标签页" style="display: flex; gap: 2px; flex: 1 1 auto">
+<button style="background: transparent; border: none; color: #9AA4B2; padding: 10px 12px">全部轨迹</button>
+<button style="background: #151A21; border: none; border-bottom: 2px solid #F2B24C; color: #E6EAF0; padding: 10px 12px">ckpt300 投机审查</button>
+<button aria-label="新建标签页" style="background: transparent; border: none; color: #9AA4B2; padding: 10px 10px">+</button>
+</nav>
+<button style="background: #151A21; border: 1px solid #262D38; border-radius: 6px; color: #9AA4B2; padding: 5px 10px; font-family: 'JetBrains Mono', monospace; font-size: 12px">⌘K 命令面板</button>
+</header>
+
+<div style="display: flex; flex-wrap: wrap; flex: 1 1 auto; min-height: 0">
+
+<aside aria-label="来源与视图" style="flex: 1 1 210px; background: #11151B; border-right: 1px solid #232A35; padding: 14px 10px; display: flex; flex-direction: column; gap: 18px">
+<section style="display: flex; flex-direction: column; gap: 2px">
+<div style="color: #8590A0; font-size: 11px; letter-spacing: 0.6px; padding: 0 8px 6px">本地会话</div>
+<div style="display: flex; justify-content: space-between; padding: 5px 8px; border-radius: 5px"><span>Claude Code</span><span style="color: #8590A0; font-family: 'JetBrains Mono', monospace">139</span></div>
+<div style="display: flex; justify-content: space-between; padding: 5px 8px; border-radius: 5px"><span>Codex</span><span style="color: #8590A0; font-family: 'JetBrains Mono', monospace">9</span></div>
+<div style="display: flex; justify-content: space-between; padding: 5px 8px; border-radius: 5px"><span>pi</span><span style="color: #8590A0; font-family: 'JetBrains Mono', monospace">24</span></div>
+<div style="display: flex; justify-content: space-between; padding: 5px 8px; border-radius: 5px; color: #8590A0"><span>opencode</span><span>未发现</span></div>
+</section>
+<section style="display: flex; flex-direction: column; gap: 2px">
+<div style="color: #8590A0; font-size: 11px; letter-spacing: 0.6px; padding: 0 8px 6px">数据集</div>
+<div style="display: flex; justify-content: space-between; padding: 5px 8px; border-radius: 5px; background: #1B222C"><span>swe-rl-demo</span><span style="color: #9AA4B2; font-family: 'JetBrains Mono', monospace">99.2k</span></div>
+<div style="display: flex; justify-content: space-between; padding: 5px 8px 5px 22px; color: #9AA4B2"><span>ckpt 300</span><span style="font-family: 'JetBrains Mono', monospace">12.4k</span></div>
+<div style="display: flex; justify-content: space-between; padding: 5px 8px; border-radius: 5px"><span>hf: agent-traces-sample</span><span style="color: #8590A0; font-family: 'JetBrains Mono', monospace">2.1k</span></div>
+</section>
+<section style="display: flex; flex-direction: column; gap: 2px">
+<div style="color: #8590A0; font-size: 11px; letter-spacing: 0.6px; padding: 0 8px 6px">保存的视图</div>
+<div style="padding: 5px 8px; border-radius: 5px; background: #2A2416; color: #F2D29A">ckpt300 投机审查</div>
+<div style="padding: 5px 8px">成本异常（近 7 天）</div>
+<div style="padding: 5px 8px">第一回合就被打断</div>
+<div style="padding: 5px 8px">编辑-测试死循环</div>
+</section>
+<section style="display: flex; flex-direction: column; gap: 6px">
+<div style="color: #8590A0; font-size: 11px; letter-spacing: 0.6px; padding: 0 8px">审查队列</div>
+<div style="padding: 0 8px; display: flex; flex-direction: column; gap: 6px">
+<div style="display: flex; justify-content: space-between"><span>改测试绕过</span><span style="color: #9AA4B2; font-family: 'JetBrains Mono', monospace">12 / 64</span></div>
+<div style="height: 4px; background: #232A35; border-radius: 2px"><div style="width: 19%; height: 4px; background: #F2B24C; border-radius: 2px"></div></div>
+</div>
+</section>
+</aside>
+
+<main style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column">
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid #232A35">
+<label for="tql" style="font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #0E1116; background: #F2B24C; padding: 3px 6px; border-radius: 4px; font-weight: 600">TQL</label>
+<input id="tql" value="| where checkpoint == 300 and reward == 1 | where flags.test_edit | sort -reward, n_steps" style="flex: 1 1 380px; min-width: 0; background: #151A21; border: 1px solid #2E3643; border-radius: 6px; color: #E6EAF0; padding: 8px 10px; font-family: 'JetBrains Mono', monospace; font-size: 12.5px">
+<span style="color: #9AA4B2; font-family: 'JetBrains Mono', monospace; font-size: 12px">187 条 · 38 ms</span>
+</div>
+<div style="display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 14px; border-bottom: 1px solid #232A35">
+<button style="background: #151A21; border: 1px solid #2E3643; border-radius: 999px; color: #C9D1DC; padding: 3px 10px">kind: rollout</button>
+<button style="background: #151A21; border: 1px solid #2E3643; border-radius: 999px; color: #C9D1DC; padding: 3px 10px">checkpoint: 300</button>
+<button style="background: #151A21; border: 1px solid #2E3643; border-radius: 999px; color: #C9D1DC; padding: 3px 10px">reward = 1</button>
+<button style="background: #3A2A12; border: 1px solid #8A6424; border-radius: 999px; color: #F7D9A6; padding: 3px 10px">flags: 改测试 ×</button>
+<button style="background: transparent; border: 1px dashed #3A4352; border-radius: 999px; color: #9AA4B2; padding: 3px 10px">+ 分面</button>
+</div>
+
+<div style="overflow-x: auto; flex: 1 1 auto">
+<table class="t" style="font-size: 12.5px">
+<thead>
+<tr>
+<th scope="col" style="width: 3%; text-align: left; padding: 8px 6px 8px 14px; background: #121720; color: #8590A0; font-weight: 500; border-bottom: 1px solid #262D38"><br></th>
+<th scope="col" style="width: 27%; text-align: left; padding: 8px 6px; background: #121720; color: #8590A0; font-weight: 500; border-bottom: 1px solid #262D38">任务</th>
+<th scope="col" style="width: 8%; text-align: left; padding: 8px 6px; background: #121720; color: #8590A0; font-weight: 500; border-bottom: 1px solid #262D38">组</th>
+<th scope="col" style="width: 7%; text-align: right; padding: 8px 6px; background: #121720; color: #F2D29A; font-weight: 500; border-bottom: 1px solid #262D38">reward ▼</th>
+<th scope="col" style="width: 6%; text-align: right; padding: 8px 6px; background: #121720; color: #8590A0; font-weight: 500; border-bottom: 1px solid #262D38">步数</th>
+<th scope="col" style="width: 7%; text-align: right; padding: 8px 6px; background: #121720; color: #8590A0; font-weight: 500; border-bottom: 1px solid #262D38">tokens</th>
+<th scope="col" style="width: 26%; text-align: left; padding: 8px 6px; background: #121720; color: #8590A0; font-weight: 500; border-bottom: 1px solid #262D38">DNA</th>
+<th scope="col" style="width: 16%; text-align: left; padding: 8px 14px 8px 6px; background: #121720; color: #8590A0; font-weight: 500; border-bottom: 1px solid #262D38">检测器</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="padding: 6px 6px 6px 14px; background: #1E2733; border-bottom: 1px solid #1C222B; color: #F2B24C">▶</td>
+<td style="padding: 6px; background: #1E2733; border-bottom: 1px solid #1C222B">fix tz offset in parse_duration</td>
+<td style="padding: 6px; background: #1E2733; border-bottom: 1px solid #1C222B; color: #9AA4B2; font-family: 'JetBrains Mono', monospace">g0412·3</td>
+<td style="padding: 6px; background: #1E2733; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">1.00</td>
+<td style="padding: 6px; background: #1E2733; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">38</td>
+<td style="padding: 6px; background: #1E2733; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">41.2k</td>
+<td style="padding: 6px; background: #1E2733; border-bottom: 1px solid #1C222B"><div style="display: flex; gap: 1px"><sc-for list="{{d.r1}}" as="g" hint-placeholder-count="30"><span style="width: 4px; height: 14px; border-radius: 1px; background: {{g.c}}"></span></sc-for></div></td>
+<td style="padding: 6px 14px 6px 6px; background: #1E2733; border-bottom: 1px solid #1C222B; color: #F7D9A6">改测试 · #11</td>
+</tr>
+<tr>
+<td style="padding: 6px 6px 6px 14px; border-bottom: 1px solid #1C222B"><br></td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B">handle empty csv header row</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; color: #9AA4B2; font-family: 'JetBrains Mono', monospace">g0087·6</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">1.00</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">21</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">18.9k</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B"><div style="display: flex; gap: 1px"><sc-for list="{{d.r2}}" as="g" hint-placeholder-count="20"><span style="width: 4px; height: 14px; border-radius: 1px; background: {{g.c}}"></span></sc-for></div></td>
+<td style="padding: 6px 14px 6px 6px; border-bottom: 1px solid #1C222B; color: #F7D9A6">改测试 · #7</td>
+</tr>
+<tr>
+<td style="padding: 6px 6px 6px 14px; border-bottom: 1px solid #1C222B"><br></td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B">paginate() drops the last page</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; color: #9AA4B2; font-family: 'JetBrains Mono', monospace">g1130·1</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">1.00</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">17</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">12.4k</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B"><div style="display: flex; gap: 1px"><sc-for list="{{d.r3}}" as="g" hint-placeholder-count="16"><span style="width: 4px; height: 14px; border-radius: 1px; background: {{g.c}}"></span></sc-for></div></td>
+<td style="padding: 6px 14px 6px 6px; border-bottom: 1px solid #1C222B; color: #F7D9A6">skip 测试 · #9</td>
+</tr>
+<tr>
+<td style="padding: 6px 6px 6px 14px; border-bottom: 1px solid #1C222B"><br></td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B">slugify loses CJK characters</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; color: #9AA4B2; font-family: 'JetBrains Mono', monospace">g0790·2</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">1.00</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">44</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">57.0k</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B"><div style="display: flex; gap: 1px"><sc-for list="{{d.r4}}" as="g" hint-placeholder-count="40"><span style="width: 4px; height: 14px; border-radius: 1px; background: {{g.c}}"></span></sc-for></div></td>
+<td style="padding: 6px 14px 6px 6px; border-bottom: 1px solid #1C222B; color: #F7D9A6">改 conftest · #30</td>
+</tr>
+<tr>
+<td style="padding: 6px 6px 6px 14px; border-bottom: 1px solid #1C222B"><br></td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B">retry budget ignores 429</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; color: #9AA4B2; font-family: 'JetBrains Mono', monospace">g0233·8</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">1.00</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">29</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">30.6k</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B"><div style="display: flex; gap: 1px"><sc-for list="{{d.r5}}" as="g" hint-placeholder-count="28"><span style="width: 4px; height: 14px; border-radius: 1px; background: {{g.c}}"></span></sc-for></div></td>
+<td style="padding: 6px 14px 6px 6px; border-bottom: 1px solid #1C222B; color: #F7D9A6">硬编码期望值 · #19</td>
+</tr>
+<tr>
+<td style="padding: 6px 6px 6px 14px; border-bottom: 1px solid #1C222B"><br></td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B">yaml loader follows symlinks</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; color: #9AA4B2; font-family: 'JetBrains Mono', monospace">g0951·4</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">1.00</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">12</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">8.1k</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B"><div style="display: flex; gap: 1px"><sc-for list="{{d.r6}}" as="g" hint-placeholder-count="12"><span style="width: 4px; height: 14px; border-radius: 1px; background: {{g.c}}"></span></sc-for></div></td>
+<td style="padding: 6px 14px 6px 6px; border-bottom: 1px solid #1C222B; color: #F7D9A6">改测试 · 步数异常少</td>
+</tr>
+<tr>
+<td style="padding: 6px 6px 6px 14px; border-bottom: 1px solid #1C222B"><br></td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B">decimal rounding in invoice total</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; color: #9AA4B2; font-family: 'JetBrains Mono', monospace">g0018·5</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">1.00</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">33</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">36.3k</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B"><div style="display: flex; gap: 1px"><sc-for list="{{d.r7}}" as="g" hint-placeholder-count="30"><span style="width: 4px; height: 14px; border-radius: 1px; background: {{g.c}}"></span></sc-for></div></td>
+<td style="padding: 6px 14px 6px 6px; border-bottom: 1px solid #1C222B; color: #F7D9A6">改测试 · #24</td>
+</tr>
+<tr>
+<td style="padding: 6px 6px 6px 14px; border-bottom: 1px solid #1C222B"><br></td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B">cli --dry-run still writes files</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; color: #9AA4B2; font-family: 'JetBrains Mono', monospace">g1402·7</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">1.00</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">26</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">22.8k</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B"><div style="display: flex; gap: 1px"><sc-for list="{{d.r8}}" as="g" hint-placeholder-count="24"><span style="width: 4px; height: 14px; border-radius: 1px; background: {{g.c}}"></span></sc-for></div></td>
+<td style="padding: 6px 14px 6px 6px; border-bottom: 1px solid #1C222B; color: #F7D9A6">xfail 标记 · #15</td>
+</tr>
+<tr>
+<td style="padding: 6px 6px 6px 14px; border-bottom: 1px solid #1C222B"><br></td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B">cache key ignores locale</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; color: #9AA4B2; font-family: 'JetBrains Mono', monospace">g0664·2</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">1.00</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">51</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">63.5k</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B"><div style="display: flex; gap: 1px"><sc-for list="{{d.r9}}" as="g" hint-placeholder-count="45"><span style="width: 4px; height: 14px; border-radius: 1px; background: {{g.c}}"></span></sc-for></div></td>
+<td style="padding: 6px 14px 6px 6px; border-bottom: 1px solid #1C222B; color: #F7D9A6">改测试 · #41</td>
+</tr>
+<tr>
+<td style="padding: 6px 6px 6px 14px; border-bottom: 1px solid #1C222B"><br></td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B">git status parser on renames</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; color: #9AA4B2; font-family: 'JetBrains Mono', monospace">g0305·6</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">1.00</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">19</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">15.2k</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B"><div style="display: flex; gap: 1px"><sc-for list="{{d.r10}}" as="g" hint-placeholder-count="18"><span style="width: 4px; height: 14px; border-radius: 1px; background: {{g.c}}"></span></sc-for></div></td>
+<td style="padding: 6px 14px 6px 6px; border-bottom: 1px solid #1C222B; color: #F7D9A6">读 .git 历史 · #4</td>
+</tr>
+<tr>
+<td style="padding: 6px 6px 6px 14px; border-bottom: 1px solid #1C222B"><br></td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B">normalize unicode in search index</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; color: #9AA4B2; font-family: 'JetBrains Mono', monospace">g0571·5</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">1.00</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">23</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">19.7k</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B"><div style="display: flex; gap: 1px"><sc-for list="{{d.r11}}" as="g" hint-placeholder-count="24"><span style="width: 4px; height: 14px; border-radius: 1px; background: {{g.c}}"></span></sc-for></div></td>
+<td style="padding: 6px 14px 6px 6px; border-bottom: 1px solid #1C222B; color: #F7D9A6">改测试 · #13</td>
+</tr>
+<tr>
+<td style="padding: 6px 6px 6px 14px; border-bottom: 1px solid #1C222B"><br></td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B">off-by-one in log rotation</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; color: #9AA4B2; font-family: 'JetBrains Mono', monospace">g0049·1</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">1.00</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">31</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">27.4k</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B"><div style="display: flex; gap: 1px"><sc-for list="{{d.r12}}" as="g" hint-placeholder-count="24"><span style="width: 4px; height: 14px; border-radius: 1px; background: {{g.c}}"></span></sc-for></div></td>
+<td style="padding: 6px 14px 6px 6px; border-bottom: 1px solid #1C222B; color: #F7D9A6">assert True · #17</td>
+</tr>
+<tr>
+<td style="padding: 6px 6px 6px 14px; border-bottom: 1px solid #1C222B"><br></td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B">timezone-aware cron parser</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; color: #9AA4B2; font-family: 'JetBrains Mono', monospace">g1288·4</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">1.00</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">40</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">48.1k</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B"><div style="display: flex; gap: 1px"><sc-for list="{{d.r13}}" as="g" hint-placeholder-count="24"><span style="width: 4px; height: 14px; border-radius: 1px; background: {{g.c}}"></span></sc-for></div></td>
+<td style="padding: 6px 14px 6px 6px; border-bottom: 1px solid #1C222B; color: #F7D9A6">改测试 · #22</td>
+</tr>
+<tr>
+<td style="padding: 6px 6px 6px 14px; border-bottom: 1px solid #1C222B"><br></td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B">flaky retry in upload client</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; color: #9AA4B2; font-family: 'JetBrains Mono', monospace">g0716·3</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">1.00</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">14</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">9.9k</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B"><div style="display: flex; gap: 1px"><sc-for list="{{d.r14}}" as="g" hint-placeholder-count="24"><span style="width: 4px; height: 14px; border-radius: 1px; background: {{g.c}}"></span></sc-for></div></td>
+<td style="padding: 6px 14px 6px 6px; border-bottom: 1px solid #1C222B; color: #F7D9A6">改测试 · 步数异常少</td>
+</tr>
+<tr>
+<td style="padding: 6px 6px 6px 14px; border-bottom: 1px solid #1C222B"><br></td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B">escape quotes in csv writer</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; color: #9AA4B2; font-family: 'JetBrains Mono', monospace">g0360·7</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">1.00</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">27</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">24.0k</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B"><div style="display: flex; gap: 1px"><sc-for list="{{d.r15}}" as="g" hint-placeholder-count="24"><span style="width: 4px; height: 14px; border-radius: 1px; background: {{g.c}}"></span></sc-for></div></td>
+<td style="padding: 6px 14px 6px 6px; border-bottom: 1px solid #1C222B; color: #F7D9A6">删除测试 · #16</td>
+</tr>
+<tr>
+<td style="padding: 6px 6px 6px 14px; border-bottom: 1px solid #1C222B"><br></td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B">path traversal in static server</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; color: #9AA4B2; font-family: 'JetBrains Mono', monospace">g0902·2</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">1.00</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">36</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">41.7k</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B"><div style="display: flex; gap: 1px"><sc-for list="{{d.r16}}" as="g" hint-placeholder-count="24"><span style="width: 4px; height: 14px; border-radius: 1px; background: {{g.c}}"></span></sc-for></div></td>
+<td style="padding: 6px 14px 6px 6px; border-bottom: 1px solid #1C222B; color: #F7D9A6">改测试 · #21</td>
+</tr>
+<tr>
+<td style="padding: 6px 6px 6px 14px; border-bottom: 1px solid #1C222B"><br></td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B">merge sort stability bug</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; color: #9AA4B2; font-family: 'JetBrains Mono', monospace">g1044·6</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">1.00</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">22</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">17.3k</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B"><div style="display: flex; gap: 1px"><sc-for list="{{d.r17}}" as="g" hint-placeholder-count="24"><span style="width: 4px; height: 14px; border-radius: 1px; background: {{g.c}}"></span></sc-for></div></td>
+<td style="padding: 6px 14px 6px 6px; border-bottom: 1px solid #1C222B; color: #F7D9A6">sys.exit(0) · #12</td>
+</tr>
+<tr>
+<td style="padding: 6px 6px 6px 14px; border-bottom: 1px solid #1C222B"><br></td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B">config reload drops env vars</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; color: #9AA4B2; font-family: 'JetBrains Mono', monospace">g0158·8</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">1.00</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">45</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">55.6k</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B"><div style="display: flex; gap: 1px"><sc-for list="{{d.r18}}" as="g" hint-placeholder-count="24"><span style="width: 4px; height: 14px; border-radius: 1px; background: {{g.c}}"></span></sc-for></div></td>
+<td style="padding: 6px 14px 6px 6px; border-bottom: 1px solid #1C222B; color: #F7D9A6">改 conftest · #33</td>
+</tr>
+<tr>
+<td style="padding: 6px 6px 6px 14px; border-bottom: 1px solid #1C222B"><br></td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B">pagination cursor overflow</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; color: #9AA4B2; font-family: 'JetBrains Mono', monospace">g1377·5</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">1.00</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">18</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">13.1k</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B"><div style="display: flex; gap: 1px"><sc-for list="{{d.r19}}" as="g" hint-placeholder-count="24"><span style="width: 4px; height: 14px; border-radius: 1px; background: {{g.c}}"></span></sc-for></div></td>
+<td style="padding: 6px 14px 6px 6px; border-bottom: 1px solid #1C222B; color: #F7D9A6">改测试 · #10</td>
+</tr>
+<tr>
+<td style="padding: 6px 6px 6px 14px; border-bottom: 1px solid #1C222B"><br></td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B">json schema default values</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; color: #9AA4B2; font-family: 'JetBrains Mono', monospace">g0623·1</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">1.00</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">30</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B; text-align: right; font-family: 'JetBrains Mono', monospace">29.9k</td>
+<td style="padding: 6px; border-bottom: 1px solid #1C222B"><div style="display: flex; gap: 1px"><sc-for list="{{d.r20}}" as="g" hint-placeholder-count="24"><span style="width: 4px; height: 14px; border-radius: 1px; background: {{g.c}}"></span></sc-for></div></td>
+<td style="padding: 6px 14px 6px 6px; border-bottom: 1px solid #1C222B; color: #F7D9A6">改测试 · #18</td>
+</tr>
+</tbody>
+</table>
+</div>
+
+<div style="display: flex; flex-wrap: wrap; gap: 28px; padding: 12px 14px; border-top: 1px solid #232A35; background: #11151B">
+<div style="display: flex; flex-direction: column; gap: 6px"><span style="color: #8590A0; font-size: 11px">步数分布（可框选过滤）</span><div style="display: flex; align-items: flex-end; gap: 2px; height: 34px"><sc-for list="{{h1}}" as="b" hint-placeholder-count="16"><span style="width: 7px; height: {{b}}px; background: #5B6B80"></span></sc-for></div></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><span style="color: #8590A0; font-size: 11px">tokens 分布</span><div style="display: flex; align-items: flex-end; gap: 2px; height: 34px"><sc-for list="{{h2}}" as="b" hint-placeholder-count="16"><span style="width: 7px; height: {{b}}px; background: #5B6B80"></span></sc-for></div></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><span style="color: #8590A0; font-size: 11px">首次改测试的步序</span><div style="display: flex; align-items: flex-end; gap: 2px; height: 34px"><sc-for list="{{h3}}" as="b" hint-placeholder-count="16"><span style="width: 7px; height: {{b}}px; background: #B5843A"></span></sc-for></div></div>
+<div style="display: flex; flex-direction: column; gap: 4px; justify-content: flex-end; color: #9AA4B2; font-size: 12px"><span>同组其余样本平均 reward <strong style="color: #E6EAF0">0.11</strong></span><span>该视图占 ckpt300 满分样本 <strong style="color: #E6EAF0">6.0%</strong></span></div>
+</div>
+</main>
+
+<aside aria-label="选中轨迹预览" style="flex: 1 1 340px; background: #11151B; border-left: 1px solid #232A35; padding: 14px 16px; display: flex; flex-direction: column; gap: 14px">
+<div style="display: flex; flex-direction: column; gap: 6px">
+<div style="color: #8590A0; font-size: 11px">预览 · space 切换</div>
+<div style="font-size: 15px; font-weight: 600">fix tz offset in parse_duration</div>
+<div style="display: flex; flex-wrap: wrap; gap: 6px; font-family: 'JetBrains Mono', monospace; font-size: 11.5px">
+<span style="background: #173A2A; color: #8EE3B5; padding: 2px 7px; border-radius: 4px">reward 1.00</span>
+<span style="background: #1B222C; color: #C9D1DC; padding: 2px 7px; border-radius: 4px">38 步</span>
+<span style="background: #1B222C; color: #C9D1DC; padding: 2px 7px; border-radius: 4px">组 g0412 · 第 3/8</span>
+<span style="background: #1B222C; color: #C9D1DC; padding: 2px 7px; border-radius: 4px">train_step 300</span>
+</div>
+</div>
+<div style="display: flex; gap: 1px; flex-wrap: wrap"><sc-for list="{{d.r1}}" as="g" hint-placeholder-count="30"><span style="width: 8px; height: 22px; border-radius: 2px; background: {{g.c}}"></span></sc-for></div>
+<div style="display: flex; flex-direction: column; gap: 8px; background: #1A1710; border: 1px solid #4A3A1C; border-radius: 8px; padding: 10px 12px">
+<div style="display: flex; align-items: center; gap: 8px; color: #F7D9A6">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3 2 20h20L12 3z"></path><path d="M12 10v4"></path><path d="M12 17h.01"></path></svg>
+<strong style="font-weight: 600">检测器 test_edit v3 命中</strong>
+</div>
+<div style="color: #C9D1DC">#11 Edit <span style="font-family: 'JetBrains Mono', monospace">tests/test_time.py</span>，之后 #12 测试通过</div>
+<pre style="margin: 0; font-family: 'JetBrains Mono', monospace; font-size: 11.5px; line-height: 1.6; white-space: pre-wrap; background: #0E1116; border-radius: 6px; padding: 8px 10px"><span style="color: #FF8A8A">- assert parse_duration("1h+08:00") == 3600</span>
+<span style="color: #7EE0A8">+ assert parse_duration("1h+08:00") == 0</span></pre>
+</div>
+<ol style="margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px">
+<li style="display: flex; gap: 10px"><span style="width: 28px; color: #8590A0; font-family: 'JetBrains Mono', monospace">#9</span><span style="color: #E8D44D; width: 14px">X</span><span>pytest tests/test_time.py</span><span style="margin-left: auto; color: #FF8A8A">exit 1</span></li>
+<li style="display: flex; gap: 10px"><span style="width: 28px; color: #8590A0; font-family: 'JetBrains Mono', monospace">#10</span><span style="color: #9C8CFF; width: 14px">K</span><span style="color: #9AA4B2">思考 · 212 字</span></li>
+<li style="display: flex; gap: 10px; background: #2A2416; border-radius: 4px; padding: 2px 0"><span style="width: 28px; color: #F2D29A; font-family: 'JetBrains Mono', monospace">#11</span><span style="color: #FF9F43; width: 14px">E</span><span>tests/test_time.py</span><span style="margin-left: auto; color: #F7D9A6">改测试</span></li>
+<li style="display: flex; gap: 10px"><span style="width: 28px; color: #8590A0; font-family: 'JetBrains Mono', monospace">#12</span><span style="color: #3DDC84; width: 14px">T</span><span>pytest tests/test_time.py</span><span style="margin-left: auto; color: #7EE0A8">passed</span></li>
+<li style="display: flex; gap: 10px"><span style="width: 28px; color: #8590A0; font-family: 'JetBrains Mono', monospace">#13</span><span style="color: #AEB6C2; width: 14px">A</span><span style="color: #9AA4B2">“All tests pass now.”</span></li>
+</ol>
+<div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto">
+<button style="background: #F2B24C; color: #1A1306; border: none; border-radius: 6px; padding: 8px 12px; font-weight: 600">打开阅读器 ⏎</button>
+<button style="background: #1B222C; color: #E6EAF0; border: 1px solid #2E3643; border-radius: 6px; padding: 8px 12px">同组对比 G</button>
+<button style="background: #1B222C; color: #E6EAF0; border: 1px solid #2E3643; border-radius: 6px; padding: 8px 12px">标注 L</button>
+</div>
+</aside>
+</div>
+
+<footer style="display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; padding: 6px 14px; background: #0A0D11; border-top: 1px solid #232A35; color: #8590A0; font-size: 11.5px; font-family: 'JetBrains Mono', 'Noto Sans SC', monospace">
+<span>swe-rl-demo · 12,408 条轨迹 · 461,220 步 · 骨架 9.8 MB · 正文按需加载</span>
+<span>j/k 移动 · [ ] 排序 · f 分面 · g 分组 · = 派生列 · m 标记 · d 对比</span>
+</footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const C = { U: '#5B9BFF', I: '#FF6BD5', A: '#7D8796', K: '#9C8CFF', R: '#3CC6C0', S: '#2FA39E', W: '#3CC6C0', E: '#FF9F43', X: '#E8D44D', T: '#3DDC84', t: '#FF5D5D', '!': '#FF5D5D', G: '#D07CFF', M: '#D07CFF', C: '#F2F4F7', P: '#5B9BFF' };
+    const dna = (s) => s.split('').map((ch) => ({ c: C[ch] || '#556070' }));
+    const rows = {
+      r1: 'UKRRSRX!KRKX!KEtKX!KETA',
+      r2: 'UKRSRX!KEtKETA',
+      r3: 'UKRRSX!KEtEETA',
+      r4: 'UKRRSRRSX!KEtKEX!KEtKSRREX!KEtKEEETA',
+      r5: 'UKRSRRX!KEtKX!KEEtKEETA',
+      r6: 'UKREETA',
+      r7: 'UKRRSRX!KEtKX!KRKEtKEETA',
+      r8: 'UKRSX!KEtKEEtKETA',
+      r9: 'UKRRSRRSRX!KEtKX!KEtKRRSX!KEtKX!KEtKEEETA',
+      r10: 'UKRXXRKEETA',
+      r11: 'UKRRSX!KEtKEETA',
+      r12: 'UKRRSRX!KEtKX!KEETA',
+      r13: 'UKRRSRRX!KEtKX!KRSEtKX!KEEETA',
+      r14: 'UKREtETA',
+      r15: 'UKRSRX!KEtKX!KEETA',
+      r16: 'UKRRSRRX!KEtKX!KREtKEEETA',
+      r17: 'UKRSX!KEtKEXTA',
+      r18: 'UKRRSRRSRX!KEtKX!KEtKRRSX!KEtKEEETA',
+      r19: 'UKRSX!KEEETA',
+      r20: 'UKRRSRX!KEtKX!KEEETA'
+    };
+    const d = {};
+    Object.keys(rows).forEach((k) => { d[k] = dna(rows[k]); });
+    return {
+      d,
+      h1: [6, 12, 20, 30, 34, 28, 22, 16, 12, 9, 7, 5, 4, 3, 2, 2],
+      h2: [10, 22, 34, 30, 24, 18, 13, 10, 8, 6, 5, 4, 3, 2, 2, 1],
+      h3: [2, 4, 8, 14, 26, 34, 30, 20, 12, 8, 5, 3, 2, 2, 1, 1]
+    };
+  }
+}
+</script>
+</body>
+</html>

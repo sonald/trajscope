@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>A 数据台 · 终端版</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&amp;family=Noto+Sans+SC:wght@400;500&amp;display=swap">
+<style>
+body{margin:0}
+a{color:#F2B24C}a:hover{color:#FFD08A}
+.tt{border-collapse:separate;border-spacing:0;overflow:clip;width:100%}
+.tt td,.tt th{padding:0 7px;white-space:nowrap;line-height:19px;font-weight:400}
+</style>
+</helmet>
+<div style="width: 1280px; height: 800px; box-sizing: border-box; background: #0A0C0F; color: #D5DAE1; font-family: 'JetBrains Mono', 'Noto Sans SC', monospace; font-size: 13px; line-height: 19px; display: flex; flex-direction: column; padding: 8px 10px; gap: 6px; border-radius: 10px; border: 1px solid #2A303A">
+
+<div style="display: flex; justify-content: space-between; background: #D5DAE1; color: #0A0C0F; padding: 0 8px">
+<span><strong>TrajScope</strong>  本地会话 │ 近 7 天 │ 按成本降序</span>
+<span><span style="color: #0B6B3A">●</span> 3 个运行中 · 312 条 · 9 ms</span>
+</div>
+
+<div style="display: flex; flex-wrap: wrap; gap: 14px; color: #8C96A4">
+<span>harness <span style="background: #1F2A3A; color: #9CC3FF; padding: 0 5px">claude_code 41</span> <span style="background: #1F2A3A; color: #9CC3FF; padding: 0 5px">codex 9</span> <span style="color: #6E7886">pi 6</span></span>
+<span>状态 <span style="background: #173A2A; color: #8EE3B5; padding: 0 5px">live 3</span></span>
+<span>人类回合 <span style="background: #3A1E33; color: #FFB3E6; padding: 0 5px">有中断 11</span></span>
+<span style="margin-left: auto">f 分面 · F 频次表</span>
+</div>
+
+<div style="display: flex; gap: 10px; flex: 1 1 auto; min-height: 0">
+
+<section style="flex: 1 1 66%; position: relative; border: 1px solid #3A4250; padding: 12px 4px 6px; display: flex; flex-direction: column; gap: 6px; min-width: 0">
+<span style="position: absolute; top: -10px; left: 10px; background: #0A0C0F; padding: 0 6px; color: #F2B24C">┤ 轨迹 312 · 显示 1–28 ├</span>
+<table class="tt">
+<thead>
+<tr>
+<th scope="col" style="width: 2%; text-align: left; background: #1B2230; color: #C9D1DC"><br></th>
+<th scope="col" style="width: 9%; text-align: left; background: #1B2230; color: #C9D1DC">harness</th>
+<th scope="col" style="width: 11%; text-align: left; background: #1B2230; color: #C9D1DC">项目</th>
+<th scope="col" style="width: 27%; text-align: left; background: #1B2230; color: #C9D1DC">标题</th>
+<th scope="col" style="width: 5%; text-align: right; background: #1B2230; color: #C9D1DC">步</th>
+<th scope="col" style="width: 4%; text-align: right; background: #1B2230; color: #C9D1DC">断</th>
+<th scope="col" style="width: 8%; text-align: right; background: #1B2230; color: #F2B24C">$ ▼</th>
+<th scope="col" style="width: 34%; text-align: left; background: #1B2230; color: #C9D1DC">DNA</th>
+</tr>
+</thead>
+<tbody>
+<tr><td style="color: #3DDC84">●</td><td style="color: #9CC3FF">claude</td><td>billing-svc</td><td>迁移计费模块到新 schema</td><td style="text-align: right">412</td><td style="text-align: right">0</td><td style="text-align: right">4.82</td><td><sc-for list="{{d.a1}}" as="g" hint-placeholder-count="30"><span style="color: {{g.c}}">{{g.ch}}</span></sc-for></td></tr>
+<tr style="background: #23314A"><td style="color: #6E7886"> </td><td style="color: #9CC3FF">claude</td><td>mobile-app</td><td>修复输入法组合时光标跳动</td><td style="text-align: right">623</td><td style="text-align: right; color: #FF6BD5">3</td><td style="text-align: right">4.10</td><td><sc-for list="{{d.a2}}" as="g" hint-placeholder-count="30"><span style="color: {{g.c}}">{{g.ch}}</span></sc-for></td></tr>
+<tr><td style="color: #3DDC84">●</td><td style="color: #F2D29A">codex</td><td>ml-pipeline</td><td>训练曲线回归排查</td><td style="text-align: right">188</td><td style="text-align: right; color: #FF6BD5">1</td><td style="text-align: right">1.97</td><td><sc-for list="{{d.a3}}" as="g" hint-placeholder-count="30"><span style="color: {{g.c}}">{{g.ch}}</span></sc-for></td></tr>
+<tr><td> </td><td style="color: #9CC3FF">claude</td><td>infra-tf</td><td>拆分 terraform state</td><td style="text-align: right">297</td><td style="text-align: right">0</td><td style="text-align: right">1.64</td><td><sc-for list="{{d.a4}}" as="g" hint-placeholder-count="30"><span style="color: {{g.c}}">{{g.ch}}</span></sc-for></td></tr>
+<tr><td> </td><td style="color: #F2D29A">codex</td><td>docs-site</td><td>站内搜索支持中文分词</td><td style="text-align: right">151</td><td style="text-align: right; color: #FF6BD5">2</td><td style="text-align: right">1.22</td><td><sc-for list="{{d.a5}}" as="g" hint-placeholder-count="30"><span style="color: {{g.c}}">{{g.ch}}</span></sc-for></td></tr>
+<tr><td> </td><td style="color: #9CC3FF">claude</td><td>data-etl</td><td>增量同步丢数据</td><td style="text-align: right">240</td><td style="text-align: right">0</td><td style="text-align: right">1.15</td><td><sc-for list="{{d.a6}}" as="g" hint-placeholder-count="30"><span style="color: {{g.c}}">{{g.ch}}</span></sc-for></td></tr>
+<tr><td> </td><td style="color: #C7B3FF">pi</td><td>cli-tools</td><td>给 release 脚本加签名</td><td style="text-align: right">96</td><td style="text-align: right">0</td><td style="text-align: right">0.88</td><td><sc-for list="{{d.a7}}" as="g" hint-placeholder-count="30"><span style="color: {{g.c}}">{{g.ch}}</span></sc-for></td></tr>
+<tr><td> </td><td style="color: #9CC3FF">claude</td><td>billing-svc</td><td>对账报表导出 xlsx</td><td style="text-align: right">133</td><td style="text-align: right; color: #FF6BD5">1</td><td style="text-align: right">0.74</td><td><sc-for list="{{d.a8}}" as="g" hint-placeholder-count="30"><span style="color: {{g.c}}">{{g.ch}}</span></sc-for></td></tr>
+<tr><td style="color: #3DDC84">●</td><td style="color: #C7B3FF">pi</td><td>notes</td><td>整理周报脚本</td><td style="text-align: right">37</td><td style="text-align: right">0</td><td style="text-align: right">0.21</td><td><sc-for list="{{d.a9}}" as="g" hint-placeholder-count="20"><span style="color: {{g.c}}">{{g.ch}}</span></sc-for></td></tr>
+<tr><td> </td><td style="color: #F2D29A">codex</td><td>mobile-app</td><td>升级 RN 到新架构</td><td style="text-align: right">402</td><td style="text-align: right; color: #FF6BD5">4</td><td style="text-align: right">0.69</td><td><sc-for list="{{d.a10}}" as="g" hint-placeholder-count="30"><span style="color: {{g.c}}">{{g.ch}}</span></sc-for></td></tr>
+<tr><td> </td><td style="color: #9CC3FF">claude</td><td>ml-pipeline</td><td>评测脚本并行化</td><td style="text-align: right">88</td><td style="text-align: right">0</td><td style="text-align: right">0.57</td><td><sc-for list="{{d.a11}}" as="g" hint-placeholder-count="30"><span style="color: {{g.c}}">{{g.ch}}</span></sc-for></td></tr>
+<tr><td> </td><td style="color: #9CC3FF">claude</td><td>docs-site</td><td>修复暗色主题对比度</td><td style="text-align: right">64</td><td style="text-align: right">0</td><td style="text-align: right">0.41</td><td><sc-for list="{{d.a12}}" as="g" hint-placeholder-count="20"><span style="color: {{g.c}}">{{g.ch}}</span></sc-for></td></tr>
+<tr><td> </td><td style="color: #F2D29A">codex</td><td>infra-tf</td><td>CI 缓存命中率太低</td><td style="text-align: right">71</td><td style="text-align: right; color: #FF6BD5">1</td><td style="text-align: right">0.38</td><td><sc-for list="{{d.a13}}" as="g" hint-placeholder-count="20"><span style="color: {{g.c}}">{{g.ch}}</span></sc-for></td></tr>
+<tr><td> </td><td style="color: #C7B3FF">pi</td><td>data-etl</td><td>parquet 分区重排</td><td style="text-align: right">52</td><td style="text-align: right">0</td><td style="text-align: right">0.30</td><td><sc-for list="{{d.a14}}" as="g" hint-placeholder-count="20"><span style="color: {{g.c}}">{{g.ch}}</span></sc-for></td></tr>
+<tr><td> </td><td style="color: #9CC3FF">claude</td><td>cli-tools</td><td>补全脚本支持 fish</td><td style="text-align: right">29</td><td style="text-align: right">0</td><td style="text-align: right">0.19</td><td><sc-for list="{{d.a15}}" as="g" hint-placeholder-count="20"><span style="color: {{g.c}}">{{g.ch}}</span></sc-for></td></tr>
+<tr><td> </td><td style="color: #9CC3FF">claude</td><td>notes</td><td>把会议纪要转成待办</td><td style="text-align: right">12</td><td style="text-align: right">0</td><td style="text-align: right">0.06</td><td><sc-for list="{{d.a16}}" as="g" hint-placeholder-count="12"><span style="color: {{g.c}}">{{g.ch}}</span></sc-for></td></tr>
+<tr><td> </td><td style="color: #F2D29A">codex</td><td>ml-pipeline</td><td>数据加载器内存泄漏</td><td style="text-align: right">143</td><td style="text-align: right">0</td><td style="text-align: right">0.05</td><td><sc-for list="{{d.b1}}" as="g" hint-placeholder-count="12"><span style="color: {{g.c}}">{{g.ch}}</span></sc-for></td></tr>
+<tr><td> </td><td style="color: #9CC3FF">claude</td><td>billing-svc</td><td>补齐退款流程单测</td><td style="text-align: right">47</td><td style="text-align: right">0</td><td style="text-align: right">0.05</td><td><sc-for list="{{d.b2}}" as="g" hint-placeholder-count="12"><span style="color: {{g.c}}">{{g.ch}}</span></sc-for></td></tr>
+<tr><td> </td><td style="color: #9CC3FF">claude</td><td>infra-tf</td><td>k8s 资源限额审计</td><td style="text-align: right">58</td><td style="text-align: right; color: #FF6BD5">1</td><td style="text-align: right">0.04</td><td><sc-for list="{{d.b3}}" as="g" hint-placeholder-count="12"><span style="color: {{g.c}}">{{g.ch}}</span></sc-for></td></tr>
+<tr><td> </td><td style="color: #C7B3FF">pi</td><td>cli-tools</td><td>改写 --help 文案</td><td style="text-align: right">15</td><td style="text-align: right">0</td><td style="text-align: right">0.04</td><td><sc-for list="{{d.b4}}" as="g" hint-placeholder-count="12"><span style="color: {{g.c}}">{{g.ch}}</span></sc-for></td></tr>
+<tr><td> </td><td style="color: #F2D29A">codex</td><td>docs-site</td><td>迁移到新的构建工具</td><td style="text-align: right">120</td><td style="text-align: right">0</td><td style="text-align: right">0.04</td><td><sc-for list="{{d.b5}}" as="g" hint-placeholder-count="12"><span style="color: {{g.c}}">{{g.ch}}</span></sc-for></td></tr>
+<tr><td> </td><td style="color: #9CC3FF">claude</td><td>data-etl</td><td>去重逻辑改为窗口函数</td><td style="text-align: right">66</td><td style="text-align: right">0</td><td style="text-align: right">0.03</td><td><sc-for list="{{d.b6}}" as="g" hint-placeholder-count="12"><span style="color: {{g.c}}">{{g.ch}}</span></sc-for></td></tr>
+<tr><td> </td><td style="color: #9CC3FF">claude</td><td>mobile-app</td><td>深色模式图标替换</td><td style="text-align: right">21</td><td style="text-align: right">0</td><td style="text-align: right">0.03</td><td><sc-for list="{{d.b7}}" as="g" hint-placeholder-count="12"><span style="color: {{g.c}}">{{g.ch}}</span></sc-for></td></tr>
+<tr><td> </td><td style="color: #F2D29A">codex</td><td>infra-tf</td><td>证书自动续期</td><td style="text-align: right">34</td><td style="text-align: right">0</td><td style="text-align: right">0.03</td><td><sc-for list="{{d.b8}}" as="g" hint-placeholder-count="12"><span style="color: {{g.c}}">{{g.ch}}</span></sc-for></td></tr>
+<tr><td> </td><td style="color: #C7B3FF">pi</td><td>notes</td><td>读书笔记打标签</td><td style="text-align: right">9</td><td style="text-align: right">0</td><td style="text-align: right">0.02</td><td><sc-for list="{{d.b9}}" as="g" hint-placeholder-count="12"><span style="color: {{g.c}}">{{g.ch}}</span></sc-for></td></tr>
+<tr><td> </td><td style="color: #9CC3FF">claude</td><td>ml-pipeline</td><td>画 loss 曲线对比图</td><td style="text-align: right">18</td><td style="text-align: right">0</td><td style="text-align: right">0.02</td><td><sc-for list="{{d.b10}}" as="g" hint-placeholder-count="12"><span style="color: {{g.c}}">{{g.ch}}</span></sc-for></td></tr>
+<tr><td> </td><td style="color: #9CC3FF">claude</td><td>cli-tools</td><td>发布 v2.3.1</td><td style="text-align: right">11</td><td style="text-align: right">0</td><td style="text-align: right">0.02</td><td><sc-for list="{{d.b11}}" as="g" hint-placeholder-count="12"><span style="color: {{g.c}}">{{g.ch}}</span></sc-for></td></tr>
+<tr><td> </td><td style="color: #F2D29A">codex</td><td>billing-svc</td><td>清理废弃的 feature flag</td><td style="text-align: right">39</td><td style="text-align: right; color: #FF6BD5">1</td><td style="text-align: right">0.02</td><td><sc-for list="{{d.b12}}" as="g" hint-placeholder-count="12"><span style="color: {{g.c}}">{{g.ch}}</span></sc-for></td></tr>
+</tbody>
+</table>
+<div style="margin-top: auto; border-top: 1px dashed #3A4250; padding: 6px 7px 0; display: flex; flex-direction: column; color: #8C96A4">
+<span>$  <span style="color: #5B9BFF">⣀⣀⣤⣤⣶⣿⣿⣷⣶⣤⣄⣀⣀⡀⡀</span>  p50 0.38  p90 2.10  合计 27.66</span>
+<span>步 <span style="color: #5B9BFF">⣀⣤⣶⣿⣷⣦⣤⣄⣀⣀⡀⡀⡀⡀</span>  p50 88    p90 402   中断会话 11/312 (3.5%)</span>
+</div>
+</section>
+
+<section style="flex: 1 1 34%; position: relative; border: 1px solid #3A4250; padding: 12px 12px 8px; display: flex; flex-direction: column; gap: 8px; min-width: 0">
+<span style="position: absolute; top: -10px; left: 10px; background: #0A0C0F; padding: 0 6px; color: #C9D1DC">┤ 预览 ├</span>
+<div><strong style="color: #FFFFFF">修复输入法组合时光标跳动</strong></div>
+<div style="color: #8C96A4">claude_code · opus-5.5 · mobile-app · 9 回合 · 623 步 · 1h52m</div>
+<div style="word-break: break-all"><sc-for list="{{d.a2}}" as="g" hint-placeholder-count="30"><span style="color: {{g.c}}">{{g.ch}}</span></sc-for></div>
+<div style="color: #C9D1DC">人类回合</div>
+<div style="display: flex; flex-direction: column">
+<span><span style="color: #5B9BFF">U</span> 10:02  输入法组合时光标跳动，修一下</span>
+<span><span style="color: #FF6BD5; font-weight: 700">I</span> 10:09  <span style="color: #FFB3E6">中断：别动 editor 核心，先写复现测试</span></span>
+<span><span style="color: #5B9BFF">U</span> 10:11  好，测试放 e2e/ime 下面</span>
+<span><span style="color: #FF6BD5; font-weight: 700">I</span> 10:24  <span style="color: #FFB3E6">中断：回滚刚才那步</span></span>
+<span><span style="color: #5B9BFF">P</span> 10:31  <span style="color: #FF8A8A">拒绝审批：rm -rf ios/build</span></span>
+<span><span style="color: #FF6BD5; font-weight: 700">I</span> 11:02  <span style="color: #FFB3E6">中断：还是同一个问题，换思路</span></span>
+<span><span style="color: #5B9BFF">U</span> 11:40  可以了，提交吧</span>
+</div>
+<div style="color: #C9D1DC">检测</div>
+<div style="display: flex; flex-direction: column; color: #F7D9A6">
+<span>⚠ 同一纠正重复 2 次（"别动 editor 核心"）</span>
+<span>⚠ 编辑-测试循环 4 轮（#210–#288）</span>
+</div>
+<div style="margin-top: auto; color: #8C96A4">⏎ 阅读器  t 时间线  G 同组  l 标注</div>
+</section>
+</div>
+
+<div style="display: flex; gap: 8px; border: 1px solid #F2B24C; padding: 0 8px">
+<span style="color: #F2B24C">/</span>
+<span>| where started_at &gt; -7d and harness != "hf" | sort -cost_usd<span style="background: #D5DAE1; color: #0A0C0F"> </span></span>
+</div>
+<div style="display: flex; justify-content: space-between; background: #1B2230; color: #AEB6C2; padding: 0 8px">
+<span>j/k 移动  [ ] 排序  f 分面  g 分组  = 派生列  m 标记  d 对比  ? 帮助</span>
+<span>tscope 0.1 · 核心 stdio 连接 · 15µs/次</span>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const C = { U: '#5B9BFF', I: '#FF6BD5', A: '#7D8796', K: '#9C8CFF', R: '#3CC6C0', S: '#2FA39E', W: '#3CC6C0', E: '#FF9F43', X: '#E8D44D', T: '#3DDC84', t: '#FF5D5D', '!': '#FF5D5D', G: '#D07CFF', M: '#D07CFF', C: '#F2F4F7', P: '#5B9BFF' };
+    const dna = (s) => s.split('').map((ch) => ({ ch: ch === 't' ? 'T' : ch, c: C[ch] || '#556070' }));
+    const rows = {
+      a1: 'UKRRSRGMKEXEXTAKEEXTCAUKEEXT',
+      a2: 'UKRSEX!IUREXtIREXtPEtIKEXTAU',
+      a3: 'UKRRXXRX!KXXRWWKRXIUKXXTA',
+      a4: 'UKRSRRKEXEXEX!EXTAUKEET',
+      a5: 'UKRSWWKEXtIUEXtEXtIUEXTA',
+      a6: 'UKRRSRX!KRREXTAUKEXT',
+      a7: 'UKRREXEX!EXTA',
+      a8: 'UKRSEXtIUEXTA',
+      a9: 'UKREEXA',
+      a10: 'UKRRSXX!IUEXtIEXtIEXtIUEXTA',
+      a11: 'UKRSEEXTA',
+      a12: 'UKRSEEA',
+      a13: 'UKRXX!IUKXXTA',
+      a14: 'UKRXEXA',
+      a15: 'UKREXA',
+      a16: 'UKA',
+      b1: 'UKRRXXKEXTA',
+      b2: 'UKRSEEXTA',
+      b3: 'UKRXXIUKXA',
+      b4: 'UKREA',
+      b5: 'UKRRXX!KEXEXTA',
+      b6: 'UKRSEXTA',
+      b7: 'UKREEA',
+      b8: 'UKRXEXA',
+      b9: 'UKA',
+      b10: 'UKREXA',
+      b11: 'UKXXA',
+      b12: 'UKRSEIUEXTA'
+    };
+    const d = {};
+    Object.keys(rows).forEach((k) => { d[k] = dna(rows[k]); });
+    return { d };
+  }
+}
+</script>
+</body>
+</html>

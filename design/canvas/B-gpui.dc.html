@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>B 剪辑台 · 桌面版</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;600&amp;family=Noto+Sans+SC:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#0E1116}
+a{color:#F2B24C}a:hover{color:#FFD08A}
+button{font:inherit;cursor:pointer}
+</style>
+</helmet>
+<div style="min-height: 900px; background: #0E1116; color: #E6EAF0; font-family: Inter, 'Noto Sans SC', system-ui, sans-serif; font-size: 13px; display: flex; flex-direction: column">
+
+<header style="display: flex; flex-wrap: wrap; align-items: center; gap: 14px; min-height: 44px; padding: 0 14px; background: #0A0D11; border-bottom: 1px solid #232A35">
+<div style="display: flex; align-items: baseline; gap: 8px"><strong style="font-size: 14px">TrajScope</strong><span style="color: #9AA4B2">轨迹镜</span></div>
+<nav aria-label="模式" style="display: flex; gap: 2px; background: #151A21; border: 1px solid #262D38; border-radius: 7px; padding: 2px">
+<button style="background: #2A2416; color: #F2D29A; border: none; border-radius: 5px; padding: 5px 12px">实时</button>
+<button style="background: transparent; color: #9AA4B2; border: none; border-radius: 5px; padding: 5px 12px">会话</button>
+<button style="background: transparent; color: #9AA4B2; border: none; border-radius: 5px; padding: 5px 12px">组对比</button>
+</nav>
+<div style="display: flex; align-items: center; gap: 6px; margin-left: auto">
+<button aria-label="回到开头" style="background: #151A21; border: 1px solid #262D38; border-radius: 6px; color: #C9D1DC; width: 34px; height: 30px">⇤</button>
+<button aria-label="播放" style="background: #F2B24C; border: none; border-radius: 6px; color: #1A1306; width: 34px; height: 30px"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 4l14 8-14 8z"></path></svg></button>
+<button aria-label="跳到最新" style="background: #151A21; border: 1px solid #262D38; border-radius: 6px; color: #C9D1DC; width: 34px; height: 30px">⇥</button>
+<button style="background: #151A21; border: 1px solid #262D38; border-radius: 6px; color: #C9D1DC; padding: 0 10px; height: 30px; font-family: 'JetBrains Mono', monospace">4×</button>
+<span style="color: #9AA4B2; font-family: 'JetBrains Mono', monospace; font-size: 12px">空闲 &gt; 10s 压缩 · 人类回合自动暂停</span>
+</div>
+</header>
+
+<div style="display: flex; flex-wrap: wrap; flex: 1 1 auto">
+
+<aside aria-label="会话列表" style="flex: 1 1 230px; background: #11151B; border-right: 1px solid #232A35; padding: 14px 10px; display: flex; flex-direction: column; gap: 14px">
+<div style="color: #8590A0; font-size: 11px; letter-spacing: 0.6px; padding: 0 6px">运行中 · 3</div>
+<div style="display: flex; flex-direction: column; gap: 4px; background: #1E2733; border-radius: 7px; padding: 8px 10px">
+<div style="display: flex; justify-content: space-between"><strong style="font-weight: 600">迁移计费模块到新 schema</strong><span style="color: #3DDC84">●</span></div>
+<div style="color: #9AA4B2; font-size: 12px">claude_code · billing-svc · 56 分钟</div>
+<div style="display: flex; justify-content: space-between; color: #C9D1DC; font-family: 'JetBrains Mono', monospace; font-size: 11.5px"><span>Bash npm test…</span><span>1.2k tok/s</span></div>
+</div>
+<div style="display: flex; flex-direction: column; gap: 4px; padding: 8px 10px">
+<div style="display: flex; justify-content: space-between"><span>训练曲线回归排查</span><span style="color: #3DDC84">●</span></div>
+<div style="color: #9AA4B2; font-size: 12px">codex · ml-pipeline · 23 分钟</div>
+<div style="display: flex; justify-content: space-between; color: #9AA4B2; font-family: 'JetBrains Mono', monospace; font-size: 11.5px"><span>等待审批</span><span>0 tok/s</span></div>
+</div>
+<div style="display: flex; flex-direction: column; gap: 4px; padding: 8px 10px">
+<div style="display: flex; justify-content: space-between"><span>整理周报脚本</span><span style="color: #3DDC84">●</span></div>
+<div style="color: #9AA4B2; font-size: 12px">pi · notes · 4 分钟</div>
+<div style="display: flex; justify-content: space-between; color: #9AA4B2; font-family: 'JetBrains Mono', monospace; font-size: 11.5px"><span>思考中</span><span>310 tok/s</span></div>
+</div>
+<div style="color: #8590A0; font-size: 11px; letter-spacing: 0.6px; padding: 6px 6px 0">最近</div>
+<div style="display: flex; flex-direction: column; gap: 10px; padding: 0 10px; color: #C9D1DC">
+<span>修复输入法组合时光标跳动</span>
+<span>拆分 terraform state</span>
+<span>站内搜索支持中文分词</span>
+<span>增量同步丢数据</span>
+</div>
+</aside>
+
+<main style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column">
+<div style="padding: 12px 18px 6px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px">
+<strong style="font-size: 15px; font-weight: 600">迁移计费模块到新 schema</strong>
+<span style="color: #9AA4B2">实时：3 个运行中会话按墙钟时间对齐 · 选中会话展开为轨迹树（主线 + 3 个子代理）</span>
+</div>
+
+<div style="padding: 0 18px; display: grid; grid-template-columns: 210px minmax(0, 1fr); column-gap: 12px; row-gap: 8px; align-items: center">
+<span><br></span>
+<div style="position: relative; height: 18px; color: #8590A0; font-family: 'JetBrains Mono', monospace; font-size: 11px; border-bottom: 1px solid #262D38">
+<sc-for list="{{ticks}}" as="tk" hint-placeholder-count="7"><span style="position: absolute; left: {{tk.x}}%; top: 0">{{tk.label}}</span></sc-for>
+<span style="position: absolute; left: 62%; top: -1px; transform: translateX(-50%); background: #F2B24C; color: #1A1306; padding: 0 5px; border-radius: 3px; font-weight: 600">35:12</span>
+</div>
+
+<span style="display: flex; flex-direction: column"><strong style="font-weight: 600">主线</strong><span style="color: #9AA4B2; font-size: 11.5px">opus-5.5 · 142 步</span></span>
+<div style="position: relative; height: 34px; background: #141922; border-radius: 4px">
+<sc-for list="{{lanes.main}}" as="s" hint-placeholder-count="20"><span style="position: absolute; top: 4px; height: 26px; left: {{s.l}}%; width: {{s.w}}%; background: {{s.c}}; border-radius: 2px"></span></sc-for>
+<span style="position: absolute; left: 62%; top: 0; bottom: 0; width: 2px; background: #F2B24C"></span>
+</div>
+
+<span style="display: flex; flex-direction: column; padding-left: 14px"><span>└ 调研 schema 差异</span><span style="color: #9AA4B2; font-size: 11.5px">sub · 31 步</span></span>
+<div style="position: relative; height: 26px; background: #141922; border-radius: 4px">
+<sc-for list="{{lanes.s1}}" as="s" hint-placeholder-count="8"><span style="position: absolute; top: 4px; height: 18px; left: {{s.l}}%; width: {{s.w}}%; background: {{s.c}}; border-radius: 2px"></span></sc-for>
+<span style="position: absolute; left: 62%; top: 0; bottom: 0; width: 2px; background: #F2B24C"></span>
+</div>
+
+<span style="display: flex; flex-direction: column; padding-left: 14px"><span>└ 写迁移脚本</span><span style="color: #9AA4B2; font-size: 11.5px">sub · 29 步 · 1 次失败</span></span>
+<div style="position: relative; height: 26px; background: #141922; border-radius: 4px">
+<sc-for list="{{lanes.s2}}" as="s" hint-placeholder-count="8"><span style="position: absolute; top: 4px; height: 18px; left: {{s.l}}%; width: {{s.w}}%; background: {{s.c}}; border-radius: 2px"></span></sc-for>
+<span style="position: absolute; left: 62%; top: 0; bottom: 0; width: 2px; background: #F2B24C"></span>
+</div>
+
+<span style="display: flex; flex-direction: column; padding-left: 14px"><span>└ 梳理回归用例</span><span style="color: #9AA4B2; font-size: 11.5px">sub · 12 步</span></span>
+<div style="position: relative; height: 26px; background: #141922; border-radius: 4px">
+<sc-for list="{{lanes.s3}}" as="s" hint-placeholder-count="6"><span style="position: absolute; top: 4px; height: 18px; left: {{s.l}}%; width: {{s.w}}%; background: {{s.c}}; border-radius: 2px"></span></sc-for>
+<span style="position: absolute; left: 62%; top: 0; bottom: 0; width: 2px; background: #F2B24C"></span>
+</div>
+
+<span style="color: #9AA4B2">上下文 tokens</span>
+<div style="position: relative; height: 70px; background: #11151B; border-radius: 4px">
+<svg width="100%" height="70" viewBox="0 0 1000 54" preserveAspectRatio="none" role="img" aria-label="上下文长度曲线，在 45 分钟处因压缩下降"><polyline points="0,50 80,46 140,40 200,37 350,33 420,28 520,22 600,17 700,10 750,6 752,44 800,40 860,34 940,28" fill="none" stroke="#5B9BFF" stroke-width="2" vector-effect="non-scaling-stroke"></polyline><line x1="751" y1="0" x2="751" y2="54" stroke="#F2F4F7" stroke-dasharray="3 3" vector-effect="non-scaling-stroke"></line></svg>
+<span style="position: absolute; left: 76%; top: 2px; color: #E6EAF0; font-size: 11px">压缩 182k → 31k</span>
+<span style="position: absolute; left: 62%; top: 0; bottom: 0; width: 2px; background: #F2B24C"></span>
+</div>
+
+<span style="color: #9AA4B2">人类回合</span>
+<div style="position: relative; height: 26px; background: #11151B; border-radius: 4px">
+<sc-for list="{{human}}" as="h" hint-placeholder-count="6"><span style="position: absolute; left: {{h.x}}%; top: 4px; width: 10px; height: 18px; background: {{h.c}}; border-radius: 2px"></span></sc-for>
+<span style="position: absolute; left: 62%; top: 0; bottom: 0; width: 2px; background: #F2B24C"></span>
+</div>
+
+<span style="color: #9AA4B2">成本累计</span>
+<div style="position: relative; height: 50px; background: #11151B; border-radius: 4px">
+<svg width="100%" height="50" viewBox="0 0 1000 40" preserveAspectRatio="none" role="img" aria-label="成本累计曲线"><polyline points="0,38 120,35 140,30 360,24 520,18 600,15 750,8 760,8 940,3" fill="none" stroke="#F2B24C" stroke-width="2" vector-effect="non-scaling-stroke"></polyline></svg>
+<span style="position: absolute; left: 62%; top: 0; bottom: 0; width: 2px; background: #F2B24C"></span>
+</div>
+
+<span style="display: flex; flex-direction: column; padding-top: 10px"><strong style="font-weight: 600">训练曲线回归排查</strong><span style="color: #9AA4B2; font-size: 11.5px">codex · gpt-6.2 · 等待审批</span></span>
+<div style="position: relative; height: 30px; background: #141922; border-radius: 4px; margin-top: 10px">
+<sc-for list="{{lanes.c1}}" as="s" hint-placeholder-count="9"><span style="position: absolute; top: 4px; height: 22px; left: {{s.l}}%; width: {{s.w}}%; background: {{s.c}}; border-radius: 2px"></span></sc-for>
+<span style="position: absolute; left: 62%; top: 0; bottom: 0; width: 2px; background: #F2B24C"></span>
+</div>
+<span style="display: flex; flex-direction: column; padding-left: 14px"><span>└ guardian 审查</span><span style="color: #9AA4B2; font-size: 11.5px">审查子线程 · 加密推理</span></span>
+<div style="position: relative; height: 24px; background: #141922; border-radius: 4px">
+<sc-for list="{{lanes.g1}}" as="s" hint-placeholder-count="2"><span style="position: absolute; top: 4px; height: 16px; left: {{s.l}}%; width: {{s.w}}%; background: {{s.c}}; border-radius: 2px"></span></sc-for>
+<span style="position: absolute; left: 62%; top: 0; bottom: 0; width: 2px; background: #F2B24C"></span>
+</div>
+</div>
+
+
+<div style="display: flex; flex-wrap: wrap; gap: 14px; padding: 14px 18px; margin-top: 14px; border-top: 1px solid #232A35; background: #11151B; flex: 1 1 auto">
+<div style="flex: 1 1 320px; display: flex; flex-direction: column; gap: 8px">
+<div style="color: #8590A0; font-size: 11px">播放头 · 35:12 · 主线 #96</div>
+<div style="display: flex; align-items: center; gap: 8px"><span style="background: #E8D44D; color: #1A1306; font-family: 'JetBrains Mono', monospace; font-weight: 600; padding: 1px 6px; border-radius: 3px">X</span><strong style="font-weight: 600">Bash</strong><span style="font-family: 'JetBrains Mono', monospace; color: #C9D1DC">npm run test:migration</span></div>
+<div style="display: flex; flex-wrap: wrap; gap: 6px; font-family: 'JetBrains Mono', monospace; font-size: 11.5px">
+<span style="background: #3A1717; color: #FFB0B0; padding: 2px 7px; border-radius: 4px">exit 1</span>
+<span style="background: #1B222C; color: #C9D1DC; padding: 2px 7px; border-radius: 4px">41.2 s</span>
+<span style="background: #1B222C; color: #C9D1DC; padding: 2px 7px; border-radius: 4px">输出 18.4 KB</span>
+<span style="background: #3A1E33; color: #FFB3E6; padding: 2px 7px; border-radius: 4px">23 s 后用户中断</span>
+</div>
+<div style="display: flex; gap: 8px; margin-top: 4px">
+<button style="background: #1B222C; color: #E6EAF0; border: 1px solid #2E3643; border-radius: 6px; padding: 7px 12px">在阅读器中打开</button>
+<button style="background: #1B222C; color: #E6EAF0; border: 1px solid #2E3643; border-radius: 6px; padding: 7px 12px">标注此处</button>
+</div>
+</div>
+<pre style="flex: 2 1 420px; margin: 0; background: #0A0D11; border: 1px solid #232A35; border-radius: 6px; padding: 10px 12px; font-family: 'JetBrains Mono', monospace; font-size: 11.5px; line-height: 1.55; color: #C9D1DC; white-space: pre-wrap">  ✓ invoices.migrate › copies line items (212 ms)
+  ✓ invoices.migrate › keeps currency precision (88 ms)
+<span style="color: #FF8A8A">  ✗ refunds.migrate › maps legacy status codes</span>
+<span style="color: #FF8A8A">    Expected: "partially_refunded"  Received: "refunded"</span>
+  … 312 行已折叠（首尾各 3 行）
+Tests: 1 failed, 46 passed, 47 total</pre>
+</div>
+</main>
+</div>
+
+<footer style="display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; padding: 6px 14px; background: #0A0D11; border-top: 1px solid #232A35; color: #8590A0; font-size: 11.5px; font-family: 'JetBrains Mono', 'Noto Sans SC', monospace">
+<span>图例：U 用户 · K 思考 · R/S 读与搜索 · E 改 · X 执行 · T 测试 · G 子代理 · C 压缩 · ▮粉 中断 · ▮蓝 审批</span>
+<span>空格 播放/暂停 · ← → 逐步 · +/− 缩放 · G 组对比</span>
+</footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const C = { U: '#5B9BFF', I: '#FF6BD5', A: '#7D8796', K: '#9C8CFF', R: '#3CC6C0', S: '#2FA39E', W: '#3CC6C0', E: '#FF9F43', X: '#E8D44D', T: '#3DDC84', t: '#FF5D5D', '!': '#FF5D5D', G: '#D07CFF', C: '#F2F4F7', P: '#5B9BFF', w: '#2A313C' };
+    const T = 60;
+    const seg = (list) => list.map(([a, b, k]) => ({ l: (a / T) * 100, w: Math.max(((b - a) / T) * 100, 0.35), c: C[k] }));
+    return {
+      ticks: [0, 10, 20, 30, 40, 50].map((m) => ({ x: (m / T) * 100, label: m + ' 分' })),
+      lanes: {
+        main: seg([[0, 0.8, 'U'], [0.9, 2.6, 'K'], [2.7, 5.8, 'R'], [5.9, 6.8, 'S'], [6.9, 7.8, 'G'], [7.9, 20.8, 'w'], [21, 22.8, 'K'], [23, 26.6, 'E'], [26.8, 28.6, 'X'], [28.6, 29.0, '!'], [29.2, 31, 'E'], [31.2, 35.2, 'X'], [35.2, 35.6, 'I'], [35.8, 36.6, 'U'], [36.8, 37.8, 'K'], [38, 41.8, 'E'], [42, 44.6, 'T'], [45, 45.8, 'C'], [46, 46.8, 'A'], [47, 47.7, 'U'], [47.9, 51.8, 'E'], [52, 56, 'X']]),
+        s1: seg([[8, 9.4, 'R'], [9.5, 10.6, 'R'], [10.7, 11.4, 'S'], [11.5, 13.2, 'W'], [13.3, 14.8, 'R'], [15, 15.9, 'A']]),
+        s2: seg([[8, 9, 'R'], [9.1, 12, 'E'], [12.1, 13.6, 'E'], [13.7, 15.4, 'X'], [15.4, 15.8, '!'], [16, 18.2, 'E'], [18.3, 20.2, 'X'], [20.3, 20.9, 'A']]),
+        s3: seg([[8, 9.1, 'S'], [9.2, 10.8, 'R'], [10.9, 12.2, 'R'], [12.3, 13, 'A']]),
+        c1: seg([[33, 33.6, 'U'], [33.7, 36, 'K'], [36.1, 40, 'X'], [40.1, 43, 'R'], [43.1, 47, 'X'], [47.1, 47.5, '!'], [47.6, 50, 'K'], [50.1, 52, 'E'], [52.2, 56, 'P']]),
+        g1: seg([[52.2, 53.4, 'K'], [53.5, 54, 'A']])
+      },
+      human: [[0, 'U'], [26.6, 'P'], [35.2, 'I'], [35.8, 'U'], [47, 'U']].map(([m, k]) => ({ x: (m / T) * 100, c: C[k] }))
+    };
+  }
+}
+</script>
+</body>
+</html>
