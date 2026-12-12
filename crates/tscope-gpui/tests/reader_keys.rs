@@ -152,3 +152,35 @@ fn subagent_and_open_path(cx: &mut TestAppContext) {
     assert_eq!(now, cli_dump(&basic, 1, ReaderOpts::default()));
     assert!(view.read_with(cx, |v, _| v.notice().is_none()));
 }
+
+/// The outline the window draws is the service's; clicking a compaction shows its turn, and
+/// clicking a subagent opens it.
+#[gpui::test]
+fn outline_clicks(cx: &mut TestAppContext) {
+    use tscope_service::nav::OutlineKind;
+    let dir = tempfile::tempdir().unwrap();
+    let mut all = fixtures_gen::subagent();
+    all.extend(fixtures_gen::messy());
+    fixtures_gen::write_all(dir.path(), &all).unwrap();
+    let theme = Rc::new(Theme::load(&[]));
+    let nav = ReaderNav::new(open(&dir.path().join("messy.jsonl")).unwrap(), false, 0);
+    let (view, cx) = cx.add_window_view(|window, cx| ReaderView::new(nav, theme.clone(), Some(false), window, cx));
+    let i = view.read_with(cx, |v, _| {
+        assert_eq!(v.outline_items(), v.nav.outline().as_slice());
+        v.outline_items().iter().position(|it| it.kind == OutlineKind::Compaction).unwrap()
+    });
+    view.update(cx, |v, cx| v.click_outline(i, cx));
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.nav.turn, v.outline_items()[i].turn);
+        assert_eq!(v.rows(), v.nav.rows().as_slice());
+    });
+
+    let main = dir.path().join("0b0e0000-0000-4000-8000-000000000003.jsonl");
+    view.update_in(cx, |v, window, cx| v.open_path(&main, window, cx));
+    let i =
+        view.read_with(cx, |v, _| v.outline_items().iter().position(|it| it.kind == OutlineKind::Subagent).unwrap());
+    view.update(cx, |v, cx| v.click_outline(i, cx));
+    assert_eq!(view.read_with(cx, |v, _| v.nav.depth()), 1);
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(view.read_with(cx, |v, _| (v.nav.depth(), v.rows() == v.nav.rows().as_slice())), (0, true));
+}

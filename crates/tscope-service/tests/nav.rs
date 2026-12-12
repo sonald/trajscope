@@ -202,3 +202,29 @@ fn enter_a_subagent_and_come_back() {
     assert_eq!(nav_dump(&n), at_parent, "nothing left to go back to");
     assert_ne!(before, at_parent);
 }
+
+#[test]
+fn outline_clicks() {
+    use tscope_service::nav::OutlineKind;
+    let f = fx(fixtures_gen::messy(), "messy.jsonl");
+    let mut n = nav(&f);
+    let items = n.outline();
+    assert_eq!(items.iter().filter(|i| i.kind == OutlineKind::Turn).count(), n.model.turns.len());
+    // A compaction: its turn comes up, and the row to bring into view is the compaction's own.
+    let c = items.iter().find(|i| i.kind == OutlineKind::Compaction).unwrap().clone();
+    let row = n.open_outline(&c).unwrap();
+    assert_eq!(n.turn, c.turn);
+    assert!(n.rows().iter().any(|r| r.key == row && r.tag == "压缩"));
+    assert!(n.outline().iter().filter(|i| i.on).all(|i| i.turn == c.turn));
+
+    // A subagent: it opens, and Backspace comes back to its turn.
+    let main = "0b0e0000-0000-4000-8000-000000000003";
+    let f = fx(fixtures_gen::subagent(), &format!("{main}.jsonl"));
+    let mut n = nav(&f);
+    let s = n.outline().into_iter().find(|i| i.kind == OutlineKind::Subagent).unwrap();
+    assert_eq!(s.sub, "4 步");
+    assert_eq!(n.open_outline(&s), None);
+    assert_eq!(n.trail(), ["主会话", "子代理 Find slow queries"]);
+    keys(&mut n, "backspace");
+    assert_eq!((n.depth(), n.turn), (0, s.turn));
+}

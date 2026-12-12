@@ -53,6 +53,9 @@ enum Cmd {
         /// Print the view model as JSON instead.
         #[arg(long)]
         json: bool,
+        /// Print the outline (turns, subagents, compactions, breaks) instead.
+        #[arg(long)]
+        outline: bool,
     },
     /// Read every session under a directory and print record counts (no content).
     Check { root: PathBuf },
@@ -75,7 +78,7 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<ExitCode> {
     match cli.cmd {
-        Cmd::Read { file, dump: _, turn, expand, flat, open: opened, close, select, utc_offset, json } => {
+        Cmd::Read { file, dump: _, turn, expand, flat, open: opened, close, select, utc_offset, json, outline } => {
             let t = open(&file).with_context(|| format!("读不了 {}", file.display()))?;
             let offset = utc_offset.or_else(|| std::env::var("TSCOPE_UTC_OFFSET").ok());
             let tz_offset_min = match offset {
@@ -89,6 +92,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
             if let Some(sel) = select {
                 let (a, b) = sel.split_once('.').context("--select 要写成 回合.步，比如 2.5")?;
                 opts.selected = Some((a.parse()?, b.parse()?));
+            }
+            if outline {
+                let nav = tscope_service::nav::ReaderNav::new(t, opts.subagent, opts.tz_offset_min);
+                print!("{}", tscope_service::dump::dump_outline(&nav.outline()));
+                return Ok(ExitCode::SUCCESS);
             }
             let m = build(&t, &Rules::builtin(), &opts);
             if json {

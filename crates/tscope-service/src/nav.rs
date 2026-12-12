@@ -494,6 +494,162 @@ impl ReaderNav {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutlineKind {
+    Turn,
+    Subagent,
+    Compaction,
+    Away,
+}
+
+/// One line of the outline (03 §2.2): a turn, and under it the subagents it started and the
+/// compactions and breaks inside it, in order.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct OutlineItem {
+    pub kind: OutlineKind,
+    /// Position in `model.turns` of the turn the item belongs to.
+    pub turn: usize,
+    /// The turn number, for turns.
+    pub lead: String,
+    pub title: String,
+    pub sub: String,
+    /// The turn's first tag ("测试失败 2 次，已修复").
+    pub tag: Option<String>,
+    pub flagged: bool,
+    /// The turn on screen, or an item inside it.
+    pub on: bool,
+    /// The conversation row the item points at.
+    pub row: Option<String>,
+    /// For subagents: the id to enter.
+    pub agent: Option<String>,
+}
+
+impl ReaderNav {
+    pub fn outline(&self) -> Vec<OutlineItem> {
+        let mut out = Vec::new();
+        for (pos, t) in self.model.turns.iter().enumerate() {
+            let on = pos == self.turn;
+            let mut sub = Vec::new();
+            if let Some(c) = &t.clock {
+                sub.push(c.clone());
+            }
+            if let Some(d) = t.duration_ms {
+                sub.push(duration_text(d));
+            }
+            sub.push(format!("{} 步", t.n_steps));
+            out.push(OutlineItem {
+                kind: OutlineKind::Turn,
+                turn: pos,
+                lead: t.index.to_string(),
+                title: if t.prompt_seq.is_none() { "开场".to_string() } else { t.headline.clone() },
+                sub: sub.join(" · "),
+                tag: t.tags.first().cloned(),
+                flagged: t.ends_failed || t.tags.iter().any(|g| g.contains("中断")),
+                on,
+                row: None,
+                agent: None,
+            });
+            let mut inner = Vec::new();
+            for b in &t.blocks {
+                outline_events(b, t.index, &mut inner);
+            }
+            for (kind, row, title, agent) in inner {
+                let sub = match (&kind, &agent) {
+                    (OutlineKind::Subagent, Some(id)) => {
+                        self.traj.subagent(id).map(subagent_counts).unwrap_or_default()
+                    }
+                    _ => String::new(),
+                };
+                let seq = row.rsplit_once(".x").and_then(|(_, seq)| seq.parse::<usize>().ok());
+                let ts = seq.and_then(|seq| self.traj.events.get(seq)).and_then(|e| e.ts);
+                let title = match kind {
+                    // How long you were gone: from the last event before it that has a time.
+                    OutlineKind::Away => {
+                        let before = seq.and_then(|seq| self.traj.events[..seq].iter().rev().find_map(|e| e.ts));
+                        match (before, ts) {
+                            (Some(a), Some(b)) if b > a => format!("离开 {} · {title}", duration_text(b - a)),
+                            _ => format!("离开 · {title}"),
+                        }
+                    }
+                    _ => title,
+                };
+                let title = match ts.map(|ts| crate::reader::clock(ts, self.opts.tz_offset_min)) {
+                    Some(c) => format!("{c} {title}"),
+                    None => title,
+                };
+                out.push(OutlineItem {
+                    kind,
+                    turn: pos,
+                    lead: String::new(),
+                    title,
+                    sub,
+                    tag: None,
+                    flagged: false,
+                    on,
+                    row: Some(row),
+                    agent,
+                });
+            }
+        }
+        out
+    }
+
+    /// A click in the outline: show that turn; a subagent opens. Returns the row to bring into
+    /// view, if the item points at one.
+    pub fn open_outline(&mut self, item: &OutlineItem) -> Option<String> {
+        self.go_turn(Some(item.turn));
+        match (&item.kind, &item.agent) {
+            (OutlineKind::Subagent, Some(id)) => {
+                let title = item.title.clone();
+                self.enter_subagent(id, &title);
+                None
+            }
+            _ => item.row.clone(),
+        }
+    }
+}
+
+/// "23 步 · 报错 1 次" for a subagent's own run.
+fn subagent_counts(t: &Trajectory) -> String {
+    let calls: Vec<_> = t
+        .events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            tscope_model::EventKind::ToolCall(c) => Some(c),
+            _ => None,
+        })
+        .collect();
+    let errors = calls.iter().filter(|c| c.result.as_ref().is_some_and(|r| r.is_error)).count();
+    if errors > 0 { format!("{} 步 · 报错 {errors} 次", calls.len()) } else { format!("{} 步", calls.len()) }
+}
+
+type OutlineEvent = (OutlineKind, String, String, Option<String>);
+
+fn outline_events(b: &Block, turn: usize, out: &mut Vec<OutlineEvent>) {
+    match b {
+        Block::Note { seq, kind: NoteKind::Compaction, text } => {
+            out.push((OutlineKind::Compaction, format!("t{turn}.x{seq}"), text.clone(), None))
+        }
+        Block::Note { seq, kind: NoteKind::Away, text } => {
+            out.push((OutlineKind::Away, format!("t{turn}.x{seq}"), text.clone(), None))
+        }
+        Block::Step(s) => {
+            if let Some(id) = &s.subagent {
+                out.push((OutlineKind::Subagent, format!("t{turn}.n{}", s.n), s.title.clone(), Some(id.clone())));
+            }
+        }
+        Block::Reads { steps, .. } => {
+            for s in steps {
+                outline_events(&Block::Step(s.clone()), turn, out);
+            }
+        }
+        Block::Segment(sg) => sg.items.iter().for_each(|b| outline_events(b, turn, out)),
+        Block::Round(r) => r.blocks.iter().for_each(|b| outline_events(b, turn, out)),
+        _ => {}
+    }
+}
+
 /// Round and segment ids that contain step `n`.
 fn containers_of(t: &TurnVm, n: usize) -> Vec<String> {
     fn walk(b: &Block, n: usize, path: &mut Vec<String>) -> bool {

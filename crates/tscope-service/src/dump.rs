@@ -207,3 +207,26 @@ pub fn tz_label(min: i32) -> String {
     let (h, m) = (min.abs() / 60, min.abs() % 60);
     if m == 0 { format!("UTC{sign}{h}") } else { format!("UTC{sign}{h}:{m:02}") }
 }
+
+/// The outline as text (03 §2.2): one line per turn, the turn on screen marked `>`, turns that
+/// ended badly marked `●`; subagents, compactions and breaks indented under their turn.
+pub fn dump_outline(items: &[crate::nav::OutlineItem]) -> String {
+    use crate::nav::OutlineKind;
+    let mut s = String::new();
+    for it in items {
+        match it.kind {
+            OutlineKind::Turn => {
+                let mark = if it.on { '>' } else { ' ' };
+                let flag = if it.flagged { " ●" } else { "" };
+                s.push_str(&format!("{mark}{:>3}  {}  · {}{flag}\n", it.lead, it.title, it.sub));
+                if let Some(tag) = &it.tag {
+                    s.push_str(&format!("       [{tag}]\n"));
+                }
+            }
+            OutlineKind::Subagent => s.push_str(&format!("       └ 子代理 {} · {}\n", it.title, it.sub)),
+            OutlineKind::Compaction => s.push_str(&format!("       · {}\n", it.title)),
+            OutlineKind::Away => s.push_str(&format!("       · {}\n", it.title)),
+        }
+    }
+    s
+}

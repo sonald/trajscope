@@ -1,0 +1,16 @@
+---
+source: crates/tscope-service/tests/snapshots.rs
+expression: text
+---
+>  1  把日志从 log 换成 tracing  · 10:00 · 12 秒 · 5 步 ●
+       [被你中断]
+   2  别跑 release，太慢了，用 debug  · 10:00 · 5 秒 · 1 步
+       [你的纠正]
+       · 10:00 上下文压缩（自动）· 压缩前 162,000 token
+   3  继续，把剩下的文件也改掉  · 10:00 · 18 秒 · 6 步
+       · 10:43 离开 42 分钟 · Migrating logging to tracing; build passes.
+   4  后台任务 bg-7 失败：Background test run failed: 3 tests  · 10:43 · 2 秒 · 0 步
+       [系统触发]
+
+>  1  帮我查一下为什么列表接口慢  · 10:00 · 33 秒 · 4 步
+       └ 子代理 Find slow queries · 4 步

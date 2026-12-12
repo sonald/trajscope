@@ -9,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use tscope_model::TurnOrigin;
 use tscope_service::detail::{RawView, StepDetail};
-use tscope_service::nav::{Page, ReaderNav, Row, RowKind};
+use tscope_service::nav::{OutlineItem, OutlineKind, Page, ReaderNav, Row, RowKind};
 use tscope_service::reader::{StepVm, duration_text};
 
 use crate::theme::{Palette, Theme};
@@ -27,6 +27,7 @@ pub struct ReaderView {
     header: Option<(String, String)>,
     detail: Option<(usize, StepVm, Result<StepDetail, String>)>,
     raw: Option<Result<RawView, String>>,
+    outline: Rc<Vec<OutlineItem>>,
     /// How many subagents deep the list shows, and the scroll position of each level above.
     depth: usize,
     scrolls: Vec<ListOffset>,
@@ -134,6 +135,7 @@ impl ReaderView {
             header: None,
             detail: None,
             raw: None,
+            outline: Rc::new(Vec::new()),
             depth: 0,
             scrolls: Vec::new(),
             notice: None,
@@ -290,6 +292,7 @@ impl ReaderView {
             }
             _ => None,
         };
+        self.outline = Rc::new(self.nav.outline());
         self.raw = match self.nav.page {
             Page::Raw => self.nav.raw().map(|r| r.map_err(|e| e.to_string())),
             Page::Convo => None,
@@ -335,11 +338,22 @@ impl ReaderView {
         cx.notify();
     }
 
-    fn click_turn(&mut self, pos: usize, cx: &mut Context<Self>) {
-        self.nav.show_turn(pos);
+    /// A click on an outline line: a turn, or a subagent, compaction or break inside one.
+    pub fn click_outline(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(item) = self.outline.get(i).cloned() else { return };
+        let same_turn = item.turn == self.nav.turn;
+        let row = self.nav.open_outline(&item);
         self.refresh();
-        self.list.scroll_to(ListOffset::default());
+        match row.and_then(|k| self.rows.iter().position(|r| r.key == k)) {
+            Some(ix) => self.list.scroll_to_reveal_item(ix),
+            None if !same_turn && self.nav.depth() == self.depth => self.list.scroll_to(ListOffset::default()),
+            None => {}
+        }
         cx.notify();
+    }
+
+    pub fn outline_items(&self) -> &[OutlineItem] {
+        &self.outline
     }
 }
 
@@ -466,37 +480,22 @@ impl ReaderView {
         col =
             col.child(div().px(px(24.)).pt(px(8.)).pb(px(4.)).text_size(px(t.small)).text_color(p.faint).child("回合"));
         let mut turns = div().id("outline-turns").flex_1().min_h_0().overflow_y_scroll().flex().flex_col();
-        for (pos, turn) in m.turns.iter().enumerate() {
-            let on = pos == self.nav.turn;
-            let title = if turn.prompt_seq.is_none() { "开场".to_string() } else { turn.headline.clone() };
-            let mut sub = Vec::new();
-            if let Some(c) = &turn.clock {
-                sub.push(c.clone());
-            }
-            if let Some(d) = turn.duration_ms {
-                sub.push(duration_text(d));
-            }
-            sub.push(format!("{} 步", turn.n_steps));
-            let flagged = turn.ends_failed || turn.tags.iter().any(|t| t.contains("中断"));
-            turns = turns.child(
-                div()
-                    .id(("turn", pos))
-                    .mx(px(12.))
-                    .px(px(12.))
+        for (i, it) in self.outline.iter().enumerate() {
+            let line = div()
+                .id(("outline", i))
+                .mx(px(12.))
+                .px(px(12.))
+                .rounded(px(8.))
+                .flex()
+                .gap(px(12.))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| this.click_outline(i, cx)));
+            turns = turns.child(match it.kind {
+                OutlineKind::Turn => line
                     .py(px(10.))
-                    .rounded(px(8.))
-                    .flex()
-                    .gap(px(12.))
-                    .when(on, |d| d.bg(p.sel))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.click_turn(pos, cx)))
+                    .when(it.on, |d| d.bg(p.sel))
                     .child(
-                        div()
-                            .flex_none()
-                            .w(px(18.))
-                            .text_size(px(t.small))
-                            .text_color(p.faint)
-                            .child(turn.index.to_string()),
+                        div().flex_none().w(px(18.)).text_size(px(t.small)).text_color(p.faint).child(it.lead.clone()),
                     )
                     .child(
                         div()
@@ -504,14 +503,37 @@ impl ReaderView {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().truncate().when(on, |d| d.font_weight(FontWeight::MEDIUM)).child(title))
-                            .child(div().truncate().text_size(px(t.small)).text_color(p.faint).child(sub.join(" · ")))
-                            .children(turn.tags.first().map(|tag| {
-                                div().truncate().text_size(px(t.small)).text_color(p.muted).child(tag.clone())
-                            })),
+                            .child(
+                                div()
+                                    .truncate()
+                                    .when(it.on, |d| d.font_weight(FontWeight::MEDIUM))
+                                    .child(it.title.clone()),
+                            )
+                            .child(div().truncate().text_size(px(t.small)).text_color(p.faint).child(it.sub.clone()))
+                            .children(
+                                it.tag
+                                    .clone()
+                                    .map(|tag| div().truncate().text_size(px(t.small)).text_color(p.muted).child(tag)),
+                            ),
                     )
-                    .when(flagged, |d| d.child(div().flex_none().mt(px(9.)).size(px(7.)).rounded_full().bg(p.bad))),
-            );
+                    .when(it.flagged, |d| d.child(div().flex_none().mt(px(9.)).size(px(7.)).rounded_full().bg(p.bad))),
+                // Subagents, compactions and breaks hang under their turn, smaller.
+                _ => line
+                    .py(px(4.))
+                    .pl(px(42.))
+                    .text_size(px(t.small))
+                    .text_color(p.muted)
+                    .child(div().flex_none().text_color(p.faint).child(if it.kind == OutlineKind::Subagent {
+                        "子代理"
+                    } else {
+                        "·"
+                    }))
+                    .child(div().flex_1().min_w_0().truncate().child(if it.sub.is_empty() {
+                        it.title.clone()
+                    } else {
+                        format!("{} · {}", it.title, it.sub)
+                    })),
+            });
         }
         col.child(turns).child(
             div()

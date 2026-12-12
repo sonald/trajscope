@@ -74,3 +74,22 @@ fn subagent() {
         )
     );
 }
+
+fn outline_of(fixtures: Vec<Fixture>, name: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    fixtures_gen::write_all(dir.path(), &fixtures).unwrap();
+    let path = dir.path().join(name);
+    let nav = tscope_service::nav::ReaderNav::new(open(&path).unwrap(), is_subagent_path(&path), 0);
+    tscope_service::dump::dump_outline(&nav.outline())
+}
+
+/// `tscope read --outline`: turns, the subagent under its turn, a compaction and a break.
+#[test]
+fn outlines() {
+    let text = format!(
+        "{}\n{}",
+        outline_of(fixtures_gen::messy(), "messy.jsonl"),
+        outline_of(fixtures_gen::subagent(), "0b0e0000-0000-4000-8000-000000000003.jsonl")
+    );
+    insta::assert_snapshot!(text);
+}
