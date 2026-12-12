@@ -195,6 +195,8 @@ pub struct ReaderNav {
     pub following: bool,
     /// Growth that arrived while a subagent was open, applied on the way back.
     pending: Vec<(Option<Trajectory>, Vec<tscope_model::Subagent>)>,
+    /// A whole new reading that arrived while a subagent was open (it replaces `pending`).
+    pending_whole: Option<Trajectory>,
 }
 
 impl ReaderNav {
@@ -229,6 +231,7 @@ impl ReaderNav {
             reveal: None,
             following: false,
             pending: Vec::new(),
+            pending_whole: None,
         };
         nav.focus_first();
         nav
@@ -253,6 +256,35 @@ impl ReaderNav {
             }
         }
         self.corpus = None;
+        self.rebuild();
+        if !self.query.is_empty() {
+            let q = std::mem::take(&mut self.query);
+            self.set_query(&q);
+        }
+        if self.following && was_last && self.page == Page::Convo {
+            self.go_latest();
+        }
+    }
+
+    /// The file was read again whole (a pi session, a Codex rollout): show the new reading and
+    /// keep the place, the open step, the search and following, as far as they still exist.
+    /// A pi session can now show another branch, so turns from the old one may be gone.
+    pub fn replace(&mut self, traj: Trajectory) {
+        if self.depth() > 0 {
+            self.pending.clear();
+            self.pending_whole = Some(traj);
+            return;
+        }
+        let was_last = self.turn + 1 >= self.model.turns.len();
+        self.traj = traj;
+        self.corpus = None;
+        self.model = build(&self.traj, &self.rules, &self.opts);
+        let turns = self.model.turns.len();
+        if self.turn >= turns {
+            self.turn = turns.saturating_sub(1);
+            self.opts.selected = None;
+            self.copy_menu = false;
+        }
         self.rebuild();
         if !self.query.is_empty() {
             let q = std::mem::take(&mut self.query);
@@ -771,6 +803,9 @@ impl ReaderNav {
                 self.copy_menu = false;
                 self.clear_search();
                 if self.depth() == 0 {
+                    if let Some(t) = self.pending_whole.take() {
+                        self.replace(t);
+                    }
                     for (d, subs) in mem::take(&mut self.pending) {
                         self.grow(d, subs);
                     }

@@ -86,7 +86,7 @@ fn literal(line: &[u8], pointer: &str) -> String {
 /// the call's id (`input`, `arguments`); a Codex call is the record's payload (`input` for a
 /// custom tool, `arguments` for a function), and a command Codex ran by itself is an
 /// `item_completed` record holding both command and output.
-fn input_pointer(t: &Trajectory, record: &Value, id: &str) -> Option<String> {
+pub(crate) fn input_pointer(t: &Trajectory, record: &Value, id: &str) -> Option<String> {
     match t.harness {
         Harness::Codex => {
             if record.pointer("/payload/item").is_some() {
@@ -107,7 +107,7 @@ fn input_pointer(t: &Trajectory, record: &Value, id: &str) -> Option<String> {
 }
 
 /// Where the call's output sits in its result record.
-fn output_pointer(t: &Trajectory, record: &Value, id: &str) -> Option<String> {
+pub(crate) fn output_pointer(t: &Trajectory, record: &Value, id: &str) -> Option<String> {
     match t.harness {
         Harness::Codex => ["/payload/item/aggregated_output", "/payload/output"]
             .into_iter()

@@ -42,6 +42,8 @@ pub enum Poll {
         delta: Option<Box<Trajectory>>,
         subagents: Vec<Subagent>,
     },
+    /// A file read whole changed: here it is, read again (a pi session, a Codex rollout).
+    Reread(Box<Trajectory>),
     /// The file got shorter or was replaced: open it again.
     Rewritten,
 }
@@ -114,7 +116,13 @@ impl Follower {
         let size = meta.len();
         let mut delta = None;
         if size != self.size {
-            if self.whole || size < self.resume.offset {
+            if self.whole {
+                let t = crate::open(&self.path)?;
+                self.size = size;
+                self.last_change = mtime(&meta);
+                return Ok(Poll::Reread(Box::new(t)));
+            }
+            if size < self.resume.offset {
                 return Ok(Poll::Rewritten);
             }
             let mut f = fs::File::open(&self.path)?;

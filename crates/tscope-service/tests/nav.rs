@@ -358,6 +358,10 @@ fn poll(f: &mut Follower, n: &mut ReaderNav) -> bool {
             n.grow(delta.map(|d| *d), subagents);
             true
         }
+        Poll::Reread(t) => {
+            n.replace(*t);
+            true
+        }
         Poll::Nothing => false,
         Poll::Rewritten => panic!("not rewritten"),
     }
@@ -440,4 +444,45 @@ fn growth_inside_a_subagent_waits() {
     keys(&mut n, "backspace");
     assert_eq!(n.depth(), 0);
     assert_eq!(json(&n.traj), json(&open(&f.path).unwrap()));
+}
+
+/// A pi session is read again whole on every change (a new entry can move the route to
+/// another branch): the place, the open step and following carry over.
+#[test]
+fn following_a_pi_session_read_whole() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/pi/tree.jsonl");
+    let all = std::fs::read(&src).unwrap();
+    let ends = line_ends(&all);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("2026-03-01T10-00-00-000Z_s.jsonl");
+    // Up to the failing test of turn 1 (line 10).
+    std::fs::write(&path, &all[..ends[9]]).unwrap();
+    let (t, mut fol) = Follower::open(&path).unwrap();
+    let mut n = ReaderNav::new(t, false, 0);
+    keys(&mut n, "end");
+    assert!(n.following);
+    let mut at = ends[9];
+    for &e in &ends[10..] {
+        append(&path, &all[at..e]);
+        at = e;
+        assert!(poll(&mut fol, &mut n));
+        assert_eq!(n.turn, n.model.turns.len() - 1, "following keeps the latest turn");
+        assert_eq!(json(&n.traj), json(&open(&path).unwrap()));
+    }
+    assert_eq!(n.model.turns.len(), 3);
+    // Open a step of turn 1, stop following; a reread keeps it open.
+    keys(&mut n, "[ [");
+    assert!(!n.following);
+    assert_eq!(n.turn, 0);
+    let before = n.rows();
+    let last: serde_json::Value = serde_json::from_slice(&all[ends[ends.len() - 2]..ends[ends.len() - 1]]).unwrap();
+    let label = format!(
+        r#"{{"type":"label","id":"zz000001","parentId":"{}","timestamp":"2026-03-01T10:09:00.000Z","targetId":"{}","label":"x"}}"#,
+        last["id"].as_str().unwrap(),
+        last["id"].as_str().unwrap()
+    ) + "\n";
+    append(&path, label.as_bytes());
+    assert!(poll(&mut fol, &mut n));
+    assert_eq!(n.turn, 0);
+    assert_eq!(n.rows(), before);
 }

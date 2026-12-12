@@ -236,6 +236,12 @@ impl ReaderView {
                 self.live = live;
                 cx.notify();
             }
+            Ok(Poll::Reread(t)) => {
+                self.nav.replace(*t);
+                self.live = live;
+                self.sync_tail();
+                cx.notify();
+            }
             Ok(Poll::Rewritten) => {
                 let path = f.path().to_path_buf();
                 self.open_path(&path, window, cx);

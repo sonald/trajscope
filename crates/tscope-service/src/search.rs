@@ -9,6 +9,8 @@ use serde_json::Value;
 use tscope_model::{EventKind, Trajectory};
 use tscope_payload::record::read_at;
 
+use crate::detail::{input_pointer, output_pointer};
+
 /// Searchable text of each event, lowercased, by event seq.
 pub struct Corpus {
     entries: Vec<(u32, String)>,
@@ -35,14 +37,14 @@ impl Corpus {
                     // The input's strings (an edit's old and new text, say), then the output.
                     if let Ok(bytes) = read_at(path, e.span.offset, e.span.len)
                         && let Ok(v) = serde_json::from_slice::<Value>(&bytes)
-                        && let Some(input) = block(&v, "id", &c.id).and_then(|b| b.get("input"))
+                        && let Some(input) = input_pointer(t, &v, &c.id).and_then(|p| v.pointer(&p))
                     {
                         strings(input, &mut parts);
                     }
                     if let Some(r) = &c.result
                         && let Ok(bytes) = read_at(path, r.span.offset, r.span.len)
                         && let Ok(v) = serde_json::from_slice::<Value>(&bytes)
-                        && let Some(content) = block(&v, "tool_use_id", &c.id).and_then(|b| b.get("content"))
+                        && let Some(content) = output_pointer(t, &v, &c.id).and_then(|p| v.pointer(&p))
                     {
                         // A string, or text parts; not the parts' "type" fields.
                         match content {
@@ -71,12 +73,6 @@ impl Corpus {
         }
         self.entries.iter().filter(|(_, t)| t.contains(&q)).map(|(seq, _)| *seq).collect()
     }
-}
-
-/// The content block of a record with `key == id` (`tool_use` by `id`, `tool_result` by
-/// `tool_use_id`).
-fn block<'a>(v: &'a Value, key: &str, id: &str) -> Option<&'a Value> {
-    v.pointer("/message/content")?.as_array()?.iter().find(|b| b.get(key).and_then(Value::as_str) == Some(id))
 }
 
 fn strings(v: &Value, out: &mut Vec<String>) {
