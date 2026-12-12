@@ -6,10 +6,13 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
 use tscope_adapters::claude_code;
-use tscope_store::{Change, Doc, Store};
+use tscope_model::Trajectory;
+use tscope_store::{Change, Doc, Input, Parsed, Store};
 
-use crate::{Rules, is_subagent_path, reader};
+use crate::is_subagent_path;
+use crate::reader::{Numbering, numbering};
 
 /// Where the index lives: `$TSCOPE_DATA_DIR`, else `$XDG_DATA_HOME/trajscope`, else
 /// `~/.local/share/trajscope` (macOS: `~/Library/Application Support/trajscope`).
@@ -54,13 +57,37 @@ impl Report {
     }
 }
 
-/// The document for one Claude Code file: a main session or one of its subagents.
-pub fn claude_doc(path: &Path, bytes: &[u8], rules: &Rules) -> Doc {
+/// What is kept at a Claude Code file's checkpoint to read on from there.
+#[derive(Serialize, Deserialize)]
+struct ClaudeResume {
+    adapter: claude_code::Resume,
+    numbering: Numbering,
+}
+
+/// Read a Claude Code file (a main session or one of its subagents), whole or from its
+/// checkpoint, into the document the store keeps.
+pub fn claude_parse(path: &Path, input: Input<'_>) -> Result<Parsed> {
     let subagent = is_subagent_path(path);
-    let traj = claude_code::parse(path, bytes, subagent);
-    let numbering = reader::numbering(&traj, rules, subagent);
+    let (traj, adapter, mut n) = match input {
+        Input::Whole(bytes) => {
+            let (t, r) = claude_code::parse_from(path, bytes, subagent, None);
+            (t, r, Numbering::default())
+        }
+        Input::Tail { bytes, resume } => {
+            let from: ClaudeResume = serde_json::from_str(resume)?;
+            let (t, r) = claude_code::parse_from(path, bytes, subagent, Some(&from.adapter));
+            (t, r, from.numbering)
+        }
+    };
+    let numbers = numbering(&traj, subagent, &mut n);
+    let resume = serde_json::to_string(&ClaudeResume { adapter, numbering: n })?;
+    Ok(Parsed { docs: vec![claude_doc(path, traj, numbers)], resume: Some(resume) })
+}
+
+/// The document for one Claude Code file, with its reader numbering.
+pub fn claude_doc(path: &Path, traj: Trajectory, numbering: Vec<(u32, u32)>) -> Doc {
     let stem = |p: &Path| p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    if subagent {
+    if is_subagent_path(path) {
         // <session>/subagents/agent-<id>.jsonl
         let session = path.parent().and_then(Path::parent).map(stem).unwrap_or_default();
         let file = stem(path);
@@ -92,11 +119,10 @@ pub const CLAUDE: &str = "claude_code";
 /// Bring the index up to date with a Claude Code projects root.
 pub fn index_claude(store: &mut Store, root: &Path) -> Result<Report> {
     let start = Instant::now();
-    let rules = Rules::builtin();
     let files = claude_files(root);
     let mut r = Report { files: files.len(), ..Report::default() };
     for f in &files {
-        match store.sync(f, CLAUDE, |b| vec![claude_doc(f, b, &rules)]) {
+        match store.sync(f, CLAUDE, |input| claude_parse(f, input)) {
             Ok(c) => r.add(c),
             Err(_) => r.failed += 1,
         }

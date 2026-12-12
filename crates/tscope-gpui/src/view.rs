@@ -10,6 +10,7 @@ use gpui_kit::*;
 use tscope_model::TurnOrigin;
 use tscope_service::detail::CopyItem;
 use tscope_service::detail::{OUTPUT_MORE_LINES, RawView, StepDetail};
+use tscope_service::follow::{Follower, Poll};
 use tscope_service::nav::{Mode, OutlineItem, OutlineKind, Page, ReaderNav, Row, RowKind};
 use tscope_service::reader::{StepVm, duration_text};
 
@@ -42,7 +43,16 @@ pub struct ReaderView {
     scrolls: Vec<ListOffset>,
     /// A message at the top of the window, e.g. a dropped file that could not be read.
     notice: Option<String>,
+    /// The open file, watched for growth (01 LV-2), and the task that looks at it.
+    follower: Option<Follower>,
+    poll_task: Option<Task<()>>,
+    /// The list is in tail mode: it stays at the bottom as rows are added.
+    tail: bool,
+    live: bool,
 }
+
+/// How often the open file is looked at. One `stat` when nothing changed.
+const POLL: Duration = Duration::from_millis(250);
 
 /// Frame timing for `scripts/bench.sh` (05 M1-8): time to the first frame, and optionally
 /// scroll the conversation by itself and count frames, like `spike/gpui-check`.
@@ -165,9 +175,79 @@ impl ReaderView {
             depth: 0,
             scrolls: Vec::new(),
             notice: None,
+            follower: None,
+            poll_task: None,
+            tail: false,
+            live: false,
         };
         v.cache();
         v
+    }
+
+    /// Watch the open file and show what is appended. A file written to recently is followed
+    /// from the start: the latest turn, scrolled to the bottom (01 LV-2).
+    pub fn follow(&mut self, f: Follower, follow_now: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.live = f.is_live();
+        self.follower = Some(f);
+        if self.live && follow_now {
+            self.nav.key("end");
+            self.refresh();
+        }
+        self.sync_tail();
+        if self.poll_task.is_none() {
+            self.poll_task = Some(cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(POLL).await;
+                    if this.update_in(cx, |v, window, cx| v.poll_file(window, cx)).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.live
+    }
+
+    /// Put the list in tail mode while the reader follows, and out of it when it stops.
+    fn sync_tail(&mut self) {
+        if self.nav.following != self.tail {
+            self.tail = self.nav.following;
+            self.list.set_follow_mode(if self.tail { FollowMode::Tail } else { FollowMode::Normal });
+        }
+    }
+
+    fn poll_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(f) = self.follower.as_mut() else { return };
+        let polled = f.poll();
+        let live = f.is_live();
+        match polled {
+            Ok(Poll::Grew { delta, subagents }) => {
+                if self.tail && !self.list.is_following_tail() {
+                    self.nav.following = false;
+                }
+                self.nav.grow(delta.map(|d| *d), subagents);
+                self.refresh();
+                self.sync_tail();
+                if self.nav.following {
+                    self.list.scroll_to_end();
+                }
+                self.live = live;
+                cx.notify();
+            }
+            Ok(Poll::Rewritten) => {
+                let path = f.path().to_path_buf();
+                self.open_path(&path, window, cx);
+            }
+            // Nothing new, or the file is gone for now: keep what is shown.
+            Ok(Poll::Nothing) | Err(_) => {
+                if live != self.live {
+                    self.live = live;
+                    cx.notify();
+                }
+            }
+        }
     }
 
     pub fn set_measure(&mut self, m: Measure) {
@@ -241,6 +321,7 @@ impl ReaderView {
         let used = self.nav.key(key);
         if used {
             self.refresh();
+            self.sync_tail();
             self.flush_copy(cx);
             cx.notify();
         }
@@ -395,8 +476,8 @@ impl ReaderView {
     /// Open another session file in this window (a file dropped on it). If it cannot be read,
     /// the current session stays and the window says why.
     pub fn open_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        match tscope_service::open(path) {
-            Ok(traj) => {
+        match Follower::open(path) {
+            Ok((traj, follower)) => {
                 let tz = self.nav.opts.tz_offset_min;
                 self.nav = ReaderNav::new(traj, tscope_service::is_subagent_path(path), tz);
                 self.notice = None;
@@ -406,6 +487,9 @@ impl ReaderView {
                 self.list.reset(rows.len());
                 self.rows = Rc::new(rows);
                 self.cache();
+                self.tail = false;
+                self.list.set_follow_mode(FollowMode::Normal);
+                self.follow(follower, true, window, cx);
                 window.set_window_title(&format!("{} · TrajScope", self.nav.model.title));
             }
             Err(e) => {
@@ -507,6 +591,7 @@ impl ReaderView {
         let t = &self.theme;
         let m = &self.nav.model;
         let trail = self.nav.trail();
+        let badge = self.live.then(|| self.live_badge(p, cx));
         let tab = |name: &'static str, page: Page| {
             let on = self.nav.page == page;
             div()
@@ -562,7 +647,42 @@ impl ReaderView {
                         div().truncate().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(m.title.clone()),
                     ),
             )
+            .children(badge)
             .child(div().h_full().flex().gap(px(28.)).child(tab("对话", Page::Convo)).child(tab("原文", Page::Raw)))
+    }
+
+    /// "● 正在写入", and while not following, how to catch up.
+    fn live_badge(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        let t = &self.theme;
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .text_size(px(t.small))
+            .text_color(p.muted)
+            .child(div().size(px(7.)).rounded_full().bg(p.accent))
+            .child("正在写入")
+            .when(!self.nav.following, |d| {
+                d.child(
+                    div()
+                        .id("follow")
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.press("end", cx);
+                        }))
+                        .child(kbd("End", p))
+                        .child("跟到最新"),
+                )
+            })
+    }
+
+    /// Whether the reader follows the latest turn (for tests).
+    pub fn following(&self) -> bool {
+        self.nav.following && self.tail
     }
 
     fn outline(&self, p: Palette, cx: &mut Context<Self>) -> Div {
@@ -1246,6 +1366,11 @@ impl Focusable for ReaderView {
 impl Render for ReaderView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.tick(window, cx);
+        // Scrolled up while following: stop following (01 LV-2); End starts again.
+        if self.tail && !self.list.is_following_tail() {
+            self.nav.following = false;
+            self.sync_tail();
+        }
         // The search was dropped (a subagent entered or left, another file opened): empty the box
         // too, unless it is being typed in.
         if self.nav.query.is_empty() {

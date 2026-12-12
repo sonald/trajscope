@@ -11,10 +11,11 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tscope_model::{
-    BrokenReason, Event, EventKind, Fidelity, Harness, IngestCounts, Millis, ModelCall, SideUsage, Span, Subagent,
-    ToolCall, ToolKind, ToolResult, Trajectory, TurnOrigin, Usage,
+    BrokenReason, EarlierCall, Event, EventKind, Fidelity, Harness, IngestCounts, Millis, ModelCall, SideUsage, Span,
+    Subagent, ToolCall, ToolKind, ToolResult, Trajectory, TurnOrigin, Usage,
 };
 
 use crate::util::{cut_chars, head_lines, parse_iso_millis, tail_lines};
@@ -113,9 +114,50 @@ pub fn read_file(path: &Path, is_subagent: bool) -> io::Result<Trajectory> {
 /// Read a file's bytes (all of them, or a prefix the caller read). `path` only names the
 /// trajectory.
 pub fn parse(path: &Path, bytes: &[u8], is_subagent: bool) -> Trajectory {
-    let mut b = Builder::new(path, is_subagent);
+    parse_from(path, bytes, is_subagent, None).0
+}
+
+/// Where reading stopped, and what is needed to go on from there as if the file had been
+/// read in one go (M2-2). Kept with the index's checkpoint.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Resume {
+    /// Bytes and lines read so far.
+    pub offset: u64,
+    pub line: u32,
+    pub next_seq: u32,
+    pub next_group: u32,
+    /// Calls still waiting for their result, by tool call id.
+    calls: HashMap<String, PendingCall>,
+    /// The latest model call and its `message.id`: the next record may continue it.
+    last_call: Option<(u32, ModelCall)>,
+    id: String,
+    ai_title: Option<String>,
+    custom_title: Option<String>,
+    cwd: Option<String>,
+    git_branch: Option<String>,
+    model: Option<String>,
+    started: Option<Millis>,
+    ended: Option<Millis>,
+    cost_usd: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct PendingCall {
+    seq: u32,
+    ts: Option<Millis>,
+    name: String,
+    kind: ToolKind,
+}
+
+/// Read `bytes`, which follow the point `from` stopped at (or start the file when `from` is
+/// None). Returns the part read, numbered on from the previous one (see
+/// [`Trajectory::extend`]), and where it stopped. To go on later, pass only complete lines:
+/// a half line read now is not read again.
+pub fn parse_from(path: &Path, bytes: &[u8], is_subagent: bool, from: Option<&Resume>) -> (Trajectory, Resume) {
+    let mut b = Builder::new(path, is_subagent, from);
+    let base = from.map_or(0, |r| r.offset as usize);
     let mut offset = 0usize;
-    let mut line_no = 0u32;
+    let mut line_no = from.map_or(0, |r| r.line);
     while offset < bytes.len() {
         line_no += 1;
         let (end, has_newline) = match memchr(b'\n', &bytes[offset..]) {
@@ -125,12 +167,12 @@ pub fn parse(path: &Path, bytes: &[u8], is_subagent: bool) -> Trajectory {
         let line = &bytes[offset..end];
         let trimmed_len = line.iter().rposition(|c| !c.is_ascii_whitespace()).map_or(0, |i| i + 1);
         if trimmed_len > 0 {
-            let span = Span { line: line_no, offset: offset as u64, len: trimmed_len as u32 };
+            let span = Span { line: line_no, offset: (base + offset) as u64, len: trimmed_len as u32 };
             b.line(&line[..trimmed_len], span, has_newline);
         }
         offset = end + 1;
     }
-    b.finish()
+    b.finish((base + bytes.len()) as u64, line_no)
 }
 
 fn memchr(needle: u8, hay: &[u8]) -> Option<usize> {
@@ -140,18 +182,19 @@ fn memchr(needle: u8, hay: &[u8]) -> Option<usize> {
 struct Builder {
     t: Trajectory,
     is_subagent: bool,
-    calls: HashMap<String, u32>,
+    calls: HashMap<String, PendingCall>,
     custom_title: Option<String>,
-    /// `message.id` → index into `model_calls`.
-    messages: HashMap<String, u32>,
+    /// The latest model call: its `message.id` and index. A record with the same id
+    /// continues it (records of one response are written one after another).
+    last_message: Option<(String, u32)>,
     /// The model call the record being read belongs to.
     group: Option<u32>,
 }
 
 impl Builder {
-    fn new(path: &Path, is_subagent: bool) -> Self {
+    fn new(path: &Path, is_subagent: bool, from: Option<&Resume>) -> Self {
         let id = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
-        Builder {
+        let mut b = Builder {
             t: Trajectory {
                 id,
                 harness: Harness::ClaudeCode,
@@ -169,17 +212,45 @@ impl Builder {
                 subagents: Vec::new(),
                 fidelity: Fidelity::default(),
                 counts: IngestCounts::default(),
+                first_seq: 0,
+                first_group: 0,
+                continues_call: false,
+                earlier_calls: Vec::new(),
             },
             is_subagent,
             calls: HashMap::new(),
             custom_title: None,
-            messages: HashMap::new(),
+            last_message: None,
             group: None,
+        };
+        if let Some(r) = from {
+            let t = &mut b.t;
+            t.id = r.id.clone();
+            t.title = r.ai_title.clone();
+            t.cwd = r.cwd.clone();
+            t.git_branch = r.git_branch.clone();
+            t.model = r.model.clone();
+            t.started = r.started;
+            t.ended = r.ended;
+            t.cost_usd = r.cost_usd;
+            t.first_seq = r.next_seq;
+            t.first_group = r.next_group;
+            b.custom_title = r.custom_title.clone();
+            b.calls = r.calls.clone();
+            if let Some((g, call)) = &r.last_call {
+                // The first records may continue this call: carry it as model_calls[0],
+                // without its records, its usage already counted.
+                t.first_group = *g;
+                t.continues_call = true;
+                t.model_calls.push(ModelCall { records: 0, ..call.clone() });
+                b.last_message = call.message_id.clone().map(|id| (id, *g));
+            }
         }
+        b
     }
 
     fn push(&mut self, ts: Option<Millis>, span: Span, kind: EventKind) -> u32 {
-        let seq = self.t.events.len() as u32;
+        let seq = self.t.first_seq + self.t.events.len() as u32;
         if let Some(ts) = ts {
             self.t.started = Some(self.t.started.map_or(ts, |s| s.min(ts)));
             self.t.ended = Some(self.t.ended.map_or(ts, |e| e.max(ts)));
@@ -344,9 +415,9 @@ impl Builder {
                 }
                 Some("tool_use") => {
                     let call = tool_call(block);
-                    let id = call.id.clone();
+                    let (id, name, kind) = (call.id.clone(), call.name.clone(), call.kind);
                     let seq = self.push(ts, span, EventKind::ToolCall(call));
-                    self.calls.insert(id, seq);
+                    self.calls.insert(id, PendingCall { seq, ts, name, kind });
                 }
                 _ => {}
             }
@@ -361,11 +432,14 @@ impl Builder {
     fn model_call(&mut self, r: &Value) -> u32 {
         let message_id = r.pointer("/message/id").and_then(Value::as_str).map(str::to_string);
         let usage = r.pointer("/message/usage").map(|u| (usage(u), side_usage(u)));
-        let existing = message_id.as_ref().and_then(|id| self.messages.get(id)).copied();
+        let existing = match (&message_id, &self.last_message) {
+            (Some(id), Some((last, g))) if id == last => Some(*g),
+            _ => None,
+        };
         let g = match existing {
             Some(g) => g,
             None => {
-                let g = self.t.model_calls.len() as u32;
+                let g = self.t.first_group + self.t.model_calls.len() as u32;
                 let model = r.pointer("/message/model").and_then(Value::as_str).map(str::to_string);
                 self.t.model_calls.push(ModelCall {
                     message_id: message_id.clone(),
@@ -374,13 +448,11 @@ impl Builder {
                     usage: Usage::default(),
                     side: Vec::new(),
                 });
-                if let Some(id) = message_id {
-                    self.messages.insert(id, g);
-                }
                 g
             }
         };
-        let call = &mut self.t.model_calls[g as usize];
+        self.last_message = message_id.map(|id| (id, g));
+        let call = &mut self.t.model_calls[(g - self.t.first_group) as usize];
         call.records += 1;
         if let Some((u, side)) = usage {
             call.usage = u;
@@ -413,7 +485,9 @@ impl Builder {
 
     fn tool_result(&mut self, block: &Value, extra: Option<&Value>, ts: Option<Millis>, span: Span) {
         let Some(id) = block.get("tool_use_id").and_then(Value::as_str) else { return };
-        let Some(&call_seq) = self.calls.get(id) else { return };
+        // A call has one result; a second one for the same id is not shown.
+        let Some(pending) = self.calls.remove(id) else { return };
+        let call_seq = pending.seq;
         let text = match block.get("content") {
             Some(Value::String(s)) => s.clone(),
             Some(Value::Array(parts)) => {
@@ -425,10 +499,7 @@ impl Builder {
         let exit_code = EXIT_CODE.captures(&text).and_then(|c| c[1].parse().ok());
         let extra = extra.filter(|v| v.is_object());
         let interrupted = extra.and_then(|e| e.get("interrupted")).and_then(Value::as_bool).unwrap_or(false);
-        let is_subagent_call = matches!(
-            self.t.events.get(call_seq as usize),
-            Some(Event { kind: EventKind::ToolCall(ToolCall { kind: ToolKind::Subagent, .. }), .. })
-        );
+        let is_subagent_call = pending.kind == ToolKind::Subagent;
         let agent_id = extra.and_then(|e| e.get("agentId")).and_then(Value::as_str).map(str::to_string).or_else(|| {
             is_subagent_call.then(|| AGENT_ID.captures_iter(&text).last().map(|c| c[1].to_string())).flatten()
         });
@@ -437,24 +508,68 @@ impl Builder {
         let tail = if text.lines().count() > 6 { tail_lines(&text, 6, 600) } else { String::new() };
         let result =
             ToolResult { ts, span, is_error, exit_code, interrupted, len: text.len() as u32, head, tail, agent_id };
-        if let Some(Event { kind: EventKind::ToolCall(call), .. }) = self.t.events.get_mut(call_seq as usize) {
-            if let Some((added, removed)) = patch_counts {
-                call.lines_added = Some(added);
-                call.lines_removed = Some(removed);
+        let (added, removed) = patch_counts.map_or((None, None), |(a, r)| (Some(a), Some(r)));
+        let here = call_seq.checked_sub(self.t.first_seq).and_then(|i| self.t.events.get_mut(i as usize));
+        if let Some(Event { kind: EventKind::ToolCall(call), .. }) = here {
+            if patch_counts.is_some() {
+                call.lines_added = added;
+                call.lines_removed = removed;
             }
             call.result = Some(result);
+        } else {
+            // The call was read in an earlier part; keep what the result says beside it.
+            self.t.earlier_calls.push(EarlierCall {
+                seq: call_seq,
+                ts: pending.ts,
+                call: ToolCall {
+                    id: id.to_string(),
+                    name: pending.name,
+                    kind: pending.kind,
+                    command: None,
+                    description: None,
+                    path: None,
+                    pattern: None,
+                    lines_added: added,
+                    lines_removed: removed,
+                    result: Some(result),
+                },
+            });
         }
         self.push(ts, span, EventKind::ToolResult { call_seq });
     }
 
-    fn finish(mut self) -> Trajectory {
+    fn finish(mut self, offset: u64, line: u32) -> (Trajectory, Resume) {
+        let t = &self.t;
+        let last_call = self
+            .last_message
+            .as_ref()
+            .map(|(_, g)| (*g, ModelCall { records: 0, ..t.model_calls[(g - t.first_group) as usize].clone() }));
+        let resume = Resume {
+            offset,
+            line,
+            next_seq: t.first_seq + t.events.len() as u32,
+            next_group: t.first_group + t.model_calls.len() as u32,
+            calls: std::mem::take(&mut self.calls),
+            last_call,
+            id: t.id.clone(),
+            ai_title: t.title.clone(),
+            custom_title: self.custom_title.clone(),
+            cwd: t.cwd.clone(),
+            git_branch: t.git_branch.clone(),
+            model: t.model.clone(),
+            started: t.started,
+            ended: t.ended,
+            cost_usd: t.cost_usd,
+        };
         if let Some(t) = self.custom_title.take() {
             self.t.title = Some(t);
         }
+        // A call carried over from the previous part was counted there.
+        let skip = usize::from(self.t.continues_call);
         let mut total = Usage::default();
-        self.t.model_calls.iter().for_each(|c| total.add(&c.usage));
+        self.t.model_calls.iter().skip(skip).for_each(|c| total.add(&c.usage));
         self.t.usage = total;
-        self.t
+        (self.t, resume)
     }
 }
 

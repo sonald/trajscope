@@ -8053,6 +8053,7 @@ name = "tscope-adapters"
 version = "0.1.0"
 dependencies = [
  "regex",
+ "serde",
  "serde_json",
  "tempfile",
  "tscope-model",
@@ -8131,8 +8132,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "arrow",
+ "fixtures-gen",
  "parquet",
  "rusqlite",
+ "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "tscope-adapters",

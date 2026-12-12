@@ -17,3 +17,9 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 [dev-dependencies]
 tempfile.workspace = true
 tscope-adapters.workspace = true
+serde_json.workspace = true
+fixtures-gen = { path = "../../fixtures/gen" }
+
+[[bench]]
+name = "tail_append"
+harness = false

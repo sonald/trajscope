@@ -163,6 +163,9 @@ fn subagent_and_open_path(cx: &mut TestAppContext) {
     assert_eq!(state(cx), (text.clone(), 0), "still the same session");
     // Another file: it opens on its first turn, and the old history is gone.
     let basic = dir.path().join("basic.jsonl");
+    // A finished session (not written to lately), so it opens on its first turn.
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+    std::fs::File::options().write(true).open(&basic).unwrap().set_modified(old).unwrap();
     view.update_in(cx, |v, window, cx| v.open_path(&basic, window, cx));
     let (now, depth) = state(cx);
     assert_eq!(depth, 0);
@@ -303,4 +306,66 @@ fn search_box_takes_the_keys(cx: &mut TestAppContext) {
         assert_eq!(v.nav.query, "");
         assert_eq!(v.search_input().read(cx).value().as_ref(), "");
     });
+}
+
+/// 01 LV-2 in the window: a file written to recently opens on its latest turn and follows
+/// it as it grows; moving by hand stops that, End starts it again.
+#[gpui::test]
+fn follows_a_growing_file(cx: &mut TestAppContext) {
+    use std::io::Write;
+    use tscope_service::follow::Follower;
+    let dir = tempfile::tempdir().unwrap();
+    fixtures_gen::write_all(dir.path(), &fixtures_gen::big_with(3, 1000, "g.jsonl")).unwrap();
+    let path = dir.path().join("g.jsonl");
+    let all = std::fs::read(&path).unwrap();
+    let ends: Vec<usize> = all.iter().enumerate().filter(|(_, b)| **b == b'\n').map(|(i, _)| i + 1).collect();
+    let cut = |k: usize| ends[ends.len() * k / 4];
+    std::fs::write(&path, &all[..cut(1)]).unwrap();
+    let grow_to = |to: usize, from: usize| {
+        std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(&all[from..to]).unwrap();
+    };
+    let (traj, follower) = Follower::open(&path).unwrap();
+    let nav = ReaderNav::new(traj, false, 0);
+    let theme = Rc::new(Theme::load(&[]));
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut v = ReaderView::new(nav, theme, Some(false), window, cx);
+        v.follow(follower, true, window, cx);
+        v
+    });
+    let state = |cx: &mut gpui::VisualTestContext| {
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.rows(), v.nav.rows().as_slice());
+            (v.nav.turn, v.nav.model.turns.len(), v.following(), v.is_live())
+        })
+    };
+    let (turn, turns, following, live) = state(cx);
+    assert!(live && following);
+    assert_eq!(turn, turns - 1, "opens on the latest turn");
+
+    grow_to(cut(2), cut(1));
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    let (turn, turns2, following, _) = state(cx);
+    assert!(turns2 > turns, "new turns were read");
+    assert!(following);
+    assert_eq!(turn, turns2 - 1, "and followed");
+
+    cx.simulate_keystrokes("k");
+    let (turn, _, following, _) = state(cx);
+    assert!(!following);
+    grow_to(cut(3), cut(2));
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    let (after, turns3, following, _) = state(cx);
+    assert!(turns3 > turns2);
+    assert_eq!((after, following), (turn, false), "not following: the place stays");
+
+    cx.simulate_keystrokes("end");
+    let (turn, turns, following, _) = state(cx);
+    assert!(following);
+    assert_eq!(turn, turns - 1);
+    let whole = serde_json::to_value(open(&path).unwrap()).unwrap();
+    let shown = view.read_with(cx, |v, _| serde_json::to_value(&v.nav.traj).unwrap());
+    assert_eq!(shown, whole);
 }

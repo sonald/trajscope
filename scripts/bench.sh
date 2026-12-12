@@ -5,6 +5,7 @@
 #   scripts/bench.sh step_payload     read one record back and flatten it (p95 ≤ 1 ms)
 #   scripts/bench.sh reader_open      open the 6000-step session: core, then the desktop app's
 #                                     first frame (needs a desktop: DISPLAY or WAYLAND_DISPLAY)
+#   scripts/bench.sh tail_append      1 MB appended to a session: time until the index has it (< 50 ms)
 #   scripts/bench.sh reader_scroll    desktop app scrolls one 6000-step turn for 20 s; run it at
 #                                     a lit monitor (≥ 60 fps, aim 120); the window draws at full
 #                                     rate even unfocused, and the report counts inactive_frames
@@ -49,6 +50,9 @@ case "$what" in
         else
             echo "没有图形会话，跳过桌面版首帧"
         fi ;;
+    tail_append)
+        out=$(cargo bench -q -p tscope-store --bench tail_append | tee /dev/stderr | tail -2 | tr '\n' ' ')
+        log "$out" ;;
     reader_scroll)
         gen
         out=$(app "$tmp/long-turn.jsonl" TSCOPE_KEYS=v TSCOPE_SCROLL_SECS="${SECONDS_TO_RUN:-20}")

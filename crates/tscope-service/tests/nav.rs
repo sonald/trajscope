@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use fixtures_gen::Fixture;
 use tscope_service::dump::{DumpOpts, dump};
+use tscope_service::follow::{Follower, Poll};
 use tscope_service::nav::{BUILTIN_KEYMAP, Page, ReaderNav, RowKind, keymap};
 use tscope_service::{ReaderOpts, Rules, build, open};
 
@@ -340,4 +341,103 @@ fn search_this_session() {
     assert!(n.rows().iter().all(|r| !r.hit));
     keys(&mut n, "n");
     assert_eq!(n.selected(), Some((1, 4)), "the failed test");
+}
+
+fn line_ends(b: &[u8]) -> Vec<usize> {
+    b.iter().enumerate().filter(|(_, c)| **c == b'\n').map(|(i, _)| i + 1).collect()
+}
+
+fn append(path: &std::path::Path, bytes: &[u8]) {
+    use std::io::Write;
+    std::fs::OpenOptions::new().append(true).open(path).unwrap().write_all(bytes).unwrap();
+}
+
+fn poll(f: &mut Follower, n: &mut ReaderNav) -> bool {
+    match f.poll().unwrap() {
+        Poll::Grew { delta, subagents } => {
+            n.grow(delta.map(|d| *d), subagents);
+            true
+        }
+        Poll::Nothing => false,
+        Poll::Rewritten => panic!("not rewritten"),
+    }
+}
+
+fn json(t: &tscope_model::Trajectory) -> serde_json::Value {
+    serde_json::to_value(t).unwrap()
+}
+
+/// 01 LV-2: a session being written. Following stays on the latest turn; moving to another
+/// turn stops it, End starts it again; a half line waits; the result is the whole file's.
+#[test]
+fn following_a_growing_session() {
+    let f = fx(fixtures_gen::big_with(3, 1000, "g.jsonl"), "g.jsonl");
+    let all = std::fs::read(&f.path).unwrap();
+    let ends = line_ends(&all);
+    std::fs::write(&f.path, &all[..ends[ends.len() / 3]]).unwrap();
+    let (t, mut fol) = Follower::open(&f.path).unwrap();
+    assert!(fol.is_live());
+    let mut n = ReaderNav::new(t, false, 0);
+    keys(&mut n, "end");
+    assert!(n.following);
+    assert_eq!(n.turn, n.model.turns.len() - 1);
+    n.set_query("cargo");
+    let turns_before = n.model.turns.len();
+    // Grow a line at a time to two thirds, with a half line on the way.
+    let mut at = ends[ends.len() / 3];
+    let half = at + (ends[ends.len() / 3 + 1] - at) / 2;
+    append(&f.path, &all[at..half]);
+    assert!(!poll(&mut fol, &mut n), "a half line waits for its newline");
+    at = half;
+    // A few lines at a time, so the test stays quick.
+    let next: Vec<usize> =
+        ends.iter().copied().filter(|&e| e > half && e <= ends[2 * ends.len() / 3]).step_by(4).collect();
+    for e in next {
+        append(&f.path, &all[at..e]);
+        at = e;
+        assert!(poll(&mut fol, &mut n));
+        assert_eq!(n.turn, n.model.turns.len() - 1, "following keeps the latest turn");
+    }
+    assert!(n.model.turns.len() > turns_before + 1, "the fixture adds turns");
+    // Move back a turn: no longer following, and growth leaves the place alone.
+    keys(&mut n, "[");
+    assert!(!n.following);
+    let (turn, focus) = (n.turn, n.rows().into_iter().find(|r| r.focused).map(|r| r.key));
+    append(&f.path, &all[at..]);
+    assert!(poll(&mut fol, &mut n));
+    assert_eq!(n.turn, turn);
+    assert_eq!(n.rows().into_iter().find(|r| r.focused).map(|r| r.key), focus);
+    keys(&mut n, "end");
+    assert_eq!(n.turn, n.model.turns.len() - 1);
+    // Everything read in pieces is what one read of the finished file gives.
+    let whole = open(&f.path).unwrap();
+    assert_eq!(json(&n.traj), json(&whole));
+    let mut fresh = ReaderNav::new(whole, false, 0);
+    fresh.set_query("cargo");
+    assert_eq!(n.hits().0, fresh.hits().0);
+    assert!(n.hits().0 > 0);
+    // Cut back: the follower says to open it again.
+    std::fs::write(&f.path, &all[..ends[3]]).unwrap();
+    assert!(matches!(fol.poll().unwrap(), Poll::Rewritten));
+}
+
+/// Growth while a subagent is open waits until you come back out.
+#[test]
+fn growth_inside_a_subagent_waits() {
+    let main = "0b0e0000-0000-4000-8000-000000000003";
+    let f = fx(fixtures_gen::subagent(), &format!("{main}.jsonl"));
+    let all = std::fs::read(&f.path).unwrap();
+    let ends = line_ends(&all);
+    std::fs::write(&f.path, &all[..ends[ends.len() - 2]]).unwrap();
+    let (t, mut fol) = Follower::open(&f.path).unwrap();
+    let mut n = ReaderNav::new(t, false, 0);
+    keys(&mut n, "enter j enter");
+    assert_eq!(n.depth(), 1);
+    let inside = nav_dump(&n);
+    append(&f.path, &all[ends[ends.len() - 2]..]);
+    assert!(poll(&mut fol, &mut n));
+    assert_eq!(nav_dump(&n), inside);
+    keys(&mut n, "backspace");
+    assert_eq!(n.depth(), 0);
+    assert_eq!(json(&n.traj), json(&open(&f.path).unwrap()));
 }

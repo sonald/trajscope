@@ -3,6 +3,7 @@
 //! `check` and `seg-counts` print counts only, never content, so they are safe to run on a
 //! real `~/.claude` and paste the output anywhere.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -323,7 +324,7 @@ fn verify_reader(t: &Trajectory, subagent: bool, turns: &mut usize, bad: &mut us
     let (_, b) = verify(t, &rules, &opts);
     *bad += b.len();
     // The index stores turn and step numbers; they must be the ones the reader shows.
-    let numbers = numbering(t, &rules, subagent);
+    let numbers = numbering(t, subagent, &mut Default::default());
     let m = build(t, &rules, &opts);
     for turn in &m.turns {
         let wrong_prompt = turn.prompt_seq.is_some_and(|s| numbers[s as usize] != (turn.index as u32, 0));
@@ -369,17 +370,17 @@ fn check_index(root: &Path) -> Result<(usize, usize)> {
     let r = tscope_service::index::index_claude(&mut store, root)?;
     print_report(&r);
     let again = tscope_service::index::index_claude(&mut store, root)?;
-    let rules = Rules::builtin();
     let (mut checked, mut bad) = (0usize, r.failed);
     for f in tscope_service::index::claude_files(root) {
         let bytes = std::fs::read(&f)?;
         let done = &bytes[..bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1)];
-        let doc = tscope_service::index::claude_doc(&f, done, &rules);
+        let parsed = tscope_service::index::claude_parse(&f, tscope_store::Input::Whole(done))?;
+        let doc = &parsed.docs[0];
         checked += 1;
         // A file still being written may have grown since it was indexed; compare only what
         // was indexed then.
         let stored = store.steps(&f)?;
-        let fresh = tscope_store::rows::step_rows(&doc);
+        let fresh = tscope_store::rows::step_rows(doc);
         if stored.len() > fresh.len() || stored[..] != fresh[..stored.len()] {
             bad += 1;
         }
@@ -388,7 +389,38 @@ fn check_index(root: &Path) -> Result<(usize, usize)> {
         "索引核对：{checked} 个文件的段和直接读的结果对照，不一致 {bad} 个；第二遍没变 {} 个、追加 {} 个，用时 {} ms",
         again.unchanged, again.appended, again.ms
     );
-    Ok((checked, bad))
+    // Read on from a checkpoint: each file is indexed with its first half of lines, then the
+    // rest is appended and read from the checkpoint; the rows must be a fresh read's.
+    let copies = tempfile::tempdir()?;
+    let mut tail_store = Store::open_writer(&copies.path().join("index"))?;
+    let (mut resumed, mut bad_resume) = (0usize, 0usize);
+    for f in tscope_service::index::claude_files(root) {
+        let bytes = std::fs::read(&f)?;
+        let done = &bytes[..bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1)];
+        let ends: Vec<usize> = done.iter().enumerate().filter(|(_, b)| **b == b'\n').map(|(i, _)| i + 1).collect();
+        if ends.len() < 2 {
+            continue;
+        }
+        let half = ends[ends.len() / 2 - 1];
+        let copy = copies.path().join("src").join(f.strip_prefix(root).unwrap_or(&f));
+        std::fs::create_dir_all(copy.parent().unwrap())?;
+        std::fs::write(&copy, &done[..half])?;
+        let parse = |i: tscope_store::Input<'_>| tscope_service::index::claude_parse(&copy, i);
+        tail_store.sync(&copy, "claude_code", parse)?;
+        std::fs::OpenOptions::new().append(true).open(&copy)?.write_all(&done[half..])?;
+        let change = tail_store.sync(&copy, "claude_code", parse)?;
+        let fresh = tscope_service::index::claude_parse(&copy, tscope_store::Input::Whole(done))?;
+        let fresh_traj = tscope_store::rows::traj_row(&fresh.docs[0]);
+        resumed += 1;
+        if change != tscope_store::Change::Appended
+            || tail_store.steps(&copy)? != tscope_store::rows::step_rows(&fresh.docs[0])
+            || tail_store.trajectories(&copy)? != [fresh_traj]
+        {
+            bad_resume += 1;
+        }
+    }
+    println!("断点续读：{resumed} 个文件先读前一半行、再从断点读其余的，和从头读的结果不一致的 {bad_resume} 个");
+    Ok((checked, bad + bad_resume))
 }
 
 fn check(root: &Path) -> Result<ExitCode> {

@@ -386,23 +386,36 @@ fn split<'a>(t: &'a Trajectory, rules: &Rules, subagent: bool) -> Vec<RawTurn<'a
     turns
 }
 
-/// Turn and step number of every event, indexed by `seq`, as the reader shows them: turns
-/// with a prompt count from 1, whatever comes before the first prompt is turn 0; steps count
-/// tool calls from 1 in each turn and are 0 for everything else.
-pub fn numbering(t: &Trajectory, rules: &Rules, subagent: bool) -> Vec<(u32, u32)> {
-    let turns = split(t, rules, subagent);
-    // Turns are contiguous in `seq` and each one with a prompt starts at it.
-    let starts: Vec<u32> = turns.iter().filter_map(|turn| turn.prompt_seq).collect();
-    let mut out: Vec<(u32, u32)> =
-        (0..t.events.len() as u32).map(|seq| (starts.partition_point(|&s| s <= seq) as u32, 0)).collect();
-    for turn in &turns {
-        for item in &turn.items {
-            if let Item::Call(c) = item {
-                out[c.seq as usize].1 = c.n as u32;
+/// Where numbering stopped, to go on with the next part of a file (M2-2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Numbering {
+    pub turn: u32,
+    pub step: u32,
+    /// A turn with a prompt has started. In a subagent only the first prompt starts one.
+    pub started: bool,
+}
+
+/// Turn and step number of every event in `t` (a whole file or the next part of one), as the
+/// reader shows them: turns with a prompt count from 1, whatever comes before the first
+/// prompt is turn 0; steps count tool calls from 1 in each turn and are 0 for everything else.
+/// `tscope check` compares these with the reader's own numbers on every session.
+pub fn numbering(t: &Trajectory, subagent: bool, n: &mut Numbering) -> Vec<(u32, u32)> {
+    t.events
+        .iter()
+        .map(|e| match &e.kind {
+            EventKind::Prompt { .. } if !(subagent && n.started) => {
+                n.turn += 1;
+                n.step = 0;
+                n.started = true;
+                (n.turn, 0)
             }
-        }
-    }
-    out
+            EventKind::ToolCall(_) => {
+                n.step += 1;
+                (n.turn, n.step)
+            }
+            _ => (n.turn, 0),
+        })
+        .collect()
 }
 
 /// Labels after 03 §5.1: bookkeeping dropped, looks between two edits merged into the edit.

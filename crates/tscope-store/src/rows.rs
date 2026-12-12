@@ -191,7 +191,8 @@ pub struct Doc {
     pub native_id: String,
     pub parent_native_id: Option<String>,
     pub agent_id: Option<String>,
-    /// `(turn, step)` per event, from the reader (`service::reader::numbering`).
+    /// `(turn, step)` per event of `traj.events` (in that order), from the reader
+    /// (`service::reader::numbering`).
     pub numbering: Vec<(u32, u32)>,
 }
 
@@ -222,11 +223,12 @@ fn kind_name(k: &EventKind) -> &'static str {
 pub fn step_rows(doc: &Doc) -> Vec<StepRow> {
     let t = &doc.traj;
     let traj_id = traj_id(t.harness.id(), &doc.native_id);
-    let mut first_of_call = vec![true; t.model_calls.len()];
+    // A call carried over from the previous part had its first block there.
+    let mut first_of_call: Vec<bool> = (0..t.model_calls.len()).map(|i| i > 0 || !t.continues_call).collect();
     t.events
         .iter()
         .map(|e| {
-            let (turn, step) = doc.numbering.get(e.seq as usize).copied().unwrap_or_default();
+            let (turn, step) = doc.numbering.get((e.seq - t.first_seq) as usize).copied().unwrap_or_default();
             let mut r = StepRow {
                 traj_id,
                 seq: e.seq,
@@ -240,10 +242,11 @@ pub fn step_rows(doc: &Doc) -> Vec<StepRow> {
                 len: e.span.len,
                 ..StepRow::default()
             };
-            if let Some(g) = e.call_group
-                && std::mem::take(&mut first_of_call[g as usize])
+            if let Some(i) = e.call_group.and_then(|g| g.checked_sub(t.first_group))
+                && first_of_call.get(i as usize).copied().unwrap_or(false)
             {
-                let c = &t.model_calls[g as usize];
+                first_of_call[i as usize] = false;
+                let c = &t.model_calls[i as usize];
                 r.message_id = c.message_id.clone();
                 r.model = c.model.clone();
                 r.tok_in = Some(c.usage.input);
@@ -267,7 +270,7 @@ pub fn step_rows(doc: &Doc) -> Vec<StepRow> {
                 }
                 EventKind::ToolResult { call_seq } => {
                     r.pair_seq = Some(*call_seq);
-                    let call_ts = t.events.get(*call_seq as usize).and_then(|c| c.ts);
+                    let call_ts = t.call_ts(*call_seq);
                     if let Some(c) = t.tool_call(*call_seq) {
                         r.tool_name = Some(c.name.clone());
                         r.lines_added = c.lines_added;
@@ -292,8 +295,10 @@ pub fn step_rows(doc: &Doc) -> Vec<StepRow> {
 pub fn traj_row(doc: &Doc) -> TrajRow {
     let t = &doc.traj;
     let harness = t.harness.id();
+    // A call carried over from the previous part was counted there.
+    let skip = usize::from(t.continues_call);
     let mut side = Usage::default();
-    t.model_calls.iter().flat_map(|c| &c.side).for_each(|s| side.add(&s.usage));
+    t.model_calls.iter().skip(skip).flat_map(|c| &c.side).for_each(|s| side.add(&s.usage));
     let count = |f: fn(&EventKind) -> bool| t.events.iter().filter(|e| f(&e.kind)).count() as u32;
     TrajRow {
         traj_id: traj_id(harness, &doc.native_id),
@@ -311,16 +316,17 @@ pub fn traj_row(doc: &Doc) -> TrajRow {
         n_events: t.events.len() as u32,
         n_turns: doc.numbering.iter().map(|n| n.0).max().unwrap_or(0),
         n_tool_calls: count(|k| matches!(k, EventKind::ToolCall(_))),
+        // Counted where the result is, which may be a later part than the call.
         n_tool_errors: t
             .events
             .iter()
             .filter_map(|e| match &e.kind {
-                EventKind::ToolCall(c) => c.result.as_ref(),
+                EventKind::ToolResult { call_seq } => t.tool_call(*call_seq)?.result.as_ref(),
                 _ => None,
             })
             .filter(|r| r.is_error)
             .count() as u32,
-        n_model_calls: t.model_calls.len() as u32,
+        n_model_calls: (t.model_calls.len() - skip) as u32,
         n_interrupts: count(|k| matches!(k, EventKind::Interrupt)),
         n_compactions: count(|k| matches!(k, EventKind::Compaction { .. })),
         tok_in: t.usage.input,
@@ -333,5 +339,30 @@ pub fn traj_row(doc: &Doc) -> TrajRow {
         lines: t.counts.lines,
         broken: t.counts.broken,
         thinking_without_text: t.fidelity.thinking_without_text,
+    }
+}
+
+/// The row of a whole file from the row of its first part and the row of the next part.
+pub fn merge_traj(old: &TrajRow, d: &TrajRow) -> TrajRow {
+    TrajRow {
+        n_events: old.n_events + d.n_events,
+        n_turns: old.n_turns.max(d.n_turns),
+        n_tool_calls: old.n_tool_calls + d.n_tool_calls,
+        n_tool_errors: old.n_tool_errors + d.n_tool_errors,
+        n_model_calls: old.n_model_calls + d.n_model_calls,
+        n_interrupts: old.n_interrupts + d.n_interrupts,
+        n_compactions: old.n_compactions + d.n_compactions,
+        tok_in: old.tok_in + d.tok_in,
+        tok_out: old.tok_out + d.tok_out,
+        tok_cache_read: old.tok_cache_read + d.tok_cache_read,
+        tok_cache_write: old.tok_cache_write + d.tok_cache_write,
+        side_tok_in: old.side_tok_in + d.side_tok_in,
+        side_tok_out: old.side_tok_out + d.side_tok_out,
+        lines: old.lines + d.lines,
+        broken: old.broken + d.broken,
+        thinking_without_text: old.thinking_without_text + d.thinking_without_text,
+        // Titles, times, model and cost: the next part was read on from the first part's,
+        // so its values are the newer.
+        ..d.clone()
     }
 }

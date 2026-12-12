@@ -8,7 +8,7 @@
 //! The "第 N 步" shown to people only counts tool calls and restarts at 1 in every turn;
 //! the reader computes it.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Where a trajectory came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -55,7 +55,7 @@ pub enum TurnOrigin {
 /// Coarse tool family, decided by the adapter from the tool name alone.
 /// The activity (查看 / 修改 / 验证 …) is decided later by the reader's rule table,
 /// which also looks at the command text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolKind {
     Read,
@@ -161,7 +161,7 @@ pub struct Event {
 }
 
 /// Token counts of one model call, or a sum of them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
     pub input: u64,
     pub output: u64,
@@ -185,7 +185,7 @@ impl Usage {
 /// One model call (one API response). Claude Code writes one record per content block, all
 /// with the same `message.id` and the same usage (02 §3.1); they are merged here so usage
 /// is counted once.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ModelCall {
     /// The harness's id for the response (`msg_…`), when it records one.
     pub message_id: Option<String>,
@@ -200,7 +200,7 @@ pub struct ModelCall {
     pub side: Vec<SideUsage>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SideUsage {
     /// The iteration type as recorded (`advisor_message`).
     pub kind: String,
@@ -267,6 +267,25 @@ pub struct Trajectory {
     pub subagents: Vec<Subagent>,
     pub fidelity: Fidelity,
     pub counts: IngestCounts,
+    /// `seq` of `events[0]`. 0 for a whole file; a later part read from a checkpoint
+    /// (a delta) starts where the previous part stopped.
+    pub first_seq: u32,
+    /// Index of `model_calls[0]`, likewise.
+    pub first_group: u32,
+    /// A delta whose first records belong to a call that started in the previous part:
+    /// `model_calls[0]` is that call again, holding only the records in this part, and its
+    /// usage is not in `usage` (it was counted with the previous part).
+    pub continues_call: bool,
+    /// Calls from before `first_seq` whose results are in this delta, with the call's time.
+    /// Empty for a whole file, where the result is stored on the call itself.
+    pub earlier_calls: Vec<EarlierCall>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct EarlierCall {
+    pub seq: u32,
+    pub ts: Option<Millis>,
+    pub call: ToolCall,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -276,17 +295,75 @@ pub struct Subagent {
 }
 
 impl Trajectory {
+    /// The event with this `seq`, if it is in this part.
+    pub fn event(&self, seq: u32) -> Option<&Event> {
+        self.events.get(seq.checked_sub(self.first_seq)? as usize)
+    }
+
     pub fn tool_call(&self, seq: u32) -> Option<&ToolCall> {
-        match self.events.get(seq as usize).map(|e| &e.kind) {
+        match self.event(seq).map(|e| &e.kind) {
             Some(EventKind::ToolCall(c)) => Some(c),
-            _ => None,
+            Some(_) => None,
+            None => self.earlier_calls.iter().find(|c| c.seq == seq).map(|c| &c.call),
         }
     }
 
-    /// The model call an event came from.
+    /// When a tool call was made, wherever it is.
+    pub fn call_ts(&self, seq: u32) -> Option<Millis> {
+        match self.event(seq) {
+            Some(e) => e.ts,
+            None => self.earlier_calls.iter().find(|c| c.seq == seq).and_then(|c| c.ts),
+        }
+    }
+
+    /// The model call an event came from, if it started in this part.
     pub fn model_call(&self, seq: u32) -> Option<&ModelCall> {
-        let g = self.events.get(seq as usize)?.call_group?;
-        self.model_calls.get(g as usize)
+        let g = self.event(seq)?.call_group?;
+        self.model_calls.get(g.checked_sub(self.first_group)? as usize)
+    }
+
+    /// Append the next part of the same file (read from the checkpoint this one stopped at).
+    /// The result is what reading the whole file at once gives.
+    pub fn extend(&mut self, d: Trajectory) {
+        debug_assert_eq!(d.first_seq as usize, self.first_seq as usize + self.events.len());
+        for e in d.earlier_calls {
+            if let Some(Event { kind: EventKind::ToolCall(c), .. }) =
+                e.seq.checked_sub(self.first_seq).and_then(|i| self.events.get_mut(i as usize))
+            {
+                c.result = e.call.result;
+                c.lines_added = e.call.lines_added;
+                c.lines_removed = e.call.lines_removed;
+            }
+        }
+        // Metadata: the delta was started from this part's, so it is the newer.
+        self.id = d.id;
+        self.title = d.title;
+        self.cwd = d.cwd;
+        self.git_branch = d.git_branch;
+        self.model = d.model;
+        self.started = d.started;
+        self.ended = d.ended;
+        self.cost_usd = d.cost_usd;
+        self.usage.add(&d.usage);
+        let mut calls = d.model_calls.into_iter();
+        if d.continues_call
+            && let (Some(c), Some(last)) = (calls.next(), self.model_calls.last_mut())
+        {
+            last.records += c.records;
+        }
+        self.model_calls.extend(calls);
+        self.events.extend(d.events);
+        self.fidelity.thinking_without_text += d.fidelity.thinking_without_text;
+        self.fidelity.unknown_records += d.fidelity.unknown_records;
+        self.fidelity.broken_lines += d.fidelity.broken_lines;
+        let (a, b) = (&mut self.counts, &d.counts);
+        a.lines += b.lines;
+        a.records += b.records;
+        a.broken += b.broken;
+        a.shown += b.shown;
+        a.sidechain += b.sidechain;
+        a.meta += b.meta;
+        a.unknown += b.unknown;
     }
 
     pub fn subagent(&self, agent_id: &str) -> Option<&Trajectory> {
@@ -316,6 +393,10 @@ mod tests {
             subagents: Vec::new(),
             fidelity: Fidelity::default(),
             counts: IngestCounts::default(),
+            first_seq: 0,
+            first_group: 0,
+            continues_call: false,
+            earlier_calls: Vec::new(),
         }
     }
 

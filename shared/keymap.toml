@@ -20,3 +20,4 @@
 "5" = "show_raw"
 "c" = "copy_menu"
 "/" = "search"
+"end" = "follow"

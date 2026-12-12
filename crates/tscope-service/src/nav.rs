@@ -38,6 +38,8 @@ pub enum Action {
     CopyMenu,
     /// `/`: type a search in this session (03 §2.2).
     Search,
+    /// End: go to the latest turn and follow it as the session is written (01 LV-2).
+    Follow,
 }
 
 impl Action {
@@ -59,6 +61,7 @@ impl Action {
             "show_raw" => Action::ShowRaw,
             "copy_menu" => Action::CopyMenu,
             "search" => Action::Search,
+            "follow" => Action::Follow,
             _ => return None,
         })
     }
@@ -187,6 +190,11 @@ pub struct ReaderNav {
     corpus: Option<crate::search::Corpus>,
     /// A row the front end should bring into view, once (a search hit that is not a step).
     reveal: Option<String>,
+    /// Stay on the latest turn as the session grows (01 LV-2). The front end turns it off
+    /// when you scroll up; moving to another turn turns it off; End turns it on.
+    pub following: bool,
+    /// Growth that arrived while a subagent was open, applied on the way back.
+    pending: Vec<(Option<Trajectory>, Vec<tscope_model::Subagent>)>,
 }
 
 impl ReaderNav {
@@ -219,9 +227,52 @@ impl ReaderNav {
             hit: None,
             corpus: None,
             reveal: None,
+            following: false,
+            pending: Vec::new(),
         };
         nav.focus_first();
         nav
+    }
+
+    /// The session grew (see [`crate::follow::Follower`]): new records read on from the last
+    /// ones, and subagents that are new or changed. Keeps the place; when following, moves
+    /// on to a new latest turn.
+    pub fn grow(&mut self, delta: Option<Trajectory>, subagents: Vec<tscope_model::Subagent>) {
+        if self.depth() > 0 {
+            self.pending.push((delta, subagents));
+            return;
+        }
+        let was_last = self.turn + 1 >= self.model.turns.len();
+        if let Some(d) = delta {
+            self.traj.extend(d);
+        }
+        for s in subagents {
+            match self.traj.subagents.iter_mut().find(|x| x.agent_id == s.agent_id) {
+                Some(x) => *x = s,
+                None => self.traj.subagents.push(s),
+            }
+        }
+        self.corpus = None;
+        self.rebuild();
+        if !self.query.is_empty() {
+            let q = std::mem::take(&mut self.query);
+            self.set_query(&q);
+        }
+        if self.following && was_last && self.page == Page::Convo {
+            self.go_latest();
+        }
+    }
+
+    /// Go to the latest turn, its last row focused.
+    fn go_latest(&mut self) {
+        let last = self.model.turns.len().saturating_sub(1);
+        if last != self.turn {
+            self.turn = last;
+            self.opts.selected = None;
+            self.copy_menu = false;
+            self.rebuild();
+        }
+        self.focus = self.rows().into_iter().rev().find(|r| r.focusable).map(|r| r.key);
     }
 
     pub fn current(&self) -> Option<&TurnVm> {
@@ -494,6 +545,10 @@ impl ReaderNav {
     }
 
     pub fn act(&mut self, a: Action) {
+        // Moving about by hand stops following the latest turn (01 LV-2); End starts it again.
+        if !matches!(a, Action::Follow | Action::Help | Action::Search) {
+            self.following = false;
+        }
         match a {
             Action::Down => self.move_focus(1),
             Action::Up => self.move_focus(-1),
@@ -519,6 +574,10 @@ impl ReaderNav {
             Action::NextHighlight => self.jump_highlight(1),
             Action::PrevHighlight => self.jump_highlight(-1),
             Action::Search => self.searching = true,
+            Action::Follow => {
+                self.following = true;
+                self.go_latest();
+            }
             Action::OpenRaw => self.show_page(Page::Raw),
             Action::ToggleFlat => {
                 if let Some(index) = self.current().map(|t| t.index) {
@@ -643,6 +702,7 @@ impl ReaderNav {
         if to == self.turn {
             return;
         }
+        self.following = false;
         self.turn = to;
         self.opts.selected = None;
         self.copy_menu = false;
@@ -710,6 +770,11 @@ impl ReaderNav {
                 self.output_more = (None, 0);
                 self.copy_menu = false;
                 self.clear_search();
+                if self.depth() == 0 {
+                    for (d, subs) in mem::take(&mut self.pending) {
+                        self.grow(d, subs);
+                    }
+                }
             }
         }
     }
@@ -718,6 +783,8 @@ impl ReaderNav {
     /// Does nothing if the subagent's file was not found.
     pub fn enter_subagent(&mut self, agent_id: &str, title: &str) {
         let Some(mut sub) = self.traj.subagent(agent_id).cloned() else { return };
+        // Reading something else now: stop following the latest turn.
+        self.following = false;
         // Subagent files sit side by side, so one subagent can link to another it started:
         // lend it the list, and take it back on the way out.
         sub.subagents = mem::take(&mut self.traj.subagents);

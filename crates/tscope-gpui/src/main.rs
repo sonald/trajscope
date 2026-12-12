@@ -6,6 +6,8 @@
 //! - `TSCOPE_KEYS="enter j enter"` presses these keys after opening;
 //! - `TSCOPE_QUIT_AFTER=3` quits after this many seconds;
 //! - `TSCOPE_UTC_OFFSET=+08:00` shows clock times at this offset (default: the system's);
+//! - `TSCOPE_FOLLOW=0` does not jump to the latest turn of a file written in the last two
+//!   minutes (scripts open freshly written fixtures); growth is still shown;
 //! - `TSCOPE_REPORT=file` writes the time to the first frame there; with
 //!   `TSCOPE_SCROLL_SECS=N` it also scrolls the conversation for N seconds, writes frame counts and
 //!   quits (`scripts/bench.sh`).
@@ -45,7 +47,9 @@ fn main() -> anyhow::Result<()> {
     let started = std::time::Instant::now();
     let path =
         PathBuf::from(std::env::args().nth(1).ok_or_else(|| anyhow::anyhow!("usage: tscope-gpui <session.jsonl>"))?);
-    let traj = tscope_service::open(&path).map_err(|e| anyhow::anyhow!("读不了 {}：{e}", path.display()))?;
+    let (traj, follower) =
+        tscope_service::follow::Follower::open(&path).map_err(|e| anyhow::anyhow!("读不了 {}：{e}", path.display()))?;
+    let follow_now = std::env::var("TSCOPE_FOLLOW").as_deref() != Ok("0");
     let tz = std::env::var("TSCOPE_UTC_OFFSET").map(|s| offset_minutes(&s)).unwrap_or_else(|_| local_offset_minutes());
     let nav = ReaderNav::new(traj, tscope_service::is_subagent_path(&path), tz);
     let opened = started.elapsed();
@@ -85,6 +89,8 @@ fn main() -> anyhow::Result<()> {
         gpui_kit::open_window(opts, cx, move |window, cx| {
             cx.new(|cx| {
                 let mut v = ReaderView::new(nav, theme, forced_dark, window, cx);
+                // Measuring scrolls by itself: no jumping to the latest turn then.
+                v.follow(follower, follow_now && measure.is_none(), window, cx);
                 if let Some(q) = &search {
                     v.set_search(q, window, cx);
                 }

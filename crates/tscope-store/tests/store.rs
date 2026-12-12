@@ -6,38 +6,61 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
 
-use tscope_adapters::claude_code;
-use tscope_store::{Change, Doc, Locked, StepRow, Store, TrajRow, rows};
+use tscope_adapters::claude_code::{Resume, parse_from};
+use tscope_model::Trajectory;
+use tscope_store::{Change, Doc, Input, Locked, Parsed, StepRow, Store, TrajRow, rows};
 
-fn doc(path: &Path, bytes: &[u8]) -> Doc {
-    let traj = claude_code::parse(path, bytes, false);
-    // The store does not care how turns are numbered; the service passes the reader's.
-    let numbering = (0..traj.events.len() as u32).map(|s| (s / 3, s % 3)).collect();
+fn doc(path: &Path, traj: Trajectory) -> Doc {
+    // The store does not care how turns are numbered (the service passes the reader's), only
+    // that a part can be numbered on its own: these numbers depend on `seq` alone.
+    let numbering = traj.events.iter().map(|e| (e.seq / 3, e.seq % 3)).collect();
     let native_id = path.file_stem().unwrap().to_string_lossy().into_owned();
     Doc { traj, native_id, parent_native_id: None, agent_id: None, numbering }
 }
 
+fn parse(path: &Path, input: Input<'_>) -> Parsed {
+    let (traj, resume) = match input {
+        Input::Whole(b) => parse_from(path, b, false, None),
+        Input::Tail { bytes, resume } => {
+            let r: Resume = serde_json::from_str(resume).unwrap();
+            parse_from(path, bytes, false, Some(&r))
+        }
+    };
+    Parsed { docs: vec![doc(path, traj)], resume: Some(serde_json::to_string(&resume).unwrap()) }
+}
+
 fn sync(store: &mut Store, path: &Path) -> Change {
-    store.sync(path, "claude_code", |b| vec![doc(path, b)]).unwrap()
+    store.sync(path, "claude_code", |i| Ok(parse(path, i))).unwrap()
 }
 
 /// What a fresh read of the file's complete lines gives.
 fn expected(path: &Path) -> (Vec<StepRow>, Vec<TrajRow>) {
     let bytes = fs::read(path).unwrap();
     let done = &bytes[..bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1)];
-    let d = doc(path, done);
+    let d = doc(path, parse_from(path, done, false, None).0);
     (rows::step_rows(&d), vec![rows::traj_row(&d)])
 }
 
 fn consistent(store: &Store, path: &Path) {
     let (steps, trajs) = expected(path);
-    assert_eq!(store.steps(path).unwrap(), steps, "steps of {}", path.display());
+    let got = store.steps(path).unwrap();
+    if got != steps {
+        let i = got.iter().zip(&steps).position(|(a, b)| a != b).unwrap_or(got.len().min(steps.len()));
+        panic!(
+            "steps of {} differ at row {i} (stored {}, fresh {}):\n{:?}\n{:?}",
+            path.display(),
+            got.len(),
+            steps.len(),
+            got.get(i),
+            steps.get(i)
+        );
+    }
     assert_eq!(store.trajectories(path).unwrap(), trajs);
     for p in store.segment_paths("steps").unwrap().iter().chain(&store.segment_paths("traj").unwrap()) {
         assert!(p.is_file(), "catalog names a missing segment {}", p.display());
     }
     // Every generation directory on disk is a live one.
-    let live: Vec<_> =
+    let mut live: Vec<_> =
         store.segment_paths("steps").unwrap().iter().map(|p| p.parent().unwrap().to_path_buf()).collect();
     let mut on_disk = Vec::new();
     for s in dirs(&store.root().join("segments")) {
@@ -46,9 +69,16 @@ fn consistent(store: &Store, path: &Path) {
         }
     }
     on_disk.sort();
-    let mut live = live;
     live.sort();
+    live.dedup();
     assert_eq!(on_disk, live);
+    // And every file in them is a live segment: no leftover parts or replaced traj files.
+    let mut files: Vec<_> = on_disk.iter().flat_map(|d| fs::read_dir(d).unwrap().flatten().map(|e| e.path())).collect();
+    let mut segs = store.segment_paths("steps").unwrap();
+    segs.extend(store.segment_paths("traj").unwrap());
+    files.sort();
+    segs.sort();
+    assert_eq!(files, segs);
 }
 
 fn dirs(p: &Path) -> Vec<std::path::PathBuf> {
@@ -209,4 +239,41 @@ fn ids_are_stable() {
     assert_eq!(tscope_store::traj_id("claude_code", "s1"), tscope_store::traj_id("claude_code", "s1"));
     assert_ne!(tscope_store::traj_id("claude_code", "s1"), tscope_store::traj_id("codex", "s1"));
     assert!(tscope_store::traj_id("claude_code", "s1") < 1 << 63);
+}
+
+/// A followed file grows a record at a time, past the point where parts are merged; a
+/// response's records and a call's result land in different parts.
+#[test]
+fn appends_are_parts_and_parts_merge() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s1.jsonl");
+    let mut store = Store::open_writer(&dir.path().join("index")).unwrap();
+    fs::write(&path, format!("{USER}\n")).unwrap();
+    assert_eq!(sync(&mut store, &path), Change::New);
+    let u = r#""usage":{"input_tokens":3,"output_tokens":4}"#;
+    let mut records = Vec::new();
+    for i in 1..=12u32 {
+        records.push(format!(
+            r#"{{"type":"assistant","message":{{"id":"m{i}",{u},"content":[{{"type":"text","text":"look"}}]}}}}"#
+        ));
+        records.push(call(i).replace(
+            &format!(r#""id":"m{i}","model":"x-1","usage":{{"input_tokens":{i},"output_tokens":2}}"#),
+            &format!(r#""id":"m{i}",{u}"#),
+        ));
+        records.push(result(i, i % 4 == 0));
+    }
+    let mut generations = std::collections::BTreeSet::new();
+    for r in &records {
+        append(&dir.path().join("s1.jsonl"), &format!("{r}\n"));
+        assert_eq!(sync(&mut store, &path), Change::Appended);
+        consistent(&store, &path);
+        generations.insert(store.files().unwrap()[0].generation);
+    }
+    assert!(generations.len() >= 3, "parts were merged into new generations: {generations:?}");
+    let t = &store.trajectories(&path).unwrap()[0];
+    assert_eq!((t.n_model_calls, t.tok_in, t.n_tool_errors, t.n_tool_calls), (12, 36, 3, 12));
+    // An append, then the file is cut back: read again from the start.
+    fs::write(&path, format!("{USER}\n{}\n", records[0])).unwrap();
+    assert_eq!(sync(&mut store, &path), Change::Truncated);
+    consistent(&store, &path);
 }
