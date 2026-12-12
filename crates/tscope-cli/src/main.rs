@@ -9,9 +9,9 @@ use std::process::ExitCode;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use tscope_adapters::claude_code;
-use tscope_model::IngestCounts;
+use tscope_model::{IngestCounts, Trajectory};
 use tscope_service::dump::{DumpOpts, dump};
-use tscope_service::reader::turn_counts;
+use tscope_service::reader::{turn_counts, verify};
 use tscope_service::{ReaderOpts, Rules, build, is_subagent_path, open};
 
 #[derive(Parser)]
@@ -41,6 +41,9 @@ enum Cmd {
         /// Mark a step as selected: TURN.STEP
         #[arg(long)]
         select: Option<String>,
+        /// Show clock times at this offset from UTC, like +08:00. Default: TSCOPE_UTC_OFFSET, else UTC.
+        #[arg(long, allow_hyphen_values = true)]
+        utc_offset: Option<String>,
         /// Print the view model as JSON instead.
         #[arg(long)]
         json: bool,
@@ -66,9 +69,14 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<ExitCode> {
     match cli.cmd {
-        Cmd::Read { file, dump: _, turn, expand, flat, select, json } => {
+        Cmd::Read { file, dump: _, turn, expand, flat, select, utc_offset, json } => {
             let t = open(&file).with_context(|| format!("读不了 {}", file.display()))?;
-            let mut opts = ReaderOpts { subagent: is_subagent_path(&file), ..Default::default() };
+            let offset = utc_offset.or_else(|| std::env::var("TSCOPE_UTC_OFFSET").ok());
+            let tz_offset_min = match offset {
+                Some(s) => parse_offset(&s).with_context(|| format!("时区偏移要写成 +08:00 这样，不是 {s}"))?,
+                None => 0,
+            };
+            let mut opts = ReaderOpts { subagent: is_subagent_path(&file), tz_offset_min, ..Default::default() };
             opts.flat_turns.extend(flat);
             if let Some(sel) = select {
                 let (a, b) = sel.split_once('.').context("--select 要写成 回合.步，比如 2.5")?;
@@ -99,6 +107,19 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
 }
 
+/// "+08:00", "-05:30", "+8", "0" → minutes.
+fn parse_offset(s: &str) -> Option<i32> {
+    let s = s.trim();
+    let (sign, rest) = match s.as_bytes().first()? {
+        b'+' => (1, &s[1..]),
+        b'-' => (-1, &s[1..]),
+        _ => (1, s),
+    };
+    let (h, m) = rest.split_once(':').unwrap_or((rest, "0"));
+    let (h, m): (i32, i32) = (h.parse().ok()?, m.parse().ok()?);
+    (h <= 14 && m < 60).then_some(sign * (h * 60 + m))
+}
+
 fn session_files(paths: &[PathBuf]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for p in paths {
@@ -111,10 +132,31 @@ fn session_files(paths: &[PathBuf]) -> Vec<PathBuf> {
     out
 }
 
+/// Count lines straight from the bytes, independently of the adapter: newline bytes, plus a
+/// last line that has none.
+fn raw_lines(path: &Path) -> std::io::Result<usize> {
+    let bytes = std::fs::read(path)?;
+    let n = bytes.iter().filter(|&&b| b == b'\n').count();
+    Ok(n + usize::from(bytes.last().is_some_and(|&b| b != b'\n')))
+}
+
+/// Build the reader for one trajectory, default and all-flat, and check it against the counts.
+fn verify_reader(t: &Trajectory, subagent: bool, turns: &mut usize, bad: &mut usize) {
+    let rules = Rules::builtin();
+    let mut opts = ReaderOpts { subagent, ..Default::default() };
+    let (n, b) = verify(t, &rules, &opts);
+    *turns += n;
+    *bad += b.len();
+    opts.flat_turns = (0..=n).collect();
+    let (_, b) = verify(t, &rules, &opts);
+    *bad += b.len();
+}
+
 fn check(root: &Path) -> Result<ExitCode> {
     let files = claude_code::discover(root);
     let mut total = IngestCounts::default();
     let (mut sessions, mut subagents, mut bad, mut events) = (0usize, 0usize, 0usize, 0usize);
+    let (mut raw, mut turns, mut bad_turns) = (0usize, 0usize, 0usize);
     let mut add = |c: &IngestCounts| {
         total.lines += c.lines;
         total.records += c.records;
@@ -135,17 +177,21 @@ fn check(root: &Path) -> Result<ExitCode> {
         };
         sessions += 1;
         events += t.events.len();
+        raw += raw_lines(f)?;
         if !t.counts.conserved() {
             bad += 1;
         }
         add(&t.counts);
-        for s in &t.subagents {
+        verify_reader(&t, false, &mut turns, &mut bad_turns);
+        for (s, path) in t.subagents.iter().zip(claude_code::subagent_files(f)) {
             subagents += 1;
             events += s.trajectory.events.len();
+            raw += raw_lines(&path)?;
             if !s.trajectory.counts.conserved() {
                 bad += 1;
             }
             add(&s.trajectory.counts);
+            verify_reader(&s.trajectory, true, &mut turns, &mut bad_turns);
         }
     }
     println!("会话文件 {sessions}，子代理文件 {subagents}，事件 {events}");
@@ -153,7 +199,12 @@ fn check(root: &Path) -> Result<ExitCode> {
         "行 {} = 记录 {} + 坏行 {}；记录 = 显示 {} + 旁支 {} + 元数据 {} + 未知 {}",
         total.lines, total.records, total.broken, total.shown, total.sidechain, total.meta, total.unknown
     );
-    let ok = bad == 0 && total.conserved();
+    println!(
+        "直接数文件里的行：{raw}（{}）",
+        if raw == total.lines as usize { "和读入数相同" } else { "和读入数不同" }
+    );
+    println!("阅读器：建了 {turns} 个回合（默认和逐条各一遍），步骤号或段数、轮数不对的 {bad_turns} 个");
+    let ok = bad == 0 && total.conserved() && raw == total.lines as usize && bad_turns == 0;
     println!("守恒：{}", if ok { "是" } else { "否" });
     if bad > 0 {
         println!("不守恒或读不了的文件 {bad} 个");

@@ -43,6 +43,8 @@ pub struct ReaderModel {
     pub highlights: Vec<Highlight>,
     /// A subagent's own run: its first message comes from the main agent.
     pub subagent: bool,
+    /// Clock times are shown at UTC plus this many minutes.
+    pub tz_offset_min: i32,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -262,7 +264,17 @@ fn split<'a>(t: &'a Trajectory, rules: &Rules, subagent: bool) -> Vec<RawTurn<'a
     for e in &t.events {
         let n_turns = turns.len();
         let cur = turns.last_mut().unwrap();
-        if let Some(ts) = e.ts {
+        // A turn lasts until the last thing the agent or a tool did (03 §5.5); compaction, away
+        // summaries and bookkeeping records written later do not stretch it.
+        let works = matches!(
+            e.kind,
+            EventKind::AgentText { .. }
+                | EventKind::Thinking { .. }
+                | EventKind::ToolCall(_)
+                | EventKind::ToolResult { .. }
+                | EventKind::Interrupt
+        );
+        if let (true, Some(ts)) = (works, e.ts) {
             cur.last_ts = Some(cur.last_ts.map_or(ts, |l| l.max(ts)));
         }
         match &e.kind {
@@ -442,6 +454,46 @@ fn count_rounds(lab: &[Activity]) -> usize {
     distinct.len()
 }
 
+/// Every step in a turn, in order, wherever the fold put it.
+pub fn steps_in(turn: &TurnVm) -> Vec<&StepVm> {
+    fn walk<'a>(b: &'a Block, out: &mut Vec<&'a StepVm>) {
+        match b {
+            Block::Step(s) => out.push(s),
+            Block::Reads { steps, .. } => out.extend(steps),
+            Block::Segment(s) => s.items.iter().for_each(|b| walk(b, out)),
+            Block::Round(r) => r.blocks.iter().for_each(|b| walk(b, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    turn.blocks.iter().for_each(|b| walk(b, &mut out));
+    out
+}
+
+/// Check a built model against the cheap counts: every turn lists its steps exactly once as
+/// 1..n, and its segment and round counts equal [`turn_counts`]. Returns the turns that differ.
+pub fn verify(t: &Trajectory, rules: &Rules, opts: &ReaderOpts) -> (usize, Vec<usize>) {
+    let m = build(t, rules, opts);
+    let counts = turn_counts(t, rules, opts.subagent);
+    let human: Vec<&TurnVm> = m.turns.iter().filter(|t| t.prompt_seq.is_some()).collect();
+    let mut bad = Vec::new();
+    if human.len() != counts.len() {
+        bad.push(0);
+    }
+    for turn in &m.turns {
+        let ns: Vec<usize> = steps_in(turn).iter().map(|s| s.n).collect();
+        if ns != (1..=turn.n_steps).collect::<Vec<_>>() {
+            bad.push(turn.index);
+        }
+    }
+    for (vm, c) in human.iter().zip(&counts) {
+        if (vm.n_steps, vm.n_segments, vm.n_rounds) != (c.calls, c.segments, c.rounds) && !bad.contains(&vm.index) {
+            bad.push(vm.index);
+        }
+    }
+    (m.turns.len(), bad)
+}
+
 /// Per-turn call, segment and round counts, without building the view (for seg-compare).
 pub fn turn_counts(t: &Trajectory, rules: &Rules, subagent: bool) -> Vec<TurnCounts> {
     split(t, rules, subagent)
@@ -503,6 +555,7 @@ pub fn build(t: &Trajectory, rules: &Rules, opts: &ReaderOpts) -> ReaderModel {
         turns,
         highlights,
         subagent: opts.subagent,
+        tz_offset_min: opts.tz_offset_min,
     }
 }
 

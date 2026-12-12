@@ -3,7 +3,7 @@ source: crates/tscope-service/tests/snapshots.rs
 expression: "dump_of(fixtures_gen::subagent(), &format!(\"{id}.jsonl\"),\nReaderOpts::default(), DumpOpts { expand_all: true, turn: None })"
 ---
 会话：查一下慢查询
-demo · claude_code · 模型 claude-synthetic-1 · 1 个回合 · 4 步
+demo · claude_code · 模型 claude-synthetic-1 · 1 个回合 · 4 步 · UTC
 
 ══ 第 1 回合 · 你 · 10:00 · 33 秒 · 4 段 · 4 步 · 改了 1 个文件
 > 帮我查一下为什么列表接口慢

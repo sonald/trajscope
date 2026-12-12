@@ -3,14 +3,14 @@ source: crates/tscope-service/tests/snapshots.rs
 expression: "dump_of(fixtures_gen::messy(), \"messy.jsonl\", ReaderOpts::default(),\nDumpOpts::default())"
 ---
 会话：迁移到新的日志库
-demo · claude_code · 模型 claude-synthetic-1 · 4 个回合 · 12 步
+demo · claude_code · 模型 claude-synthetic-1 · 4 个回合 · 12 步 · UTC
 值得看的地方 4 处
   · 第 1 回合 · 第 5 步 · 你中断：中断时正在做第 5 步：Long run
   · 第 2 回合 · 你纠正：紧跟在你中断之后的消息
   · 第 2 回合 · 上下文压缩：上下文压缩（自动）· 压缩前 162,000 token
   · 第 4 回合 · 后台任务失败：Background test run failed: 3 tests
 
-══ 第 1 回合 · 你 · 10:00 · 13 秒 · 3 段 · 5 步 · 改了 1 个文件
+══ 第 1 回合 · 你 · 10:00 · 12 秒 · 3 段 · 5 步 · 改了 1 个文件
    [被你中断]
 > 把日志从 log 换成 tracing
   ▸ 查看代码 · 读了 2 个文件 · 搜索 1 次 · 3 步
@@ -18,7 +18,7 @@ demo · claude_code · 模型 claude-synthetic-1 · 4 个回合 · 12 步
   ▸ 构建 · 被中断 · 1 步
   ‖ 你中断了
 
-══ 第 2 回合 · 你 · 10:00 · 36 秒 · 1 段 · 1 步
+══ 第 2 回合 · 你 · 10:00 · 5 秒 · 1 段 · 1 步
    [你的纠正]
 > 别跑 release，太慢了，用 debug
   ▸ 构建 · 通过 · 1 步
@@ -26,7 +26,7 @@ demo · claude_code · 模型 claude-synthetic-1 · 4 个回合 · 12 步
   ! 这一行不是有效的 JSON
   ⇣ 上下文压缩（自动）· 压缩前 162,000 token
 
-══ 第 3 回合 · 你 · 10:00 · 42 分钟 · 5 段 · 6 步 · 改了 2 个文件
+══ 第 3 回合 · 你 · 10:00 · 18 秒 · 5 段 · 6 步 · 改了 2 个文件
 > 继续，把剩下的文件也改掉
   ▸ 修改 2 个文件 · +8 −8 · 编辑 2 次 · 2 步
   ▾ 构建 · ✗ 2 个编译错误 · 1 步 ✗

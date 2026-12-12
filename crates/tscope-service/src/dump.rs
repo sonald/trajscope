@@ -31,6 +31,7 @@ pub fn dump(m: &ReaderModel, o: DumpOpts) -> String {
     if let Some(c) = m.cost_usd {
         meta.push(format!("${c:.2}"));
     }
+    meta.push(tz_label(m.tz_offset_min));
     let _ = writeln!(s, "{}", meta.join(" · "));
     if !m.highlights.is_empty() {
         let _ = writeln!(s, "值得看的地方 {} 处", m.highlights.len());
@@ -195,4 +196,14 @@ fn cut(s: &str, max: usize) -> String {
         Some((i, _)) => format!("{}…", &s[..i]),
         None => s.to_string(),
     }
+}
+
+/// "UTC", "UTC+8", "UTC−5:30"
+pub fn tz_label(min: i32) -> String {
+    if min == 0 {
+        return "UTC".into();
+    }
+    let sign = if min > 0 { '+' } else { '−' };
+    let (h, m) = (min.abs() / 60, min.abs() % 60);
+    if m == 0 { format!("UTC{sign}{h}") } else { format!("UTC{sign}{h}:{m:02}") }
 }

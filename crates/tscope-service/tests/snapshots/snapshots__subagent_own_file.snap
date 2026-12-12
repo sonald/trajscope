@@ -3,7 +3,7 @@ source: crates/tscope-service/tests/snapshots.rs
 expression: "dump_of(fixtures_gen::subagent(),\n&format!(\"{id}/subagents/agent-a5f3c2e1.jsonl\"), ReaderOpts::default(),\nDumpOpts { expand_all: true, turn: None })"
 ---
 会话：Find slow queries, report back
-demo · claude_code · 模型 claude-synthetic-1 · 1 个回合 · 4 步
+demo · claude_code · 模型 claude-synthetic-1 · 1 个回合 · 4 步 · UTC
 
 ══ 第 1 回合 · 主代理 · 10:00 · 13 秒 · 1 段 · 4 步
 > Find slow queries, report back

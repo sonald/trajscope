@@ -3,7 +3,7 @@ source: crates/tscope-service/tests/snapshots.rs
 expression: "dump_of(fixtures_gen::rounds(), \"rounds.jsonl\", opts, DumpOpts::default())"
 ---
 会话：把配置加载改成分层
-demo · claude_code · 模型 claude-synthetic-1 · 1 个回合 · 35 步
+demo · claude_code · 模型 claude-synthetic-1 · 1 个回合 · 35 步 · UTC
 值得看的地方 4 处
   · 第 1 回合 · 第 9 步 · 测试失败：cargo test · ✗ 1 项失败
   · 第 1 回合 · 第 10 步 · 测试失败：cargo test config -- --nocapture · ✗ 退出码 101
