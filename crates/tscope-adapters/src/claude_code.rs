@@ -13,8 +13,8 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::Value;
 use tscope_model::{
-    BrokenReason, Event, EventKind, Fidelity, Harness, IngestCounts, Millis, Span, Subagent, ToolCall, ToolKind,
-    ToolResult, Trajectory, TurnOrigin,
+    BrokenReason, Event, EventKind, Fidelity, Harness, IngestCounts, Millis, ModelCall, Span, Subagent, ToolCall,
+    ToolKind, ToolResult, Trajectory, TurnOrigin, Usage,
 };
 
 use crate::util::{cut_chars, head_lines, parse_iso_millis, tail_lines};
@@ -137,6 +137,10 @@ struct Builder {
     is_subagent: bool,
     calls: HashMap<String, u32>,
     custom_title: Option<String>,
+    /// `message.id` → index into `model_calls`.
+    messages: HashMap<String, u32>,
+    /// The model call the record being read belongs to.
+    group: Option<u32>,
 }
 
 impl Builder {
@@ -154,6 +158,8 @@ impl Builder {
                 started: None,
                 ended: None,
                 cost_usd: None,
+                usage: Usage::default(),
+                model_calls: Vec::new(),
                 events: Vec::new(),
                 subagents: Vec::new(),
                 fidelity: Fidelity::default(),
@@ -162,6 +168,8 @@ impl Builder {
             is_subagent,
             calls: HashMap::new(),
             custom_title: None,
+            messages: HashMap::new(),
+            group: None,
         }
     }
 
@@ -171,7 +179,7 @@ impl Builder {
             self.t.started = Some(self.t.started.map_or(ts, |s| s.min(ts)));
             self.t.ended = Some(self.t.ended.map_or(ts, |e| e.max(ts)));
         }
-        self.t.events.push(Event { seq, ts, span, kind });
+        self.t.events.push(Event { seq, ts, span, kind, call_group: self.group });
         seq
     }
 
@@ -304,7 +312,11 @@ impl Builder {
             self.t.model =
                 r.pointer("/message/model").and_then(Value::as_str).filter(|m| !m.starts_with('<')).map(str::to_string);
         }
-        let Some(Value::Array(blocks)) = r.pointer("/message/content") else { return Counted::Normal };
+        self.group = Some(self.model_call(r));
+        let Some(Value::Array(blocks)) = r.pointer("/message/content") else {
+            self.group = None;
+            return Counted::Normal;
+        };
         for block in blocks {
             match block.get("type").and_then(Value::as_str) {
                 Some("text") => {
@@ -334,7 +346,40 @@ impl Builder {
                 _ => {}
             }
         }
+        self.group = None;
         Counted::Normal
+    }
+
+    /// The model call an assistant record belongs to: records with the same `message.id`
+    /// share one. Usage is taken from the latest record of the call, so it is counted once
+    /// even though every record repeats it.
+    fn model_call(&mut self, r: &Value) -> u32 {
+        let message_id = r.pointer("/message/id").and_then(Value::as_str).map(str::to_string);
+        let usage = r.pointer("/message/usage").map(usage);
+        let existing = message_id.as_ref().and_then(|id| self.messages.get(id)).copied();
+        let g = match existing {
+            Some(g) => g,
+            None => {
+                let g = self.t.model_calls.len() as u32;
+                let model = r.pointer("/message/model").and_then(Value::as_str).map(str::to_string);
+                self.t.model_calls.push(ModelCall {
+                    message_id: message_id.clone(),
+                    model,
+                    records: 0,
+                    usage: Usage::default(),
+                });
+                if let Some(id) = message_id {
+                    self.messages.insert(id, g);
+                }
+                g
+            }
+        };
+        let call = &mut self.t.model_calls[g as usize];
+        call.records += 1;
+        if let Some(u) = usage {
+            call.usage = u;
+        }
+        g
     }
 
     fn system(&mut self, r: &Value, ts: Option<Millis>, span: Span) -> Counted {
@@ -399,6 +444,9 @@ impl Builder {
         if let Some(t) = self.custom_title.take() {
             self.t.title = Some(t);
         }
+        let mut total = Usage::default();
+        self.t.model_calls.iter().for_each(|c| total.add(&c.usage));
+        self.t.usage = total;
         self.t
     }
 }
@@ -408,6 +456,16 @@ enum Counted {
     Meta,
     Sidechain,
     Unknown,
+}
+
+fn usage(u: &Value) -> Usage {
+    let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
+    Usage {
+        input: n("input_tokens"),
+        output: n("output_tokens"),
+        cache_read: n("cache_read_input_tokens"),
+        cache_write: n("cache_creation_input_tokens"),
+    }
 }
 
 fn str_field(r: &Value, key: &str) -> Option<String> {
@@ -621,5 +679,34 @@ mod tests {
             .collect();
         // Only a subagent call takes an id from its text; a shell printing the words does not.
         assert_eq!(ids, [Some("a9f".to_string()), None]);
+    }
+
+    #[test]
+    fn records_of_one_response_count_usage_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let u = r#""usage":{"input_tokens":10,"output_tokens":40,"cache_read_input_tokens":500,"cache_creation_input_tokens":7}"#;
+        let body = [
+            r#"{"type":"user","message":{"content":"go"}}"#.to_string(),
+            format!(r#"{{"type":"assistant","message":{{"id":"m1","model":"x-1",{u},"content":[{{"type":"thinking","thinking":"hm"}}]}}}}"#),
+            format!(r#"{{"type":"assistant","message":{{"id":"m1","model":"x-1",{u},"content":[{{"type":"text","text":"ok"}}]}}}}"#),
+            format!(r#"{{"type":"assistant","message":{{"id":"m1","model":"x-1",{u},"content":[{{"type":"tool_use","id":"t1","name":"Bash","input":{{"command":"ls"}}}}]}}}}"#),
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"a"}]}}"#.to_string(),
+            r#"{"type":"assistant","message":{"id":"m2","usage":{"input_tokens":1,"output_tokens":2},"content":[{"type":"text","text":"done"}]}}"#.to_string(),
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"no id"}]}}"#.to_string(),
+        ]
+        .join("\n")
+            + "\n";
+        let p = write(dir.path(), "s.jsonl", &body);
+        let t = read_file(&p, false).unwrap();
+        assert_eq!(t.model_calls.len(), 3);
+        assert_eq!(t.model_calls[0].records, 3);
+        assert_eq!(t.model_calls[0].message_id.as_deref(), Some("m1"));
+        assert_eq!(t.model_calls[2].message_id, None);
+        assert_eq!(t.usage, Usage { input: 11, output: 42, cache_read: 500, cache_write: 7 });
+        let groups: Vec<Option<u32>> = t.events.iter().map(|e| e.call_group).collect();
+        // prompt, thinking, text, call, result, text, text
+        assert_eq!(groups, [None, Some(0), Some(0), Some(0), None, Some(1), Some(2)]);
+        assert_eq!(t.model_call(3).map(|c| c.records), Some(3));
+        assert!(t.counts.conserved());
     }
 }

@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use tscope_adapters::claude_code;
-use tscope_model::{IngestCounts, Trajectory};
+use tscope_model::{EventKind, IngestCounts, Trajectory, Usage};
 use tscope_service::dump::{DumpOpts, dump};
 use tscope_service::reader::{turn_counts, verify};
 use tscope_service::{ReaderOpts, Rules, build, is_subagent_path, open};
@@ -273,7 +273,7 @@ fn check_literals(t: &Trajectory, checked: &mut usize, bad: &mut usize) {
     use serde_json::Value;
     let parse = |s: &str| serde_json::from_str::<Value>(s).ok();
     for e in &t.events {
-        if !matches!(e.kind, tscope_model::EventKind::ToolCall(_)) {
+        if !matches!(e.kind, EventKind::ToolCall(_)) {
             continue;
         }
         *checked += 1;
@@ -324,6 +324,22 @@ fn check(root: &Path) -> Result<ExitCode> {
     let (mut entered, mut linked, mut bad_back) = (0usize, 0usize, 0usize);
     let (mut literals, mut bad_literals) = (0usize, 0usize);
     let (mut search_slowest, mut search_total, mut search_hits) = (0f64, 0f64, 0usize);
+    let (mut model_calls, mut call_records, mut ungrouped) = (0usize, 0usize, 0usize);
+    let mut usage = Usage::default();
+    let mut count_calls = |t: &Trajectory| {
+        model_calls += t.model_calls.len();
+        call_records += t.model_calls.iter().map(|c| c.records as usize).sum::<usize>();
+        usage.add(&t.usage);
+        // Agent output without a model call would be left out of every token count.
+        ungrouped += t
+            .events
+            .iter()
+            .filter(|e| {
+                matches!(e.kind, EventKind::AgentText { .. } | EventKind::Thinking { .. } | EventKind::ToolCall(_))
+                    && e.call_group.is_none()
+            })
+            .count();
+    };
     let mut add = |c: &IngestCounts| {
         total.lines += c.lines;
         total.records += c.records;
@@ -349,6 +365,7 @@ fn check(root: &Path) -> Result<ExitCode> {
             bad += 1;
         }
         add(&t.counts);
+        count_calls(&t);
         verify_reader(&t, false, &mut turns, &mut bad_turns);
         walk_keys(&t, false, &mut presses, &mut panics);
         walk_subagents(&t, &mut entered, &mut linked, &mut bad_back, &mut panics);
@@ -362,6 +379,7 @@ fn check(root: &Path) -> Result<ExitCode> {
                 bad += 1;
             }
             add(&s.trajectory.counts);
+            count_calls(&s.trajectory);
             verify_reader(&s.trajectory, true, &mut turns, &mut bad_turns);
             walk_keys(&s.trajectory, true, &mut presses, &mut panics);
             check_literals(&s.trajectory, &mut literals, &mut bad_literals);
@@ -384,6 +402,14 @@ fn check(root: &Path) -> Result<ExitCode> {
     println!(
         "搜索：每个会话第一次搜索（读回全部工具输出）合计 {search_total:.0} ms，最慢 {search_slowest:.0} ms；一个常见词命中 {search_hits} 处"
     );
+    println!(
+        "模型调用：{model_calls} 次，来自 {call_records} 条助手记录（同一 message.id 合并了 {} 条）；没归到调用的智能体输出 {ungrouped} 个",
+        call_records - model_calls
+    );
+    println!(
+        "用量（每次调用只算一次）：输入 {}，输出 {}，缓存读 {}，缓存写 {}",
+        usage.input, usage.output, usage.cache_read, usage.cache_write
+    );
     println!("原始写法：查了 {literals} 个工具调用，切出的字节不在原行里或解析后对不上的 {bad_literals} 个");
     let ok = bad == 0
         && total.conserved()
@@ -391,7 +417,8 @@ fn check(root: &Path) -> Result<ExitCode> {
         && bad_turns == 0
         && panics == 0
         && bad_back == 0
-        && bad_literals == 0;
+        && bad_literals == 0
+        && ungrouped == 0;
     println!("守恒：{}", if ok { "是" } else { "否" });
     if bad > 0 {
         println!("不守恒或读不了的文件 {bad} 个");

@@ -155,6 +155,44 @@ pub struct Event {
     pub ts: Option<Millis>,
     pub span: Span,
     pub kind: EventKind,
+    /// The model call this event came from: an index into [`Trajectory::model_calls`].
+    /// Only agent output (text, thinking, tool calls) has one.
+    pub call_group: Option<u32>,
+}
+
+/// Token counts of one model call, or a sum of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Usage {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+}
+
+impl Usage {
+    pub fn add(&mut self, o: &Usage) {
+        self.input += o.input;
+        self.output += o.output;
+        self.cache_read += o.cache_read;
+        self.cache_write += o.cache_write;
+    }
+
+    pub fn is_zero(&self) -> bool {
+        *self == Usage::default()
+    }
+}
+
+/// One model call (one API response). Claude Code writes one record per content block, all
+/// with the same `message.id` and the same usage (02 §3.1); they are merged here so usage
+/// is counted once.
+#[derive(Clone, Debug, Serialize)]
+pub struct ModelCall {
+    /// The harness's id for the response (`msg_…`), when it records one.
+    pub message_id: Option<String>,
+    pub model: Option<String>,
+    /// Records the response was split into.
+    pub records: u32,
+    pub usage: Usage,
 }
 
 /// How complete the record is (01 ING-7).
@@ -208,6 +246,9 @@ pub struct Trajectory {
     pub started: Option<Millis>,
     pub ended: Option<Millis>,
     pub cost_usd: Option<f64>,
+    /// Sum of [`ModelCall::usage`] over `model_calls` (this file only, not its subagents).
+    pub usage: Usage,
+    pub model_calls: Vec<ModelCall>,
     pub events: Vec<Event>,
     /// Subagents started from this trajectory, keyed by agent id.
     pub subagents: Vec<Subagent>,
@@ -227,6 +268,12 @@ impl Trajectory {
             Some(EventKind::ToolCall(c)) => Some(c),
             _ => None,
         }
+    }
+
+    /// The model call an event came from.
+    pub fn model_call(&self, seq: u32) -> Option<&ModelCall> {
+        let g = self.events.get(seq as usize)?.call_group?;
+        self.model_calls.get(g as usize)
     }
 
     pub fn subagent(&self, agent_id: &str) -> Option<&Trajectory> {
@@ -250,6 +297,8 @@ mod tests {
             started: None,
             ended: None,
             cost_usd: None,
+            usage: Usage::default(),
+            model_calls: Vec::new(),
             events,
             subagents: Vec::new(),
             fidelity: Fidelity::default(),
@@ -287,8 +336,14 @@ mod tests {
     fn events_are_found_by_seq() {
         let span = Span::default();
         let t = traj(vec![
-            Event { seq: 0, ts: None, span, kind: EventKind::Prompt { origin: TurnOrigin::Human, text: "hi".into() } },
-            Event { seq: 1, ts: None, span, kind: EventKind::ToolCall(call("c1")) },
+            Event {
+                seq: 0,
+                ts: None,
+                span,
+                kind: EventKind::Prompt { origin: TurnOrigin::Human, text: "hi".into() },
+                call_group: None,
+            },
+            Event { seq: 1, ts: None, span, kind: EventKind::ToolCall(call("c1")), call_group: Some(0) },
         ]);
         assert!(t.tool_call(0).is_none());
         assert_eq!(t.tool_call(1).map(|c| c.id.as_str()), Some("c1"));
@@ -298,7 +353,13 @@ mod tests {
 
     #[test]
     fn serializes_with_tagged_kinds() {
-        let e = Event { seq: 3, ts: Some(1), span: Span { line: 4, offset: 10, len: 5 }, kind: EventKind::Interrupt };
+        let e = Event {
+            seq: 3,
+            ts: Some(1),
+            span: Span { line: 4, offset: 10, len: 5 },
+            kind: EventKind::Interrupt,
+            call_group: None,
+        };
         let v = serde_json::to_value(&e).unwrap();
         assert_eq!(v["kind"]["type"], "interrupt");
         assert_eq!(v["span"]["line"], 4);
