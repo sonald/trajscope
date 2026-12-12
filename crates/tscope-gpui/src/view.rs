@@ -368,6 +368,16 @@ impl ReaderView {
         cx.notify();
     }
 
+    /// Show event `seq` (a hit found across sessions), with the words searched for marked in
+    /// this session too, so n and N go on to the next place. False when no row shows it.
+    pub fn go_to(&mut self, seq: u32, query: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.set_search(query, window, cx);
+        let shown = self.nav.go_to_seq(seq);
+        self.refresh();
+        cx.notify();
+        shown
+    }
+
     /// `/` was pressed: the search box takes the keys.
     fn start_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search.update(cx, |s, cx| s.focus(window, cx));

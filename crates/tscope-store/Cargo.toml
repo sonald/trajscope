@@ -13,6 +13,8 @@ sha2.workspace = true
 arrow = { version = "60.2", default-features = false }
 parquet = { version = "60.2", default-features = false, features = ["arrow", "zstd"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
+tantivy = "0.27"
+tantivy-jieba = "0.21"
 
 [dev-dependencies]
 tempfile.workspace = true

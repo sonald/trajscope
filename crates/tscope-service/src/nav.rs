@@ -438,7 +438,17 @@ impl ReaderNav {
             Some(i) => (i as isize + d).rem_euclid(n as isize) as usize,
         };
         self.hit = Some(next);
-        let Some((pos, key, step)) = self.locate(self.hits[next]) else { return };
+        self.go_to_seq(self.hits[next]);
+    }
+
+    /// Show the event `seq`: its turn, the step it is (selected) or the text opened where it
+    /// sits, scrolled into view. Returns false when no turn shows it.
+    pub fn go_to_seq(&mut self, seq: u32) -> bool {
+        let Some((pos, key, step)) = self.locate(seq) else { return false };
+        // n and N go on from here when it is one of the search's hits.
+        if let Some(i) = self.hits.iter().position(|&h| h == seq) {
+            self.hit = Some(i);
+        }
         if pos != self.turn {
             self.go_turn(Some(pos));
         }
@@ -447,7 +457,6 @@ impl ReaderNav {
             Some(n) => self.select(index, n),
             None => {
                 // Text between steps can sit inside a folded round or segment: open them.
-                let seq = self.hits[next];
                 for id in containers_of_seq(&self.model.turns[pos], seq) {
                     self.opts.expand.insert(id, true);
                 }
@@ -455,6 +464,7 @@ impl ReaderNav {
             }
         }
         self.reveal = Some(key);
+        true
     }
 
     /// What the 复制 menu offers for the selected step.

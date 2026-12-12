@@ -81,6 +81,7 @@ fn run_app() -> anyhow::Result<()> {
             data,
             hold_at,
             tz_offset_min: tz,
+            start_search: std::env::var("TSCOPE_SEARCH").ok(),
         };
         gpui_kit::open_window(opts, cx, move |window, cx| cx.new(|cx| tscope_gpui::AppView::new(o, window, cx)))
             .detach();

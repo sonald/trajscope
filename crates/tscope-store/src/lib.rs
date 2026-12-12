@@ -6,6 +6,7 @@
 //! <root>/index.lock                                   held by the one process that writes
 //! <root>/segments/<source>/<file_id>/g<generation>/traj.parquet
 //! <root>/segments/<source>/<file_id>/g<generation>/steps.parquet
+//! <root>/fts/                                         full-text index (tantivy, see fts)
 //! ```
 //!
 //! The index is a cache of the source files: a schema change rebuilds it, nothing migrates.
@@ -25,6 +26,7 @@
 //! and a new `traj-<n>.parquet` holding the whole file's row. Rows already written are never
 //! changed. After [`MAX_PARTS`] parts the rows are merged into a new generation.
 
+pub mod fts;
 pub mod rows;
 
 use std::collections::HashSet;
@@ -95,6 +97,8 @@ pub struct Store {
     conn: Connection,
     /// Held while this store writes. The OS releases it if the process dies.
     _lock: Option<File>,
+    /// The full-text index, opened when first used.
+    fts: Option<fts::Fts>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,20 +246,25 @@ impl Store {
             .query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| r.get::<_, String>(0))
             .optional()
             .unwrap_or(None);
-        if version.is_some_and(|v| v != want) {
+        // The full-text index is part of the same cache: if it is gone while the catalog is
+        // there, unchanged files would never be indexed again, so start over too.
+        let fts_lost = version.is_some() && !root.join("fts").join("meta.json").exists();
+        if version.is_some_and(|v| v != want) || fts_lost {
             // A cache of another shape: start over.
             drop(conn);
             for f in ["catalog.db", "catalog.db-wal", "catalog.db-shm"] {
                 let _ = fs::remove_file(root.join(f));
             }
             let _ = fs::remove_dir_all(root.join("segments"));
+            let _ = fs::remove_dir_all(root.join("fts"));
             conn = Connection::open(root.join("catalog.db"))?;
             conn.pragma_update(None, "journal_mode", "WAL")?;
             conn.pragma_update(None, "synchronous", "NORMAL")?;
         }
         conn.execute_batch(SCHEMA)?;
         conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema', ?1)", params![want])?;
-        let store = Store { root: root.to_path_buf(), conn, _lock: Some(lock) };
+        let mut store = Store { root: root.to_path_buf(), conn, _lock: Some(lock), fts: None };
+        store.fts_mut()?;
         store.collect_garbage()?;
         Ok(store)
     }
@@ -272,11 +281,52 @@ impl Store {
         if version != version_string(parser) {
             bail!("the index was written by another version; it is rebuilt when a writer opens it");
         }
-        Ok(Store { root: root.to_path_buf(), conn, _lock: None })
+        Ok(Store { root: root.to_path_buf(), conn, _lock: None, fts: None })
     }
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    fn fts_mut(&mut self) -> Result<&mut fts::Fts> {
+        if self.fts.is_none() {
+            let dir = self.root.join("fts");
+            self.fts =
+                Some(if self._lock.is_some() { fts::Fts::open_writer(&dir)? } else { fts::Fts::open_reader(&dir)? });
+        }
+        Ok(self.fts.as_mut().unwrap())
+    }
+
+    /// Make a file's full-text documents these. Seen by searches after [`Store::fts_commit`].
+    pub fn fts_replace(&mut self, path: &Path, docs: &[fts::FtsDoc]) -> Result<()> {
+        self.writing()?;
+        self.fts_mut()?.replace(&path.to_string_lossy(), docs)
+    }
+
+    pub fn fts_commit(&mut self) -> Result<()> {
+        self.writing()?;
+        self.fts_mut()?.commit()
+    }
+
+    /// Events matching `query`, the best `limit` first, and how many matched in all. A reader
+    /// sees what writers have committed so far.
+    pub fn fts_search(&mut self, query: &str, limit: usize) -> Result<(Vec<fts::FtsHit>, usize)> {
+        let reading = self._lock.is_none();
+        let f = self.fts_mut()?;
+        if reading {
+            f.reload()?;
+        }
+        f.search(query, limit)
+    }
+
+    /// Full-text documents of one file.
+    pub fn fts_count(&mut self, path: &Path) -> Result<usize> {
+        let reading = self._lock.is_none();
+        let f = self.fts_mut()?;
+        if reading {
+            f.reload()?;
+        }
+        f.count(&path.to_string_lossy())
     }
 
     fn writing(&self) -> Result<()> {
@@ -622,6 +672,9 @@ impl Store {
             })
             .optional()?;
         let Some((file_id, source, generation)) = found else { return Ok(false) };
+        let fts = self.fts_mut()?;
+        fts.remove(&key)?;
+        fts.commit()?;
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM segments WHERE file_id = ?1", params![file_id])?;
         tx.execute("DELETE FROM trajectories WHERE file_id = ?1", params![file_id])?;

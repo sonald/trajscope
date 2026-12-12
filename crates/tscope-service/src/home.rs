@@ -40,35 +40,35 @@ pub fn recent(data: &Path, limit: usize, tz_offset_min: i32) -> Result<Vec<Recen
     let mut rows: Vec<_> = store.all_trajectories()?.into_iter().filter(|t| !part_of_another(t)).collect();
     rows.sort_by_key(|t| std::cmp::Reverse(t.ended.or(t.started).unwrap_or(0)));
     rows.truncate(limit);
-    Ok(rows
-        .into_iter()
-        .map(|t| {
-            let harness = match t.harness.as_str() {
-                "claude_code" => "Claude Code",
-                "codex" => "Codex",
-                "pi" => "pi",
-                _ => "其他",
-            };
-            let project = t
-                .cwd
-                .as_deref()
-                .and_then(|c| Path::new(c).file_name())
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let when = t.ended.or(t.started).map(|ts| date_time(ts, tz_offset_min)).unwrap_or_default();
-            let title = t.title.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "（没有标题）".to_string());
-            RecentRow {
-                path: t.path,
-                title,
-                harness,
-                project,
-                when,
-                turns: t.n_turns,
-                steps: t.n_tool_calls,
-                errors: t.n_tool_errors,
-            }
-        })
-        .collect())
+    Ok(rows.into_iter().map(|t| row(t, tz_offset_min)).collect())
+}
+
+/// A session's line in a list.
+pub(crate) fn row(t: tscope_store::rows::TrajRow, tz_offset_min: i32) -> RecentRow {
+    let harness = match t.harness.as_str() {
+        "claude_code" => "Claude Code",
+        "codex" => "Codex",
+        "pi" => "pi",
+        _ => "其他",
+    };
+    let project = t
+        .cwd
+        .as_deref()
+        .and_then(|c| Path::new(c).file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let when = t.ended.or(t.started).map(|ts| date_time(ts, tz_offset_min)).unwrap_or_default();
+    let title = t.title.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "（没有标题）".to_string());
+    RecentRow {
+        path: t.path,
+        title,
+        harness,
+        project,
+        when,
+        turns: t.n_turns,
+        steps: t.n_tool_calls,
+        errors: t.n_tool_errors,
+    }
 }
 
 /// "12-12 10:14".

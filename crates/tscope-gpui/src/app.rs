@@ -1,13 +1,16 @@
-//! The app shell (03 §12.2): the first open (board Home-first), the home page and the
-//! reader. Started without a file. The home page is a stub until 05 M2-7: the latest
-//! sessions in the index, each opening the reader.
+//! The app shell (03 §12.2): the first open (board Home-first), the home page, searching
+//! every session (board Sessions, 05 M2-6) and the reader. Started without a file. The home
+//! page is a stub until 05 M2-7: the latest sessions in the index, each opening the reader.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
+use gpui_kit::base::input::InputEvent;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use tscope_service::find::{Hit, SessionHits};
 use tscope_service::home::RecentRow;
 use tscope_service::index::{Job, JobState, SourceState};
 use tscope_service::nav::ReaderNav;
@@ -21,6 +24,8 @@ use crate::view::key_name;
 pub enum Screen {
     First,
     Home,
+    /// Searching every session.
+    Sessions,
     Reader,
 }
 
@@ -38,6 +43,8 @@ pub struct AppOpts {
     /// Stop indexing after this many files (a screenshot of the progress).
     pub hold_at: Option<usize>,
     pub tz_offset_min: i32,
+    /// Start on the search page with this typed (a screenshot of the results).
+    pub start_search: Option<String>,
 }
 
 pub struct AppView {
@@ -52,7 +59,18 @@ pub struct AppView {
     /// The home page row the keys are on.
     pub cursor: usize,
     reader: Option<Entity<ReaderView>>,
+    /// Where the reader's back key returns to.
+    back_to: Screen,
     pub notice: Option<String>,
+    query: Entity<InputState>,
+    /// The results, and the query they are for.
+    pub found: Vec<SessionHits>,
+    /// Events matched in all.
+    pub found_total: usize,
+    pub found_for: String,
+    /// The hit the keys are on, counted across sessions.
+    pub hit_cursor: usize,
+    searching: Option<Task<()>>,
 }
 
 const POLL: Duration = Duration::from_millis(100);
@@ -71,6 +89,17 @@ impl AppView {
             _ => Vec::new(),
         };
         let job = Job::start(o.data.clone(), list, o.hold_at);
+        let query =
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索全部会话：提问、回复、命令、文件名、输出"));
+        cx.subscribe_in(&query, window, |this, input, ev: &InputEvent, window, cx| match ev {
+            InputEvent::Change => {
+                let q = input.read(cx).value().to_string();
+                this.search(&q, cx);
+            }
+            InputEvent::PressEnter { .. } => this.open_hit_at(this.hit_cursor, window, cx),
+            _ => {}
+        })
+        .detach();
         let mut v = AppView {
             o,
             dark,
@@ -82,10 +111,22 @@ impl AppView {
             recent: Vec::new(),
             cursor: 0,
             reader: None,
+            back_to: Screen::Home,
             notice: None,
+            query,
+            found: Vec::new(),
+            found_total: 0,
+            found_for: String::new(),
+            hit_cursor: 0,
+            searching: None,
         };
         v.load_recent();
         v.watch_job(window, cx);
+        if let Some(q) = v.o.start_search.clone().filter(|_| !first) {
+            v.query.update(cx, |s, cx| s.set_value(q.clone(), window, cx));
+            v.enter_sessions(window, cx);
+            v.search(&q, cx);
+        }
         v
     }
 
@@ -168,6 +209,94 @@ impl AppView {
         cx.notify();
     }
 
+    /// The page that searches every session, with the keys in its box.
+    pub fn enter_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.screen = Screen::Sessions;
+        self.query.update(cx, |s, cx| s.focus(window, cx));
+        // Indexed since the last search: look again.
+        let q = self.found_for.clone();
+        self.found_for.clear();
+        self.search(&q, cx);
+        cx.notify();
+    }
+
+    /// Search the index for `q` off the main thread; the newest search wins.
+    pub fn search(&mut self, q: &str, cx: &mut Context<Self>) {
+        let q = q.trim().to_string();
+        if q == self.found_for {
+            return;
+        }
+        if q.is_empty() {
+            self.searching = None;
+            self.found.clear();
+            self.found_for.clear();
+            self.hit_cursor = 0;
+            cx.notify();
+            return;
+        }
+        let (data, tz) = (self.o.data.clone(), self.o.tz_offset_min);
+        let asked = q.clone();
+        let work = cx.background_spawn(async move {
+            let mut store = tscope_service::index::open_store_reader(&data)?;
+            tscope_service::find::search(&mut store, &asked, tz)
+        });
+        self.searching = Some(cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |v, cx| {
+                match result {
+                    Ok(found) => {
+                        v.found_total = found.total;
+                        v.found = found.sessions;
+                        v.notice = None;
+                    }
+                    Err(_) => {
+                        v.found.clear();
+                        v.notice = Some("索引还没建好，建好以后就能搜索".into());
+                    }
+                }
+                v.found_for = q;
+                v.hit_cursor = 0;
+                v.searching = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Whether a search is still running (tests wait for it).
+    pub fn is_searching(&self) -> bool {
+        self.searching.is_some()
+    }
+
+    fn hits_shown(&self) -> Vec<&Hit> {
+        self.found.iter().flat_map(|s| s.hits.iter()).collect()
+    }
+
+    /// Open the reader at hit `i` (counted across sessions), the words searched for marked.
+    pub fn open_hit_at(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(h) = self.hits_shown().get(i).map(|h| (*h).clone()) else { return };
+        self.hit_cursor = i;
+        self.open_hit(&h, window, cx);
+    }
+
+    fn open_hit(&mut self, h: &Hit, window: &mut Window, cx: &mut Context<Self>) {
+        let q = self.found_for.clone();
+        self.open_session(Path::new(&h.path), window, cx);
+        if let Some(r) = &self.reader {
+            r.update(cx, |r, cx| r.go_to(h.seq, &q, window, cx));
+        }
+    }
+
+    /// Back from the reader: to the page it was opened from.
+    fn back_from_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.back_to == Screen::Sessions {
+            self.screen = Screen::Sessions;
+            self.query.update(cx, |s, cx| s.focus(window, cx));
+            cx.notify();
+        } else {
+            self.enter_home(window, cx);
+        }
+    }
+
     /// Open a session in the reader; its back key comes back here.
     pub fn open_session(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let (traj, follower) = match tscope_service::follow::Follower::open(path) {
@@ -185,11 +314,12 @@ impl AppView {
             let mut r = ReaderView::new(nav, theme, forced, window, cx);
             r.follow(follower, true, window, cx);
             r.set_on_back(Rc::new(move |window, cx| {
-                let _ = shell.update(cx, |v, cx| v.enter_home(window, cx));
+                let _ = shell.update(cx, |v, cx| v.back_from_reader(window, cx));
             }));
             r
         });
         self.reader = Some(reader);
+        self.back_to = if self.screen == Screen::Sessions { Screen::Sessions } else { Screen::Home };
         self.screen = Screen::Reader;
         self.notice = None;
         cx.notify();
@@ -204,6 +334,19 @@ impl AppView {
             (Screen::First, "enter") => self.enter_home(window, cx),
             (Screen::Home, "j" | "down") => self.cursor = (self.cursor + 1).min(self.recent.len().saturating_sub(1)),
             (Screen::Home, "k" | "up") => self.cursor = self.cursor.saturating_sub(1),
+            (Screen::Home, "/") => self.enter_sessions(window, cx),
+            (Screen::Sessions, "down") => {
+                self.hit_cursor = (self.hit_cursor + 1).min(self.hits_shown().len().saturating_sub(1));
+            }
+            (Screen::Sessions, "up") => self.hit_cursor = self.hit_cursor.saturating_sub(1),
+            (Screen::Sessions, "escape") => {
+                if self.found_for.is_empty() && self.query.read(cx).value().is_empty() {
+                    self.enter_home(window, cx);
+                } else {
+                    self.query.update(cx, |s, cx| s.set_value("", window, cx));
+                    self.search("", cx);
+                }
+            }
             (Screen::Home, "enter") => {
                 if let Some(r) = self.recent.get(self.cursor) {
                     let path = PathBuf::from(&r.path);
@@ -473,7 +616,18 @@ impl AppView {
                                         .text_color(p.faint)
                                         .child(format!("正在建索引 {done} / {total}")),
                                 )
-                            }),
+                            })
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .id("to-sessions")
+                                    .cursor_pointer()
+                                    .text_size(px(t.small))
+                                    .text_color(p.muted)
+                                    .hover(|s| s.text_color(p.ink))
+                                    .on_click(cx.listener(|this, _, window, cx| this.enter_sessions(window, cx)))
+                                    .child("搜索全部会话  /"),
+                            ),
                     )
                     .when_some(self.notice.clone().or(self.job_state.error.clone()), |d, n| {
                         d.child(div().text_color(p.bad).child(n))
@@ -488,6 +642,146 @@ impl AppView {
                     .child(div().flex().flex_col().children(rows)),
             ),
         )
+    }
+}
+
+impl AppView {
+    fn sessions(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        let t = &self.o.theme;
+        let total = self.found_total;
+        let mut flat = 0usize;
+        let groups: Vec<Div> = self
+            .found
+            .iter()
+            .enumerate()
+            .map(|(gi, s)| {
+                let r = &s.session;
+                let mut meta = vec![r.harness.to_string()];
+                if !r.project.is_empty() {
+                    meta.push(r.project.clone());
+                }
+                meta.push(r.when.clone());
+                let hits: Vec<Stateful<Div>> = s
+                    .hits
+                    .iter()
+                    .map(|h| {
+                        let i = flat;
+                        flat += 1;
+                        let on = i == self.hit_cursor;
+                        div()
+                            .id(("hit", i))
+                            .cursor_pointer()
+                            .flex()
+                            .items_baseline()
+                            .gap(px(16.))
+                            .px(px(14.))
+                            .py(px(6.))
+                            .rounded(px(6.))
+                            .when(on, |d| d.bg(p.sel))
+                            .hover(|d| d.bg(p.sel))
+                            .on_click(cx.listener(move |this, _, window, cx| this.open_hit_at(i, window, cx)))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(184.))
+                                    .truncate()
+                                    .text_size(px(t.small))
+                                    .text_color(p.muted)
+                                    .child(h.label.clone()),
+                            )
+                            .child(excerpt(h, p, t.small).flex_1().min_w_0().truncate())
+                    })
+                    .collect();
+                let more = s.more;
+                let first = flat - s.hits.len();
+                div()
+                    .py(px(16.))
+                    .border_b_1()
+                    .border_color(p.line)
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .id(("session", gi))
+                            .cursor_pointer()
+                            .px(px(14.))
+                            .flex()
+                            .items_baseline()
+                            .gap(px(16.))
+                            .on_click(cx.listener(move |this, _, window, cx| this.open_hit_at(first, window, cx)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(r.title.clone()),
+                            )
+                            .child(
+                                div().flex_none().text_size(px(t.small)).text_color(p.faint).child(meta.join(" · ")),
+                            ),
+                    )
+                    .children(hits)
+                    .when(more > 0, |d| {
+                        d.child(
+                            div()
+                                .px(px(14.))
+                                .text_size(px(t.small))
+                                .text_color(p.faint)
+                                .child(format!("还有 {more} 处")),
+                        )
+                    })
+            })
+            .collect();
+        let status = if self.found_for.is_empty() {
+            None
+        } else if self.found.is_empty() {
+            Some(format!("没有找到“{}”", self.found_for))
+        } else {
+            Some(if total > tscope_service::find::MAX_HITS {
+                format!(
+                    "找到 {total} 处；下面是最相关的 {} 处所在的 {} 个会话",
+                    tscope_service::find::MAX_HITS,
+                    self.found.len()
+                )
+            } else {
+                format!("{} 个会话里找到 {total} 处", self.found.len())
+            })
+        };
+        div().flex_1().flex().flex_col().min_h_0().child(self.brand(p)).child(
+            div().flex_1().min_h_0().flex().justify_center().child(
+                div()
+                    .id("sessions-list")
+                    .w_full()
+                    .max_w(px(t.body_max + 160.))
+                    .px(px(32.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .overflow_y_scroll()
+                    .child(Input::new(&self.query).cleanable(true))
+                    .when_some(self.notice.clone(), |d, n| d.child(div().text_color(p.bad).child(n)))
+                    .when_some(status, |d, st| d.child(div().text_size(px(t.small)).text_color(p.muted).child(st)))
+                    .child(div().flex().flex_col().children(groups)),
+            ),
+        )
+    }
+}
+
+/// A hit's line, the words found marked.
+fn excerpt(h: &Hit, p: Palette, size: f32) -> Div {
+    let chars: Vec<char> = h.excerpt.chars().collect();
+    let line = div().text_size(px(size)).text_color(p.ink);
+    match h.mark {
+        Some((a, b)) if b <= chars.len() => {
+            let part = |r: std::ops::Range<usize>| chars[r].iter().collect::<String>();
+            line.flex()
+                .child(div().flex_none().child(part(0..a)))
+                .child(div().flex_none().text_color(p.accent).font_weight(FontWeight::SEMIBOLD).child(part(a..b)))
+                .child(div().flex_1().min_w_0().truncate().child(part(b..chars.len())))
+        }
+        _ => line.child(h.excerpt.clone()),
     }
 }
 
@@ -506,10 +800,21 @@ impl Render for AppView {
         let t = self.o.theme.clone();
         let body = match self.screen {
             Screen::First => self.first_open(p, cx),
+            Screen::Sessions => self.sessions(p, cx),
             _ => self.home(p, cx),
         };
         div()
             .track_focus(&self.focus)
+            // On the search page the box has the keys; these are the page's before it sees them.
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if this.screen == Screen::Sessions
+                    && let Some(k) = key_name(&ev.keystroke)
+                    && matches!(k.as_str(), "up" | "down" | "escape")
+                    && this.press(&k, window, cx)
+                {
+                    cx.stop_propagation();
+                }
+            }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if let Some(k) = key_name(&ev.keystroke)
                     && this.press(&k, window, cx)

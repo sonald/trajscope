@@ -3,6 +3,7 @@
 pub mod activity;
 pub mod detail;
 pub mod dump;
+pub mod find;
 pub mod follow;
 pub mod home;
 pub mod index;

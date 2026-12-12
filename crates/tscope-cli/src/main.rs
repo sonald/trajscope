@@ -76,6 +76,18 @@ enum Cmd {
         #[arg(long)]
         data: Option<PathBuf>,
     },
+    /// Search every indexed session (run `tscope index` first).
+    Search {
+        query: String,
+        /// Only print how many sessions and hits matched, and how long it took (no content).
+        #[arg(long)]
+        count: bool,
+        /// Show clock times at this offset from UTC. Default: TSCOPE_UTC_OFFSET, else UTC.
+        #[arg(long)]
+        utc_offset: Option<String>,
+        #[arg(long)]
+        data: Option<PathBuf>,
+    },
     /// Per-turn call, segment and round counts as TSV (no content), for scripts/seg-compare.sh.
     SegCounts {
         /// Session files, or directories to search.
@@ -126,6 +138,40 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Cmd::Check { root } => check(&root),
         Cmd::Index { claude, codex, pi, data } => index(claude, codex, pi, data),
+        Cmd::Search { query, count, utc_offset, data } => {
+            let data = data.or_else(tscope_service::index::default_root).context("找不到索引的目录，用 --data 指定")?;
+            let offset = utc_offset.or_else(|| std::env::var("TSCOPE_UTC_OFFSET").ok());
+            let tz = match offset {
+                Some(o) => parse_offset(&o).with_context(|| format!("看不懂时区偏移 {o}"))?,
+                None => 0,
+            };
+            let mut store = tscope_service::index::open_store_reader(&data)
+                .with_context(|| format!("{} 里没有能用的索引，先运行 tscope index", data.display()))?;
+            let start = std::time::Instant::now();
+            let result = tscope_service::find::search(&mut store, &query, tz)?;
+            let ms = start.elapsed().as_millis();
+            let found = &result.sessions;
+            if count {
+                let cut = if result.cut() { "（会话只列出最相关的命中所在的）" } else { "" };
+                println!("会话 {}，命中 {}，{ms} ms{cut}", found.len(), result.total);
+                return Ok(ExitCode::SUCCESS);
+            }
+            for s in found {
+                let r = &s.session;
+                println!("{}  {} · {} · {}", r.title, r.harness, r.project, r.when);
+                println!("  {}", r.path);
+                for h in &s.hits {
+                    println!("    {}  {}", h.label, h.excerpt);
+                }
+                if s.more > 0 {
+                    println!("    还有 {} 处", s.more);
+                }
+            }
+            if found.is_empty() {
+                println!("没有找到“{query}”");
+            }
+            Ok(if found.is_empty() { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+        }
         Cmd::SegCounts { paths } => {
             let rules = Rules::builtin();
             println!("file\tturn\tcalls\tsegments\trounds");
@@ -413,14 +459,17 @@ fn check_index_whole(root: &Path, kind: Kind) -> Result<(usize, usize)> {
             codex_parse(&f)?
         };
         checked += 1;
+        let source = tscope_payload::record::read_source(&f)?;
+        let texts = tscope_service::search::event_texts(&fresh.docs[0].traj, &source).len();
         if store.steps(&f)? != tscope_store::rows::step_rows(&fresh.docs[0])
             || store.trajectories(&f)? != [tscope_store::rows::traj_row(&fresh.docs[0])]
+            || store.fts_count(&f)? != texts
         {
             bad += 1;
         }
     }
     println!(
-        "索引核对：{checked} 个文件的段和直接读的结果对照，不一致 {bad} 个；第二遍没变 {} 个，用时 {} ms（有变化就整个重读）",
+        "索引核对：{checked} 个文件的段、全文文档数和直接读的结果对照，不一致 {bad} 个；第二遍没变 {} 个，用时 {} ms（有变化就整个重读）",
         again.unchanged, again.ms
     );
     Ok((checked, bad))
@@ -443,12 +492,13 @@ fn check_index(root: &Path) -> Result<(usize, usize)> {
         // was indexed then.
         let stored = store.steps(&f)?;
         let fresh = tscope_store::rows::step_rows(doc);
-        if stored.len() > fresh.len() || stored[..] != fresh[..stored.len()] {
+        let texts = tscope_service::search::event_texts(&doc.traj, done).len();
+        if stored.len() > fresh.len() || stored[..] != fresh[..stored.len()] || store.fts_count(&f)? > texts {
             bad += 1;
         }
     }
     println!(
-        "索引核对：{checked} 个文件的段和直接读的结果对照，不一致 {bad} 个；第二遍没变 {} 个、追加 {} 个，用时 {} ms",
+        "索引核对：{checked} 个文件的段、全文文档数和直接读的结果对照，不一致 {bad} 个；第二遍没变 {} 个、追加 {} 个，用时 {} ms",
         again.unchanged, again.appended, again.ms
     );
     // Read on from a checkpoint: each file is indexed with its first half of lines, then the
@@ -467,21 +517,26 @@ fn check_index(root: &Path) -> Result<(usize, usize)> {
         let copy = copies.path().join("src").join(f.strip_prefix(root).unwrap_or(&f));
         std::fs::create_dir_all(copy.parent().unwrap())?;
         std::fs::write(&copy, &done[..half])?;
-        let parse = |i: tscope_store::Input<'_>| tscope_service::index::claude_parse(&copy, i);
-        tail_store.sync(&copy, "claude_code", parse)?;
+        let claude = tscope_model::Harness::ClaudeCode;
+        tscope_service::index::sync_one(&mut tail_store, claude, &copy)?;
         std::fs::OpenOptions::new().append(true).open(&copy)?.write_all(&done[half..])?;
-        let change = tail_store.sync(&copy, "claude_code", parse)?;
+        let change = tscope_service::index::sync_one(&mut tail_store, claude, &copy)?;
+        tail_store.fts_commit()?;
         let fresh = tscope_service::index::claude_parse(&copy, tscope_store::Input::Whole(done))?;
         let fresh_traj = tscope_store::rows::traj_row(&fresh.docs[0]);
         resumed += 1;
+        let texts = tscope_service::search::event_texts(&fresh.docs[0].traj, done).len();
         if change != tscope_store::Change::Appended
+            || tail_store.fts_count(&copy)? != texts
             || tail_store.steps(&copy)? != tscope_store::rows::step_rows(&fresh.docs[0])
             || tail_store.trajectories(&copy)? != [fresh_traj]
         {
             bad_resume += 1;
         }
     }
-    println!("断点续读：{resumed} 个文件先读前一半行、再从断点读其余的，和从头读的结果不一致的 {bad_resume} 个");
+    println!(
+        "断点续读：{resumed} 个文件先读前一半行、再从断点读其余的，段和全文文档数与从头读的结果不一致的 {bad_resume} 个"
+    );
     Ok((checked, bad + bad_resume))
 }
 

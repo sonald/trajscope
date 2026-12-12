@@ -9,10 +9,13 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use tscope_adapters::claude_code;
 use tscope_model::{Harness, Trajectory};
+use tscope_payload::record::read_source;
+use tscope_store::fts::FtsDoc;
 use tscope_store::{Change, Doc, Input, Parsed, Store};
 
 use crate::is_subagent_path;
 use crate::reader::{Numbering, numbering};
+use crate::search::fts_docs;
 use crate::sources::Source;
 
 /// Where the index lives: `$TSCOPE_DATA_DIR`, else `$XDG_DATA_HOME/trajscope`, else
@@ -122,7 +125,7 @@ pub const PI: &str = "pi";
 /// Bumped whenever an adapter, the numbering or `tscope_store::rows` changes what is stored
 /// for the same file: an index of another version is rebuilt (unchanged files are never read
 /// again otherwise).
-pub const PARSER_VERSION: u32 = 1;
+pub const PARSER_VERSION: u32 = 2;
 
 /// Open the index for writing, as this version of the parsers writes it.
 pub fn open_store(root: &Path) -> Result<Store> {
@@ -176,23 +179,64 @@ pub fn scan(source: &Source) -> Scan {
     Scan { source: source.clone(), exists, files, sessions, bytes }
 }
 
-/// Bring one file's rows up to date, read the way its harness needs.
+/// Bring one file's rows up to date, read the way its harness needs, and its full-text
+/// documents with them (seen by searches after [`Store::fts_commit`]).
 pub fn sync_one(store: &mut Store, harness: Harness, path: &Path) -> Result<Change> {
-    match harness {
-        Harness::ClaudeCode => store.sync(path, CLAUDE, |input| claude_parse(path, input)),
+    // Documents of a file read whole are made from what was just parsed.
+    let mut fts: Option<Vec<FtsDoc>> = None;
+    let change = match harness {
+        Harness::ClaudeCode => store.sync(path, CLAUDE, |input| {
+            let whole = match input {
+                Input::Whole(b) => Some(b),
+                Input::Tail { .. } => None,
+            };
+            let p = claude_parse(path, input)?;
+            if let (Some(bytes), Some(d)) = (whole, p.docs.first()) {
+                fts = Some(fts_docs(&d.traj, &d.numbering, bytes));
+            }
+            Ok(p)
+        }),
         // Compressed or not, a rollout is read whole on any change.
-        Harness::Codex => store.sync_file(path, CODEX, || codex_parse(path)),
+        Harness::Codex => store.sync_file(path, CODEX, || {
+            let p = codex_parse(path)?;
+            if let Some(d) = p.docs.first() {
+                let source = read_source(path)?;
+                fts = Some(fts_docs(&d.traj, &d.numbering, &source));
+            }
+            Ok(p)
+        }),
         // Whole: a new entry can move the route shown to another branch.
         Harness::Pi => store.sync(path, PI, |input| match input {
-            Input::Whole(bytes) => Ok(pi_parse(path, bytes)),
+            Input::Whole(bytes) => {
+                let p = pi_parse(path, bytes);
+                if let Some(d) = p.docs.first() {
+                    fts = Some(fts_docs(&d.traj, &d.numbering, bytes));
+                }
+                Ok(p)
+            }
             Input::Tail { .. } => anyhow::bail!("pi sessions are read whole"),
         }),
         Harness::Dataset => anyhow::bail!("datasets are not indexed from folders"),
+    }?;
+    if change == Change::Appended && fts.is_none() {
+        // Read on from the checkpoint: an output that came now can belong to a call indexed
+        // before, so the file's documents are made again from the whole of it.
+        let source = read_source(path)?;
+        let end = source.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+        let p = claude_parse(path, Input::Whole(&source[..end]))?;
+        if let Some(d) = p.docs.first() {
+            fts = Some(fts_docs(&d.traj, &d.numbering, &source[..end]));
+        }
     }
+    if let Some(docs) = fts {
+        store.fts_replace(path, &docs)?;
+    }
+    Ok(change)
 }
 
 /// Index a scanned source: every file, then drop the files under its folder that are gone.
-/// `progress(done)` is called after each file.
+/// `progress(done)` is called after each file. Searches see the source's documents when it
+/// is done.
 pub fn index_scan(store: &mut Store, scan: &Scan, progress: &mut dyn FnMut(usize)) -> Result<Report> {
     let start = Instant::now();
     let mut r = Report { files: scan.files.len(), ..Report::default() };
@@ -204,6 +248,7 @@ pub fn index_scan(store: &mut Store, scan: &Scan, progress: &mut dyn FnMut(usize
         progress(i + 1);
     }
     r.removed = forget_missing(store, scan.source.tag(), &scan.source.root, &scan.files)?;
+    store.fts_commit()?;
     r.ms = start.elapsed().as_millis();
     Ok(r)
 }

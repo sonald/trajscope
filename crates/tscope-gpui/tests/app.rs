@@ -32,6 +32,7 @@ fn opts(root: &Path) -> AppOpts {
         data: root.join("index"),
         hold_at: None,
         tz_offset_min: 0,
+        start_search: None,
     }
 }
 
@@ -101,4 +102,51 @@ fn first_open_indexes_and_leads_home(cx: &mut TestAppContext) {
     let st = again.read_with(cx, |v, _| v.job_state.clone());
     assert_eq!(st.sources.len(), 4);
     assert!(st.sources.iter().all(|s| s.finished));
+}
+
+/// 05 M2-6: `/` on the home page searches every session; a hit opens the reader at its step,
+/// and the reader's back key comes back to the results.
+#[gpui::test]
+fn a_hit_opens_the_reader_at_its_step(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    home_with_sessions(&dir.path().join("home"));
+    cx.update(gpui_kit::init);
+    let o = opts(dir.path());
+    let (app, cx) = cx.add_window_view(|window, cx| AppView::new(o, window, cx));
+    wait_job(&app, cx);
+    cx.simulate_keystrokes("enter /");
+    assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Sessions);
+
+    // Typed into the box.
+    cx.simulate_input("parse_line");
+    let start = Instant::now();
+    while app.read_with(cx, |v, _| v.found_for.is_empty() || v.is_searching()) {
+        assert!(start.elapsed() < Duration::from_secs(10), "the search did not finish");
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (titles, labels) = app.read_with(cx, |v, _| {
+        (
+            v.found.iter().map(|s| s.session.title.clone()).collect::<Vec<_>>(),
+            v.found.iter().flat_map(|s| s.hits.iter().map(|h| h.label.clone())).collect::<Vec<_>>(),
+        )
+    });
+    assert_eq!(titles, ["修复解析器的空行问题"]);
+    assert_eq!(labels, ["第 1 回合 · 第 2 步"]);
+
+    // Enter opens it: the reader is on turn 1 with step 2 open.
+    cx.simulate_keystrokes("enter");
+    assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Reader);
+    let reader = app.read_with(cx, |v, _| v.reader().cloned()).unwrap();
+    let (selected, query) = reader.read_with(cx, |r, _| (r.nav.selected(), r.nav.query.clone()));
+    assert_eq!(selected, Some((1, 2)));
+    assert_eq!(query, "parse_line");
+
+    // Back: the results again, and Esc twice goes home.
+    cx.simulate_keystrokes("escape backspace");
+    assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Sessions);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(app.read_with(cx, |v, _| (v.screen, v.found.len())), (Screen::Sessions, 0));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Home);
 }

@@ -343,6 +343,31 @@ fn search_this_session() {
     assert_eq!(n.selected(), Some((1, 4)), "the failed test");
 }
 
+/// 05 M2-6: a hit from the index opens the reader at that event: a step is selected, text
+/// inside a folded round is opened and brought into view.
+#[test]
+fn go_to_an_event_by_seq() {
+    let f = fx(fixtures_gen::rounds(), "rounds.jsonl");
+    let t = open(&f.path).unwrap();
+    let seq_of = |text: &str| {
+        t.events
+            .iter()
+            .find(|e| matches!(&e.kind, tscope_model::EventKind::AgentText { text: x } if x == text))
+            .unwrap()
+            .seq
+    };
+    let mut n = nav(&f);
+    let seq = seq_of("第 3 层改好了。");
+    assert!(n.go_to_seq(seq));
+    let key = n.take_reveal().unwrap();
+    assert!(n.rows().iter().any(|r| r.key == key), "the row is shown, its round opened");
+    let call = t.events.iter().filter(|e| matches!(e.kind, tscope_model::EventKind::ToolCall(_))).nth(9).unwrap().seq;
+    assert!(n.go_to_seq(call));
+    assert_eq!(n.selected().map(|s| s.0), Some(1));
+    assert!(n.rows().iter().any(|r| r.selected));
+    assert!(!n.go_to_seq(u32::MAX));
+}
+
 fn line_ends(b: &[u8]) -> Vec<usize> {
     b.iter().enumerate().filter(|(_, c)| **c == b'\n').map(|(i, _)| i + 1).collect()
 }
