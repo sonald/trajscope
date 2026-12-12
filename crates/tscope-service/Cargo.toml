@@ -20,3 +20,7 @@ toml = "0.8"
 insta.workspace = true
 fixtures-gen = { path = "../../fixtures/gen" }
 tempfile.workspace = true
+
+[[bench]]
+name = "reader_open"
+harness = false

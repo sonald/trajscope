@@ -21,3 +21,4 @@ spike/sjv-core-extract/upstream/
 spike/sjv-core-extract/fixtures
 spike/sjv-core-extract/dl/
 fixtures/claude_code/big.jsonl
+bench/history.csv

@@ -541,6 +541,37 @@ pub fn big_with(seed: u64, steps: usize, name: &str) -> Vec<Fixture> {
     vec![Fixture { path: name.into(), body: s.finish() }]
 }
 
+/// One turn with `steps` tool calls: the worst case for the conversation pane (05 M1-8).
+pub fn long_turn(seed: u64, steps: usize) -> Vec<Fixture> {
+    let mut r = Rng::new(seed);
+    let mut s = Session::new("0b0e0000-0000-4000-8000-0000000000b2", CWD, START);
+    s.title("一个很长的回合（合成）").prompt("把整个项目从同步改成异步");
+    let mut k = 0;
+    while k < steps {
+        let file = *r.pick(&FILES);
+        match r.below(8) {
+            0..=2 => {
+                s.read(file, 20 + r.below(200) as usize);
+            }
+            3 => {
+                s.grep(r.pick(&["async fn", "block_on", "spawn"]), r.below(12) as usize);
+            }
+            4..=5 => {
+                s.edit(file, r.below(30) as usize, r.below(20) as usize);
+            }
+            _ => {
+                s.cargo_test(40 + r.below(40) as usize, if r.chance(30) { 1 + r.below(3) as usize } else { 0 });
+            }
+        }
+        k += 1;
+        if r.chance(5) {
+            s.text("继续。");
+        }
+    }
+    s.text("全部改完了。");
+    vec![Fixture { path: "long-turn.jsonl".into(), body: s.finish() }]
+}
+
 /// All fixtures for `fixtures/claude_code/`.
 pub fn all(seed: u64) -> Vec<Fixture> {
     let mut v = basic();

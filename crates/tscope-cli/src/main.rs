@@ -38,6 +38,12 @@ enum Cmd {
         /// Show these turns one row per call (乙). Comma separated.
         #[arg(long, value_delimiter = ',')]
         flat: Vec<usize>,
+        /// Open these rounds or segments (ids like t3.r2, t3.s5). Comma separated.
+        #[arg(long, value_delimiter = ',')]
+        open: Vec<String>,
+        /// Close these rounds or segments.
+        #[arg(long, value_delimiter = ',')]
+        close: Vec<String>,
         /// Mark a step as selected: TURN.STEP
         #[arg(long)]
         select: Option<String>,
@@ -69,7 +75,7 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<ExitCode> {
     match cli.cmd {
-        Cmd::Read { file, dump: _, turn, expand, flat, select, utc_offset, json } => {
+        Cmd::Read { file, dump: _, turn, expand, flat, open: opened, close, select, utc_offset, json } => {
             let t = open(&file).with_context(|| format!("读不了 {}", file.display()))?;
             let offset = utc_offset.or_else(|| std::env::var("TSCOPE_UTC_OFFSET").ok());
             let tz_offset_min = match offset {
@@ -78,6 +84,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             };
             let mut opts = ReaderOpts { subagent: is_subagent_path(&file), tz_offset_min, ..Default::default() };
             opts.flat_turns.extend(flat);
+            opts.expand.extend(opened.into_iter().map(|id| (id, true)));
+            opts.expand.extend(close.into_iter().map(|id| (id, false)));
             if let Some(sel) = select {
                 let (a, b) = sel.split_once('.').context("--select 要写成 回合.步，比如 2.5")?;
                 opts.selected = Some((a.parse()?, b.parse()?));

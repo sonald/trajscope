@@ -1,0 +1,88 @@
+//! `tscope-gpui <session.jsonl>`: open one Claude Code session in the desktop reader.
+//!
+//! Environment, for scripted runs and screenshots:
+//! - `TSCOPE_THEME=dark|light` forces a theme (default: follow the system, light if unknown);
+//! - `TSCOPE_KEYS="enter j enter"` presses these keys after opening;
+//! - `TSCOPE_QUIT_AFTER=3` quits after this many seconds;
+//! - `TSCOPE_UTC_OFFSET=+08:00` shows clock times at this offset;
+//! - `TSCOPE_REPORT=file` writes the time to the first frame there; with
+//!   `TSCOPE_SCROLL_SECS=N` it also scrolls the conversation for N seconds, writes frame counts and
+//!   quits (`scripts/bench.sh`).
+
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui_kit::*;
+use tscope_gpui::ReaderView;
+use tscope_gpui::theme::Theme;
+use tscope_service::nav::ReaderNav;
+
+fn offset_minutes(s: &str) -> i32 {
+    let (sign, rest) = match s.strip_prefix('-') {
+        Some(r) => (-1, r),
+        None => (1, s.trim_start_matches('+')),
+    };
+    let (h, m) = rest.split_once(':').unwrap_or((rest, "0"));
+    sign * (h.parse::<i32>().unwrap_or(0) * 60 + m.parse::<i32>().unwrap_or(0))
+}
+
+fn main() -> anyhow::Result<()> {
+    let started = std::time::Instant::now();
+    let path =
+        PathBuf::from(std::env::args().nth(1).ok_or_else(|| anyhow::anyhow!("usage: tscope-gpui <session.jsonl>"))?);
+    let traj = tscope_service::open(&path).map_err(|e| anyhow::anyhow!("读不了 {}：{e}", path.display()))?;
+    let tz = std::env::var("TSCOPE_UTC_OFFSET").map(|s| offset_minutes(&s)).unwrap_or(0);
+    let nav = ReaderNav::new(traj, tscope_service::is_subagent_path(&path), tz);
+    let opened = started.elapsed();
+    let forced_dark = match std::env::var("TSCOPE_THEME").as_deref() {
+        Ok("dark") => Some(true),
+        Ok("light") => Some(false),
+        _ => None,
+    };
+    let keys: Vec<String> =
+        std::env::var("TSCOPE_KEYS").map(|s| s.split_whitespace().map(str::to_string).collect()).unwrap_or_default();
+    let quit_after = std::env::var("TSCOPE_QUIT_AFTER").ok().and_then(|s| s.parse::<f64>().ok());
+    let title = nav.model.title.clone();
+    let measure = std::env::var_os("TSCOPE_REPORT").map(|r| {
+        let scroll =
+            std::env::var("TSCOPE_SCROLL_SECS").ok().and_then(|s| s.parse::<f64>().ok()).map(Duration::from_secs_f64);
+        tscope_gpui::view::Measure::new(started, opened, r.into(), scroll)
+    });
+
+    gpui_kit::application().run(move |cx| {
+        gpui_kit::init(cx);
+        let installed = cx.text_system().all_font_names();
+        let theme = Rc::new(Theme::load(&installed));
+        let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+        let opts = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some(format!("{title} · TrajScope").into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        gpui_kit::open_window(opts, cx, move |window, cx| {
+            cx.new(|cx| {
+                let mut v = ReaderView::new(nav, theme, forced_dark, window, cx);
+                for k in &keys {
+                    v.press(k, cx);
+                }
+                if let Some(m) = measure {
+                    v.set_measure(m);
+                }
+                v
+            })
+        })
+        .detach();
+        if let Some(secs) = quit_after {
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(Duration::from_secs_f64(secs)).await;
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        }
+    });
+    Ok(())
+}

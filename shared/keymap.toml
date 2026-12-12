@@ -1,0 +1,18 @@
+# Keys for the reader, the same in both front ends (03 §7).
+# Key names follow GPUI's keystroke names; the terminal front end maps its own names onto these.
+
+[reader]
+"j" = "down"
+"down" = "down"
+"k" = "up"
+"up" = "up"
+"enter" = "enter"
+"escape" = "close"
+"backspace" = "back"
+"[" = "prev_turn"
+"]" = "next_turn"
+"n" = "next_highlight"
+"p" = "prev_highlight"
+"o" = "open_raw"
+"v" = "toggle_flat"
+"?" = "help"

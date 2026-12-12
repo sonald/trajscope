@@ -9,10 +9,10 @@ step fmt
 cargo fmt --all -- --check
 
 step clippy
-cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo clippy --workspace --exclude tscope-gpui --all-targets --locked -- -D warnings
 
 step test
-cargo test --workspace --locked
+cargo test --workspace --exclude tscope-gpui --locked
 
 step "fixtures: same seed, same bytes"
 tmp="$(mktemp -d)"
@@ -25,7 +25,12 @@ diff "$tmp/a.sum" fixtures/claude_code/SHA256SUMS
 step "segment counts: Rust reader = reference probe (synthetic)"
 scripts/seg-compare.sh "$tmp/a"
 
+step "desktop app: clippy, key scripts on GPUI's test window (no screen needed)"
+cargo clippy -p tscope-gpui --all-targets --locked -- -D warnings
+cargo test -p tscope-gpui --locked
+
 step "bench smoke"
 cargo bench -q --locked -p tscope-payload --bench step_payload
+cargo bench -q --locked -p tscope-service --bench reader_open
 
 printf '\nci: all passed\n'

@@ -1,0 +1,68 @@
+{
+  "source": "design/gen/v3/look.py",
+  "light": {
+    "bg": "#FAF9F7",
+    "side": "#F2F0EC",
+    "card": "#FFFFFF",
+    "sel": "#E9EEF8",
+    "line": "#E6E2DB",
+    "line2": "#D3CDC3",
+    "ink": "#1D1C1A",
+    "muted": "#57534C",
+    "faint": "#6F6A62",
+    "accent": "#2D59B5",
+    "accent_hover": "#234894",
+    "bad": "#B23A25",
+    "bad_soft": "#FBECE8",
+    "code": "#F3F1ED",
+    "scrim": "rgba(29,28,26,0.28)"
+  },
+  "dark": {
+    "bg": "#17181B",
+    "side": "#1C1D21",
+    "card": "#212328",
+    "sel": "#252E40",
+    "line": "#2B2D33",
+    "line2": "#3A3D45",
+    "ink": "#E9E7E2",
+    "muted": "#B0ACA4",
+    "faint": "#99948C",
+    "accent": "#93B2F2",
+    "accent_hover": "#B5CBF6",
+    "bad": "#F2907B",
+    "bad_soft": "#352220",
+    "code": "#1F2125",
+    "scrim": "rgba(0,0,0,0.5)"
+  },
+  "type": {
+    "body": 15,
+    "line_height": 1.6,
+    "small": 13,
+    "title": 20,
+    "heading": 24,
+    "mono": 13.5
+  },
+  "layout": {
+    "top_bar": 56,
+    "outline": 264,
+    "body_max": 760,
+    "detail": 440,
+    "row_min": 44,
+    "gutter": 24
+  },
+  "fonts": {
+    "sans": [
+      "Inter",
+      "Source Han Sans SC",
+      "Noto Sans CJK SC",
+      "Noto Sans SC"
+    ],
+    "mono": [
+      "JetBrains Mono",
+      "Source Han Mono SC",
+      "Source Han Sans SC",
+      "Noto Sans Mono CJK SC",
+      "DejaVu Sans Mono"
+    ]
+  }
+}

@@ -1,0 +1,558 @@
+//! Reading one session with the keyboard: which turn is shown, which row has focus, which step
+//! is open, which page. Front ends draw [`ReaderNav::rows`] and pass keys to [`ReaderNav::key`];
+//! they keep no reading state of their own (02 §7.1), so both ends behave the same (03 §7).
+
+use std::collections::HashMap;
+use std::io;
+
+use serde::Serialize;
+use tscope_model::{Trajectory, TurnOrigin};
+
+use crate::activity::Rules;
+use crate::detail::{RawView, StepDetail, raw_view, step_detail};
+use crate::dump::DumpOpts;
+use crate::reader::{Block, NoteKind, ReaderModel, ReaderOpts, StepStatus, StepVm, TurnVm, build, duration_text};
+
+pub const BUILTIN_KEYMAP: &str = include_str!("../../../shared/keymap.toml");
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    Down,
+    Up,
+    Enter,
+    Close,
+    Back,
+    PrevTurn,
+    NextTurn,
+    NextHighlight,
+    PrevHighlight,
+    OpenRaw,
+    ToggleFlat,
+    Help,
+}
+
+impl Action {
+    fn parse(s: &str) -> Option<Action> {
+        Some(match s {
+            "down" => Action::Down,
+            "up" => Action::Up,
+            "enter" => Action::Enter,
+            "close" => Action::Close,
+            "back" => Action::Back,
+            "prev_turn" => Action::PrevTurn,
+            "next_turn" => Action::NextTurn,
+            "next_highlight" => Action::NextHighlight,
+            "prev_highlight" => Action::PrevHighlight,
+            "open_raw" => Action::OpenRaw,
+            "toggle_flat" => Action::ToggleFlat,
+            "help" => Action::Help,
+            _ => return None,
+        })
+    }
+}
+
+/// Key name → action, from `shared/keymap.toml`.
+pub fn keymap(toml_text: &str) -> Result<HashMap<String, Action>, String> {
+    let v: toml::Value = toml::from_str(toml_text).map_err(|e| e.to_string())?;
+    let table = v.get("reader").and_then(|t| t.as_table()).ok_or("keymap: no [reader] table")?;
+    let mut out = HashMap::new();
+    for (k, a) in table {
+        let name = a.as_str().ok_or_else(|| format!("keymap: {k} is not a string"))?;
+        out.insert(k.clone(), Action::parse(name).ok_or_else(|| format!("keymap: unknown action {name}"))?);
+    }
+    Ok(out)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Page {
+    Convo,
+    Raw,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RowKind {
+    Prompt,
+    Text,
+    Reply,
+    Thinking,
+    Note,
+    Round,
+    Segment,
+    Step,
+    Reads,
+}
+
+/// One line of the conversation pane, ready to draw.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Row {
+    pub kind: RowKind,
+    pub depth: u8,
+    /// Stable within a turn: `t3.r2`, `t3.s5`, `t3.n7` (step 7), `t3.x12` (event seq 12).
+    pub key: String,
+    /// Small label on the left: the step number, or the tag of a step ("读", "测试").
+    pub lead: String,
+    pub tag: String,
+    pub title: String,
+    /// At most one fact (03 §12.1): a summary, an outcome.
+    pub fact: String,
+    /// Right-aligned: duration.
+    pub right: String,
+    /// Command text shown faint after a step title.
+    pub detail: Option<String>,
+    pub failed: bool,
+    /// `Some` for rows that fold.
+    pub open: Option<bool>,
+    pub selected: bool,
+    pub focused: bool,
+    pub focusable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Place {
+    turn: usize,
+    focus: Option<String>,
+    selected: Option<(usize, usize)>,
+    page: Page,
+}
+
+pub struct ReaderNav {
+    pub traj: Trajectory,
+    rules: Rules,
+    pub opts: ReaderOpts,
+    pub model: ReaderModel,
+    /// Position in `model.turns` of the turn on screen.
+    pub turn: usize,
+    pub page: Page,
+    pub help: bool,
+    focus: Option<String>,
+    highlight: Option<usize>,
+    history: Vec<Place>,
+    keys: HashMap<String, Action>,
+}
+
+impl ReaderNav {
+    pub fn new(traj: Trajectory, subagent: bool, tz_offset_min: i32) -> Self {
+        let rules = Rules::builtin();
+        let opts = ReaderOpts { subagent, tz_offset_min, ..Default::default() };
+        let model = build(&traj, &rules, &opts);
+        // Start on the first turn you wrote, not on what came before it.
+        let turn = model.turns.iter().position(|t| t.prompt_seq.is_some()).unwrap_or(0);
+        let mut nav = ReaderNav {
+            traj,
+            rules,
+            opts,
+            model,
+            turn,
+            page: Page::Convo,
+            help: false,
+            focus: None,
+            highlight: None,
+            history: Vec::new(),
+            keys: keymap(BUILTIN_KEYMAP).expect("built-in keymap"),
+        };
+        nav.focus_first();
+        nav
+    }
+
+    pub fn current(&self) -> Option<&TurnVm> {
+        self.model.turns.get(self.turn)
+    }
+
+    /// The step whose detail is open: (turn index from 1, step number from 1).
+    pub fn selected(&self) -> Option<(usize, usize)> {
+        self.opts.selected
+    }
+
+    pub fn selected_step(&self) -> Option<&StepVm> {
+        let (ti, n) = self.opts.selected?;
+        let t = self.model.turns.iter().find(|t| t.index == ti)?;
+        crate::reader::steps_in(t).into_iter().find(|s| s.n == n)
+    }
+
+    pub fn detail(&self) -> Option<io::Result<StepDetail>> {
+        self.selected_step().map(|s| step_detail(&self.traj, s.seq))
+    }
+
+    /// The 原文 page: the selected step, else the focused step, else the turn's prompt.
+    pub fn raw(&self) -> Option<io::Result<RawView>> {
+        let seq = self
+            .selected_step()
+            .map(|s| s.seq)
+            .or_else(|| self.focused_step().map(|s| s.seq))
+            .or_else(|| self.current().and_then(|t| t.prompt_seq))?;
+        Some(raw_view(&self.traj, seq))
+    }
+
+    /// What `tscope read --dump` prints for the same state: same options, this turn only.
+    pub fn dump_opts(&self) -> DumpOpts {
+        DumpOpts { expand_all: false, turn: self.current().map(|t| t.index) }
+    }
+
+    /// Handle a key by its name. Returns false for keys the reader does not use.
+    pub fn key(&mut self, key: &str) -> bool {
+        match self.keys.get(key).copied() {
+            Some(a) => {
+                self.act(a);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn act(&mut self, a: Action) {
+        match a {
+            Action::Down => self.move_focus(1),
+            Action::Up => self.move_focus(-1),
+            Action::Enter => self.enter(),
+            Action::Close => {
+                if self.help {
+                    self.help = false;
+                } else if self.page == Page::Raw {
+                    self.back();
+                } else if self.opts.selected.is_some() {
+                    self.opts.selected = None;
+                    self.rebuild();
+                }
+            }
+            Action::Back => self.back(),
+            Action::PrevTurn => self.go_turn(self.turn.checked_sub(1)),
+            Action::NextTurn => self.go_turn(Some(self.turn + 1)),
+            Action::NextHighlight => self.jump_highlight(1),
+            Action::PrevHighlight => self.jump_highlight(-1),
+            Action::OpenRaw => {
+                if self.page == Page::Convo {
+                    self.push();
+                    self.page = Page::Raw;
+                }
+            }
+            Action::ToggleFlat => {
+                if let Some(index) = self.current().map(|t| t.index) {
+                    if !self.opts.flat_turns.remove(&index) {
+                        self.opts.flat_turns.insert(index);
+                    }
+                    self.rebuild();
+                }
+            }
+            Action::Help => self.help = !self.help,
+        }
+    }
+
+    /// Click on a row: focus it, then act as Enter.
+    pub fn click(&mut self, key: &str) {
+        self.focus = Some(key.to_string());
+        self.enter();
+    }
+
+    fn rebuild(&mut self) {
+        self.model = build(&self.traj, &self.rules, &self.opts);
+        let rows = self.rows();
+        if !rows.iter().any(|r| r.focusable && Some(&r.key) == self.focus.as_ref()) {
+            self.focus = rows.iter().find(|r| r.focusable).map(|r| r.key.clone());
+        }
+    }
+
+    fn focus_first(&mut self) {
+        self.focus = self.rows().into_iter().find(|r| r.focusable).map(|r| r.key);
+    }
+
+    fn focused_row(&self) -> Option<Row> {
+        let key = self.focus.as_ref()?;
+        self.rows().into_iter().find(|r| &r.key == key)
+    }
+
+    fn focused_step(&self) -> Option<&StepVm> {
+        let row = self.focused_row()?;
+        if row.kind != RowKind::Step {
+            return None;
+        }
+        let n: usize = row.key.rsplit_once(".n")?.1.parse().ok()?;
+        crate::reader::steps_in(self.current()?).into_iter().find(|s| s.n == n)
+    }
+
+    fn move_focus(&mut self, d: isize) {
+        let rows: Vec<Row> = self.rows().into_iter().filter(|r| r.focusable).collect();
+        if rows.is_empty() {
+            return;
+        }
+        let at = self.focus.as_ref().and_then(|k| rows.iter().position(|r| &r.key == k));
+        let next = match at {
+            None => 0,
+            Some(i) => (i as isize + d).clamp(0, rows.len() as isize - 1) as usize,
+        };
+        self.focus = Some(rows[next].key.clone());
+        // With the detail open, moving onto another step shows that step (上一步 / 下一步).
+        if self.opts.selected.is_some() && rows[next].kind == RowKind::Step {
+            self.select_focused();
+        }
+    }
+
+    fn enter(&mut self) {
+        let Some(row) = self.focused_row() else { return };
+        match row.kind {
+            RowKind::Round | RowKind::Segment => {
+                let id = row.key.clone();
+                let open = row.open.unwrap_or(false);
+                self.opts.expand.insert(id, !open);
+                self.rebuild();
+            }
+            RowKind::Step => self.select_focused(),
+            RowKind::Reads => {
+                // 乙 merges reads; Enter opens the first one.
+                if let Some(n) = row.lead.split('–').next().and_then(|s| s.trim().parse().ok()) {
+                    let index = self.current().map_or(0, |t| t.index);
+                    self.select(index, n);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn select_focused(&mut self) {
+        let Some(step) = self.focused_step() else { return };
+        let n = step.n;
+        let index = self.current().map_or(0, |t| t.index);
+        self.select(index, n);
+    }
+
+    /// Select a step, and keep its round and segment open after the selection moves on.
+    fn select(&mut self, turn_index: usize, n: usize) {
+        self.opts.selected = Some((turn_index, n));
+        self.model = build(&self.traj, &self.rules, &self.opts);
+        if let Some(t) = self.model.turns.iter().find(|t| t.index == turn_index) {
+            for id in containers_of(t, n) {
+                self.opts.expand.insert(id, true);
+            }
+        }
+        self.rebuild();
+        self.focus = Some(format!("t{turn_index}.n{n}"));
+    }
+
+    /// Show the turn at this position in `model.turns` (a click in the outline).
+    pub fn show_turn(&mut self, pos: usize) {
+        self.go_turn(Some(pos));
+    }
+
+    fn go_turn(&mut self, to: Option<usize>) {
+        let Some(to) = to.filter(|&i| i < self.model.turns.len()) else { return };
+        if to == self.turn {
+            return;
+        }
+        self.turn = to;
+        self.opts.selected = None;
+        self.rebuild();
+        self.focus_first();
+    }
+
+    fn jump_highlight(&mut self, d: isize) {
+        let n = self.model.highlights.len();
+        if n == 0 {
+            return;
+        }
+        let next = match self.highlight {
+            None if d > 0 => 0,
+            None => n - 1,
+            Some(i) => (i as isize + d).rem_euclid(n as isize) as usize,
+        };
+        self.highlight = Some(next);
+        let h = self.model.highlights[next].clone();
+        if let Some(pos) = self.model.turns.iter().position(|t| t.index == h.turn)
+            && pos != self.turn
+        {
+            self.turn = pos;
+            self.opts.selected = None;
+            self.rebuild();
+            self.focus_first();
+        }
+        if let Some(step) = h.step {
+            self.select(h.turn, step);
+        }
+    }
+
+    fn push(&mut self) {
+        self.history.push(Place {
+            turn: self.turn,
+            focus: self.focus.clone(),
+            selected: self.opts.selected,
+            page: self.page,
+        });
+    }
+
+    fn back(&mut self) {
+        let Some(p) = self.history.pop() else { return };
+        self.turn = p.turn;
+        self.page = p.page;
+        if self.opts.selected != p.selected {
+            self.opts.selected = p.selected;
+            self.rebuild();
+        }
+        self.focus = p.focus;
+    }
+
+    /// The rows of the turn on screen, folded as the model says.
+    pub fn rows(&self) -> Vec<Row> {
+        let Some(t) = self.current() else { return Vec::new() };
+        let mut out = Vec::new();
+        if t.prompt_seq.is_some() {
+            let who = match t.origin {
+                _ if self.model.subagent => "主代理",
+                TurnOrigin::Human => "你",
+                TurnOrigin::System => "系统",
+            };
+            let title = if t.origin == TurnOrigin::System { t.headline.clone() } else { t.prompt.clone() };
+            out.push(row(RowKind::Prompt, 0, format!("t{}.p", t.index), who, title));
+        }
+        for b in &t.blocks {
+            push_block(&mut out, t.index, b, 0);
+        }
+        if let Some(f) = &self.focus {
+            for r in &mut out {
+                r.focused = r.focusable && &r.key == f;
+            }
+        }
+        out
+    }
+}
+
+/// Round and segment ids that contain step `n`.
+fn containers_of(t: &TurnVm, n: usize) -> Vec<String> {
+    fn walk(b: &Block, n: usize, path: &mut Vec<String>) -> bool {
+        match b {
+            Block::Step(s) => s.n == n,
+            Block::Reads { steps, .. } => steps.iter().any(|s| s.n == n),
+            Block::Segment(s) => {
+                path.push(s.id.clone());
+                if s.items.iter().any(|b| walk(b, n, path)) {
+                    return true;
+                }
+                path.pop();
+                false
+            }
+            Block::Round(r) => {
+                path.push(r.id.clone());
+                if r.blocks.iter().any(|b| walk(b, n, path)) {
+                    return true;
+                }
+                path.pop();
+                false
+            }
+            _ => false,
+        }
+    }
+    let mut path = Vec::new();
+    for b in &t.blocks {
+        if walk(b, n, &mut path) {
+            break;
+        }
+    }
+    path
+}
+
+fn row(kind: RowKind, depth: u8, key: String, lead: &str, title: String) -> Row {
+    Row {
+        kind,
+        depth,
+        key,
+        lead: lead.to_string(),
+        tag: String::new(),
+        title,
+        fact: String::new(),
+        right: String::new(),
+        detail: None,
+        failed: false,
+        open: None,
+        selected: false,
+        focused: false,
+        focusable: false,
+    }
+}
+
+fn step_row(turn: usize, s: &StepVm, depth: u8) -> Row {
+    let mut r = row(RowKind::Step, depth, format!("t{turn}.n{}", s.n), &s.n.to_string(), s.title.clone());
+    r.tag = s.tag.to_string();
+    r.detail = s.detail.clone();
+    r.fact = s.outcome.clone().unwrap_or_default();
+    r.right = s.duration_ms.map(duration_text).unwrap_or_default();
+    r.failed = s.status == StepStatus::Failed;
+    r.selected = s.selected;
+    r.focusable = true;
+    r
+}
+
+fn push_block(out: &mut Vec<Row>, turn: usize, b: &Block, depth: u8) {
+    match b {
+        Block::Text { seq, text, last } => {
+            let kind = if *last { RowKind::Reply } else { RowKind::Text };
+            out.push(row(kind, depth, format!("t{turn}.x{seq}"), "", text.trim().to_string()));
+        }
+        Block::Thinking { seq, chars } => {
+            let title = if *chars == 0 {
+                "思考 · 这段没有记录正文，Claude Code 只保存了签名".to_string()
+            } else {
+                format!("思考 · {chars} 字")
+            };
+            out.push(row(RowKind::Thinking, depth, format!("t{turn}.x{seq}"), "", title));
+        }
+        Block::Note { seq, kind, text } => {
+            let mut r = row(RowKind::Note, depth, format!("t{turn}.x{seq}"), "", text.clone());
+            r.tag = match kind {
+                NoteKind::Interrupt => "中断",
+                NoteKind::Compaction => "压缩",
+                NoteKind::Away => "离开",
+                NoteKind::LocalCommand => "命令",
+                NoteKind::Prompt => "消息",
+                NoteKind::Unknown => "未识别",
+                NoteKind::Broken => "坏行",
+                NoteKind::Meta => "",
+            }
+            .to_string();
+            r.failed = matches!(kind, NoteKind::Broken);
+            out.push(r);
+        }
+        Block::Step(s) => out.push(step_row(turn, s, depth)),
+        Block::Reads { title, steps } => {
+            let first = steps.first().map_or(0, |s| s.n);
+            let last = steps.last().map_or(0, |s| s.n);
+            let mut r = row(
+                RowKind::Reads,
+                depth,
+                format!("t{turn}.n{first}-{last}"),
+                &format!("{first}–{last}"),
+                title.clone(),
+            );
+            r.tag = "读".into();
+            r.focusable = true;
+            out.push(r);
+        }
+        Block::Segment(s) => {
+            let mut r = row(RowKind::Segment, depth, s.id.clone(), "", s.title.clone());
+            r.tag = s.activity.to_string();
+            r.fact = s.summary.clone();
+            r.right = format!("{} 步", s.n_steps);
+            r.failed = s.failed;
+            r.open = Some(s.expanded);
+            r.focusable = true;
+            out.push(r);
+            if s.expanded {
+                for it in &s.items {
+                    push_block(out, turn, it, depth + 1);
+                }
+            }
+        }
+        Block::Round(rv) => {
+            let mut r = row(RowKind::Round, depth, rv.id.clone(), &format!("第 {} 轮", rv.index), rv.title.clone());
+            r.right = format!("{} 步", rv.n_steps);
+            r.failed = rv.failed;
+            r.open = Some(rv.expanded);
+            r.focusable = true;
+            out.push(r);
+            if rv.expanded {
+                for it in &rv.blocks {
+                    push_block(out, turn, it, depth + 1);
+                }
+            }
+        }
+    }
+}

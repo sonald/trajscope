@@ -10,5 +10,10 @@ jobs:
       - uses: actions/checkout@v4
       # rust-toolchain.toml pins the version; rustup installs it on first use.
       - run: rustup show active-toolchain || rustup toolchain install
+      # System libraries the desktop app links against (GPUI on X11 / Wayland / Vulkan).
+      - run: >-
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev
+          libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev
       - uses: Swatinem/rust-cache@v2
       - run: scripts/ci.sh
