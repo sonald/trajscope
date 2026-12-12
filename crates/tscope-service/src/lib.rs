@@ -1,6 +1,7 @@
 //! The only API front ends use (02 §7.1). For now: open one session and build the reader.
 
 pub mod activity;
+pub mod changes;
 pub mod detail;
 pub mod dump;
 pub mod find;
@@ -8,6 +9,7 @@ pub mod follow;
 pub mod home;
 pub mod index;
 pub mod nav;
+pub mod overview;
 pub mod reader;
 pub mod search;
 pub mod sources;

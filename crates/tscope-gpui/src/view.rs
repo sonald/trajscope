@@ -32,6 +32,7 @@ pub struct ReaderView {
     header: Option<(String, String)>,
     detail: Option<(usize, StepVm, Result<StepDetail, String>)>,
     raw: Option<Result<RawView, String>>,
+    overview: Option<Rc<tscope_service::overview::Overview>>,
     outline: Rc<Vec<OutlineItem>>,
     /// The 复制 menu's entries while it is open, and what was copied last.
     copy_items: Vec<CopyItem>,
@@ -174,6 +175,7 @@ impl ReaderView {
             header: None,
             detail: None,
             raw: None,
+            overview: None,
             outline: Rc::new(Vec::new()),
             copy_items: Vec::new(),
             copied: None,
@@ -372,6 +374,7 @@ impl ReaderView {
     /// this session too, so n and N go on to the next place. False when no row shows it.
     pub fn go_to(&mut self, seq: u32, query: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.set_search(query, window, cx);
+        self.nav.show_page(Page::Convo);
         let shown = self.nav.go_to_seq(seq);
         self.refresh();
         cx.notify();
@@ -380,6 +383,7 @@ impl ReaderView {
 
     /// Go back to a remembered place: a turn, and the step open in it.
     pub fn go_to_place(&mut self, turn: usize, step: Option<usize>, cx: &mut Context<Self>) {
+        self.nav.show_page(Page::Convo);
         self.nav.go_to_place(turn, step);
         self.refresh();
         cx.notify();
@@ -503,8 +507,9 @@ impl ReaderView {
         self.copy_items = if self.nav.copy_menu { self.nav.copy_items() } else { Vec::new() };
         self.raw = match self.nav.page {
             Page::Raw => self.nav.raw().map(|r| r.map_err(|e| e.to_string())),
-            Page::Convo => None,
+            Page::Convo | Page::Overview => None,
         };
+        self.overview = (self.nav.page == Page::Overview).then(|| Rc::new(self.nav.overview()));
     }
 
     /// Open another session file in this window (a file dropped on it). If it cannot be read,
@@ -695,7 +700,15 @@ impl ReaderView {
                     ),
             )
             .children(badge)
-            .child(div().h_full().flex().gap(px(28.)).child(tab("对话", Page::Convo)).child(tab("原文", Page::Raw)))
+            .child(
+                div()
+                    .h_full()
+                    .flex()
+                    .gap(px(28.))
+                    .child(tab("概览", Page::Overview))
+                    .child(tab("对话", Page::Convo))
+                    .child(tab("原文", Page::Raw)),
+            )
     }
 
     /// "● 正在写入", and while not following, how to catch up.
@@ -1145,6 +1158,217 @@ impl ReaderView {
         Some(col)
     }
 
+    /// From the 概览: show this row in the conversation.
+    pub fn open_at(&mut self, seq: u32, cx: &mut Context<Self>) {
+        self.nav.open_at(seq);
+        self.refresh();
+        cx.notify();
+    }
+
+    /// The 概览 page (board Read-overview).
+    fn overview_page(&self, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let t = &self.theme;
+        let main = div().id("overview").flex_1().min_w_0().h_full().overflow_y_scroll().flex().justify_center();
+        let Some(o) = self.overview.clone() else { return main };
+        let label =
+            |text: String| div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(p.faint).child(text);
+        let row = |id: (&'static str, usize), seq: Option<u32>| {
+            div().id(id).flex().items_center().gap(px(14.)).min_h(px(48.)).border_b_1().border_color(p.line).when_some(
+                seq,
+                |d, seq| {
+                    d.cursor_pointer()
+                        .hover(|s| s.bg(p.sel))
+                        .on_click(cx.listener(move |this, _, _, cx| this.open_at(seq, cx)))
+                },
+            )
+        };
+        let right = |text: String| div().flex_none().text_size(px(13.5)).text_color(p.faint).child(text);
+        let asks: Vec<Stateful<Div>> = o
+            .asks
+            .iter()
+            .enumerate()
+            .map(|(i, a)| {
+                row(("ask", i), a.seq)
+                    .child(
+                        div().flex_none().w(px(16.)).text_size(px(13.)).text_color(p.faint).child(a.turn.to_string()),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(a.text.clone()))
+                    .child(right(a.outcome.clone()))
+            })
+            .collect();
+        let moments: Vec<Stateful<Div>> = o
+            .moments
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                row(("moment", i), Some(m.seq))
+                    .child(
+                        div().flex_1().min_w_0().truncate().text_color(if m.minor { p.faint } else { p.ink }).child(
+                            div()
+                                .flex()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_color(if m.minor { p.faint } else { p.bad })
+                                        .child(m.label.clone()),
+                                )
+                                .child(div().flex_1().min_w_0().truncate().child(m.detail.clone())),
+                        ),
+                    )
+                    .child(right(m.at.clone()))
+            })
+            .collect();
+        let files: Vec<Stateful<Div>> = o
+            .files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                row(("file", i), Some(f.seq))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(t.mono.clone())
+                            .text_size(px(14.))
+                            .child(f.path.clone()),
+                    )
+                    .child(right(f.change.clone()))
+            })
+            .collect();
+        let biggest = o.time.iter().map(|s| s.ms).max().unwrap_or(1).max(1);
+        let total = o.time_total_ms.max(1);
+        let bars: Vec<Div> = o
+            .time
+            .iter()
+            .map(|s| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(14.))
+                    .h(px(36.))
+                    .child(div().flex_none().w(px(92.)).text_size(px(14.)).text_color(p.muted).child(s.label))
+                    .child(
+                        div().flex_1().min_w_0().h(px(8.)).rounded(px(4.)).bg(p.side).overflow_hidden().child(
+                            div()
+                                .h_full()
+                                .rounded(px(4.))
+                                .bg(p.muted)
+                                .w(relative((s.ms as f32 / biggest as f32).clamp(0.0, 1.0))),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(110.))
+                            .flex()
+                            .justify_end()
+                            .text_size(px(13.5))
+                            .text_color(p.faint)
+                            .child(format!("{} · {}%", duration_text(s.ms), s.ms * 100 / total)),
+                    )
+            })
+            .collect();
+        let facts: Vec<Div> = o
+            .facts
+            .iter()
+            .map(|(k, v)| {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(div().text_size(px(13.)).text_color(p.faint).child(*k))
+                    .child(div().truncate().child(v.clone()))
+            })
+            .collect();
+        let section = |head: Div, body: Vec<Stateful<Div>>, empty: &'static str| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(head)
+                .when(body.is_empty(), |d| d.child(div().py(px(10.)).text_color(p.faint).child(empty)))
+                .child(div().flex().flex_col().children(body))
+        };
+        let left = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(32.))
+            .child(section(label("你问了什么".into()), asks, "没有你的提问"))
+            .child(section(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(label("值得看的地方".into()))
+                    .child(div().flex().gap(px(4.)).child(kbd("n", p)).child(kbd("p", p))),
+                moments,
+                "没有",
+            ));
+        let right_col = div()
+            .flex_none()
+            .w(px(380.))
+            .flex()
+            .flex_col()
+            .gap(px(32.))
+            .child(section(
+                label(format!("改了哪些文件 · +{} −{}", o.lines_added, o.lines_removed)),
+                files,
+                "没有改文件",
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(label(format!("时间花在哪 · {}", duration_text(o.time_total_ms))))
+                    .when(bars.is_empty(), |d| d.child(div().py(px(10.)).text_color(p.faint).child("记录里没有时间")))
+                    .child(div().flex().flex_col().children(bars)),
+            );
+        main.child(
+            div()
+                .w_full()
+                .max_w(px(1040.))
+                .px(px(48.))
+                .py(px(36.))
+                .flex()
+                .flex_col()
+                .gap(px(32.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(20.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(
+                                    div()
+                                        .text_size(px(18.))
+                                        .line_height(relative(1.55))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(o.result.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .text_color(p.faint)
+                                        .child(tscope_service::overview::SOURCE_NOTE),
+                                ),
+                        )
+                        .child(div().flex().gap(px(24.)).children(facts)),
+                )
+                .child(div().flex().items_start().gap(px(56.)).child(left).child(right_col)),
+        )
+    }
+
     fn raw(&self, p: Palette) -> Div {
         let t = &self.theme;
         let mut main = div()
@@ -1440,6 +1664,9 @@ impl Render for ReaderView {
                 b
             }
             Page::Raw => div().flex_1().flex().min_h_0().child(self.outline(p, cx)).child(self.raw(p)),
+            Page::Overview => {
+                div().flex_1().flex().min_h_0().child(self.outline(p, cx)).child(self.overview_page(p, cx))
+            }
         };
         div()
             .id("reader")

@@ -376,6 +376,10 @@ impl AppView {
         let reader = cx.new(|cx| {
             let mut r = ReaderView::new(nav, theme, forced, window, cx);
             r.follow(follower, true, window, cx);
+            // A session that is not being written opens on its 概览 (board Read-overview).
+            if !r.nav.following {
+                r.show_page(tscope_service::nav::Page::Overview, cx);
+            }
             r.set_on_back(Rc::new(move |window, cx| {
                 // After the reader's own update: going back reads where it is.
                 let shell = shell.clone();

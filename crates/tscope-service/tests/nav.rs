@@ -511,3 +511,30 @@ fn following_a_pi_session_read_whole() {
     assert_eq!(n.turn, 0);
     assert_eq!(n.rows(), before);
 }
+
+/// 05 M2-8: the 概览 tab. Its rows open the conversation there, and Backspace comes back
+/// (03 §8 C6); n goes to the first place worth a look.
+#[test]
+fn overview_tab_and_back() {
+    let f = fx(fixtures_gen::basic(), "basic.jsonl");
+    let mut n = nav(&f);
+    keys(&mut n, "1");
+    assert_eq!(n.page, Page::Overview);
+    let o = n.overview();
+    assert_eq!(o.result, "已提交 1a2b3c4。最后一次测试通过。");
+    assert_eq!(o.asks.len(), 3);
+    // The file row: the conversation at its first edit.
+    let file = o.files.iter().find(|f| f.path == "src/parser.rs").unwrap();
+    n.open_at(file.seq);
+    assert_eq!(n.page, Page::Convo);
+    assert_eq!(n.selected().map(|s| s.0), Some(1));
+    keys(&mut n, "backspace");
+    assert_eq!(n.page, Page::Overview);
+    // j does nothing here; n opens the failed test in the conversation.
+    keys(&mut n, "j n");
+    assert_eq!((n.page, n.selected()), (Page::Convo, Some((1, 4))));
+    keys(&mut n, "backspace");
+    assert_eq!(n.page, Page::Overview);
+    keys(&mut n, "2");
+    assert_eq!(n.page, Page::Convo);
+}

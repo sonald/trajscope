@@ -82,7 +82,7 @@ pub fn date_time(ts: i64, tz_offset_min: i32) -> String {
 }
 
 /// Year, month, day at `ts` in the given offset.
-fn civil(ts: i64, tz_offset_min: i32) -> (i64, i64, i64) {
+pub(crate) fn civil(ts: i64, tz_offset_min: i32) -> (i64, i64, i64) {
     let secs = ts.div_euclid(1000) + tz_offset_min as i64 * 60;
     // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
     let z = secs.div_euclid(86_400) + 719_468;

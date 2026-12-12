@@ -103,3 +103,31 @@ fn pi_tree() {
     let opts = ReaderOpts::default();
     insta::assert_snapshot!(dump(&build(&t, &Rules::builtin(), &opts), DumpOpts { expand_all: true, turn: None }));
 }
+
+/// `tscope read <file> --dump --tab overview` (05 M2-8).
+fn overview_of(fixtures: Vec<Fixture>, name: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    fixtures_gen::write_all(dir.path(), &fixtures).unwrap();
+    let path = dir.path().join(name);
+    let t = open(&path).unwrap();
+    let opts = ReaderOpts { subagent: is_subagent_path(&path), ..Default::default() };
+    tscope_service::overview::dump(&tscope_service::overview::build(&build(&t, &Rules::builtin(), &opts), &t))
+}
+
+#[test]
+fn overviews() {
+    let mut out = String::new();
+    for (fx, name) in [
+        (fixtures_gen::basic(), "basic.jsonl"),
+        (fixtures_gen::messy(), "messy.jsonl"),
+        (fixtures_gen::rounds(), "rounds.jsonl"),
+        (fixtures_gen::subagent(), "0b0e0000-0000-4000-8000-000000000003.jsonl"),
+    ] {
+        out.push_str(&format!("=== {name}\n{}\n", overview_of(fx, name)));
+    }
+    let pi = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/pi/tree.jsonl");
+    let t = open(&pi).unwrap();
+    let m = build(&t, &Rules::builtin(), &ReaderOpts::default());
+    out.push_str(&format!("=== pi tree\n{}", tscope_service::overview::dump(&tscope_service::overview::build(&m, &t))));
+    insta::assert_snapshot!(out);
+}

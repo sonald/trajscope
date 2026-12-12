@@ -31,7 +31,8 @@ pub enum Action {
     OpenRaw,
     ToggleFlat,
     Help,
-    /// Tabs by number (03 §7): only 对话 (2) and 原文 (5) exist so far.
+    /// Tabs by number (03 §7): 概览 (1), 对话 (2) and 原文 (5) exist so far.
+    ShowOverview,
     ShowConvo,
     ShowRaw,
     /// The 复制 menu of the selected step (03 §7 `c`).
@@ -57,6 +58,7 @@ impl Action {
             "open_raw" => Action::OpenRaw,
             "toggle_flat" => Action::ToggleFlat,
             "help" => Action::Help,
+            "show_overview" => Action::ShowOverview,
             "show_convo" => Action::ShowConvo,
             "show_raw" => Action::ShowRaw,
             "copy_menu" => Action::CopyMenu,
@@ -82,6 +84,8 @@ pub fn keymap(toml_text: &str) -> Result<HashMap<String, Action>, String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Page {
+    /// 概览 (03 §3.1): built from the records, no model.
+    Overview,
     Convo,
     Raw,
 }
@@ -548,6 +552,19 @@ impl ReaderNav {
     /// A click on a tab, or its number key.
     pub fn show_page(&mut self, page: Page) {
         match (self.page, page) {
+            (Page::Overview, Page::Overview) => {}
+            (Page::Raw, Page::Overview) => {
+                if matches!(self.history.last(), Some(Place::Here { page: Page::Convo, .. })) {
+                    self.history.pop();
+                }
+                self.page = Page::Overview;
+            }
+            (_, Page::Overview) => self.page = Page::Overview,
+            (Page::Overview, Page::Convo) => self.page = Page::Convo,
+            (Page::Overview, Page::Raw) => {
+                self.push();
+                self.page = Page::Raw;
+            }
             (Page::Convo, Page::Raw) => {
                 self.push();
                 self.page = Page::Raw;
@@ -560,6 +577,21 @@ impl ReaderNav {
                 self.page = Page::Convo;
             }
             _ => {}
+        }
+    }
+
+    /// The 概览 page of what is shown (the session, or the subagent entered).
+    pub fn overview(&self) -> crate::overview::Overview {
+        crate::overview::build(&self.model, &self.traj)
+    }
+
+    /// From the 概览: show event `seq` in the conversation; Backspace comes back (03 §8 C6).
+    pub fn open_at(&mut self, seq: u32) {
+        self.push();
+        self.page = Page::Convo;
+        if !self.go_to_seq(seq) {
+            self.history.pop();
+            self.page = Page::Overview;
         }
     }
 
@@ -622,6 +654,18 @@ impl ReaderNav {
         if !matches!(a, Action::Follow | Action::Help | Action::Search) {
             self.following = false;
         }
+        if self.page == Page::Overview {
+            match a {
+                // The overview has no rows of its own to move on.
+                Action::Down | Action::Up | Action::Enter | Action::ToggleFlat | Action::CopyMenu => return,
+                // n and p go into the conversation, to the next place worth a look.
+                Action::NextHighlight | Action::PrevHighlight | Action::PrevTurn | Action::NextTurn => {
+                    self.push();
+                    self.page = Page::Convo;
+                }
+                _ => {}
+            }
+        }
         match a {
             Action::Down => self.move_focus(1),
             Action::Up => self.move_focus(-1),
@@ -661,6 +705,7 @@ impl ReaderNav {
                 }
             }
             Action::Help => self.help = !self.help,
+            Action::ShowOverview => self.show_page(Page::Overview),
             Action::ShowConvo => self.show_page(Page::Convo),
             Action::ShowRaw => self.show_page(Page::Raw),
             Action::CopyMenu => self.copy_menu = self.selected().is_some() && self.page == Page::Convo,

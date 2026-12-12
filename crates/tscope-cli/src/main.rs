@@ -58,6 +58,9 @@ enum Cmd {
         /// Print the outline (turns, subagents, compactions, breaks) instead.
         #[arg(long)]
         outline: bool,
+        /// Which page to print with --dump: convo (default) or overview.
+        #[arg(long, default_value = "convo")]
+        tab: String,
     },
     /// Read every session under a directory and print record counts (no content).
     Check { root: PathBuf },
@@ -118,7 +121,20 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<ExitCode> {
     match cli.cmd {
-        Cmd::Read { file, dump: _, turn, expand, flat, open: opened, close, select, utc_offset, json, outline } => {
+        Cmd::Read {
+            file,
+            dump: _,
+            turn,
+            expand,
+            flat,
+            open: opened,
+            close,
+            select,
+            utc_offset,
+            json,
+            outline,
+            tab,
+        } => {
             let t = open(&file).with_context(|| format!("读不了 {}", file.display()))?;
             let offset = utc_offset.or_else(|| std::env::var("TSCOPE_UTC_OFFSET").ok());
             let tz_offset_min = match offset {
@@ -139,6 +155,19 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 return Ok(ExitCode::SUCCESS);
             }
             let m = build(&t, &Rules::builtin(), &opts);
+            match tab.as_str() {
+                "convo" => {}
+                "overview" => {
+                    let o = tscope_service::overview::build(&m, &t);
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&o)?);
+                    } else {
+                        print!("{}", tscope_service::overview::dump(&o));
+                    }
+                    return Ok(ExitCode::SUCCESS);
+                }
+                other => anyhow::bail!("没有 {other} 这一页（有 convo、overview）"),
+            }
             if json {
                 println!("{}", serde_json::to_string_pretty(&m)?);
             } else {
@@ -405,6 +434,20 @@ fn verify_reader(t: &Trajectory, subagent: bool, turns: &mut usize, bad: &mut us
     // The index stores turn and step numbers; they must be the ones the reader shows.
     let numbers = numbering(t, subagent, &mut Default::default());
     let m = build(t, &rules, &opts);
+    // The overview's time shares add up to the time from the first record to the last, and
+    // every row it links to is one the reader shows.
+    let (shares, total) = tscope_service::overview::time_shares(t);
+    if shares.iter().map(|s| s.ms).sum::<i64>() != total {
+        *bad += 1;
+    }
+    let o = tscope_service::overview::build(&m, t);
+    let mut shown = std::collections::HashSet::new();
+    for tv in &m.turns {
+        shown.extend(tv.prompt_seq);
+        shown.extend(steps_in(tv).iter().map(|s| s.seq));
+    }
+    let links = o.files.iter().map(|f| f.seq).chain(o.asks.iter().filter_map(|a| a.seq));
+    *bad += links.filter(|s| !shown.contains(s)).count();
     for turn in &m.turns {
         let wrong_prompt = turn.prompt_seq.is_some_and(|s| numbers[s as usize] != (turn.index as u32, 0));
         let wrong_steps =
@@ -699,7 +742,9 @@ fn check(root: &Path) -> Result<ExitCode> {
         "直接数文件里的行：{raw}（{}）",
         if raw == total.lines as usize { "和读入数相同" } else { "和读入数不同" }
     );
-    println!("阅读器：建了 {turns} 个回合（默认和逐条各一遍），步骤号或段数、轮数不对的 {bad_turns} 个");
+    println!(
+        "阅读器：建了 {turns} 个回合（默认和逐条各一遍），步骤号或段数、轮数不对的，以及概览的时间加起来不等于首尾时间差、链到不显示的行的，共 {bad_turns} 个"
+    );
     println!("按键脚本：每个回合按一遍，共 {presses} 次按键，崩溃 {panics} 次");
     println!(
         "子代理：{subagents} 个子代理文件里，能从步骤进入的 {linked} 个；进出 {entered} 次，按 Backspace 没回到原处的 {bad_back} 次"
