@@ -1246,6 +1246,17 @@ impl Focusable for ReaderView {
 impl Render for ReaderView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.tick(window, cx);
+        // The search was dropped (a subagent entered or left, another file opened): empty the box
+        // too, unless it is being typed in.
+        if self.nav.query.is_empty() {
+            let (stale, typing) = {
+                let s = self.search.read(cx);
+                (!s.value().is_empty(), s.focus_handle(cx).is_focused(window))
+            };
+            if stale && !typing {
+                self.search.update(cx, |s, cx| s.clean(window, cx));
+            }
+        }
         let p = self.theme.palette(self.dark);
         let t = self.theme.clone();
         let body = match self.nav.page {

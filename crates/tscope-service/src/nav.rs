@@ -256,8 +256,10 @@ impl ReaderNav {
             Vec::new()
         } else {
             let corpus = self.corpus.get_or_insert_with(|| crate::search::Corpus::build(&self.traj));
-            // Only what the reader shows a row for.
-            corpus.find(q).into_iter().filter(|&seq| self.locate(seq).is_some()).collect()
+            let found = corpus.find(q);
+            // Only what the reader shows a row for; one walk of the model for all of them.
+            let shown = self.shown_seqs();
+            found.into_iter().filter(|seq| shown.contains(seq)).collect()
         };
         self.hit_set = self.hits.iter().copied().collect();
     }
@@ -281,6 +283,29 @@ impl ReaderNav {
     /// The row to bring into view after a search jump, once.
     pub fn take_reveal(&mut self) -> Option<String> {
         self.reveal.take()
+    }
+
+    /// Every event the reader shows a row for.
+    fn shown_seqs(&self) -> HashSet<u32> {
+        fn walk(b: &Block, out: &mut HashSet<u32>) {
+            match b {
+                Block::Step(s) => {
+                    out.insert(s.seq);
+                }
+                Block::Reads { steps, .. } => out.extend(steps.iter().map(|s| s.seq)),
+                Block::Text { seq, .. } | Block::Thinking { seq, .. } | Block::Note { seq, .. } => {
+                    out.insert(*seq);
+                }
+                Block::Segment(sg) => sg.items.iter().for_each(|b| walk(b, out)),
+                Block::Round(r) => r.blocks.iter().for_each(|b| walk(b, out)),
+            }
+        }
+        let mut out = HashSet::new();
+        for t in &self.model.turns {
+            out.extend(t.prompt_seq);
+            t.blocks.iter().for_each(|b| walk(b, &mut out));
+        }
+        out
     }
 
     /// Where an event is shown: turn position, row key, step number for tool calls.
@@ -403,7 +428,13 @@ impl ReaderNav {
                 self.push();
                 self.page = Page::Raw;
             }
-            (Page::Raw, Page::Convo) => self.back(),
+            // Keep the step you are on now (03 §8 C3); drop the place `o` or `5` saved.
+            (Page::Raw, Page::Convo) => {
+                if matches!(self.history.last(), Some(Place::Here { page: Page::Convo, .. })) {
+                    self.history.pop();
+                }
+                self.page = Page::Convo;
+            }
             _ => {}
         }
     }
@@ -677,6 +708,7 @@ impl ReaderNav {
                 self.focus = l.focus;
                 self.highlight = l.highlight;
                 self.output_more = (None, 0);
+                self.copy_menu = false;
                 self.clear_search();
             }
         }
@@ -704,6 +736,7 @@ impl ReaderNav {
         };
         self.history.push(Place::Up(Box::new(up)));
         self.output_more = (None, 0);
+        self.copy_menu = false;
         self.clear_search();
         self.focus_first();
     }

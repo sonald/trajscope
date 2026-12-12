@@ -264,6 +264,19 @@ fn tabs_footer_and_more_output() {
     assert_eq!((n.page, n.selected()), (Page::Convo, Some((1, 2))));
     keys(&mut n, "backspace");
     assert_eq!(n.page, Page::Convo);
+    // Moving on the 原文 page and tabbing back keeps the step you moved to (03 §8 C3).
+    keys(&mut n, "5");
+    for _ in 0..6 {
+        if n.selected() != Some((1, 2)) {
+            break;
+        }
+        keys(&mut n, "j");
+    }
+    let moved = n.selected();
+    assert_eq!(n.page, Page::Raw);
+    assert!(moved.is_some() && moved != Some((1, 2)), "j on the 原文 page moved to another step");
+    keys(&mut n, "2");
+    assert_eq!((n.page, n.selected()), (Page::Convo, moved));
 }
 
 #[test]

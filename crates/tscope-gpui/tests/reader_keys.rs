@@ -128,10 +128,8 @@ fn subagent_and_open_path(cx: &mut TestAppContext) {
             (dump(&v.nav.model, v.nav.dump_opts()), v.nav.depth())
         })
     };
-    let (parent, _) = {
-        cx.simulate_keystrokes("enter j");
-        state(cx)
-    };
+    cx.simulate_keystrokes("enter j");
+    let (parent, _) = state(cx);
     cx.simulate_keystrokes("enter");
     let (text, depth) = state(cx);
     assert_eq!(depth, 1);
@@ -139,13 +137,30 @@ fn subagent_and_open_path(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("backspace");
     assert_eq!(state(cx), (parent, 0));
 
+    // A search and an open copy menu belong to this session: entering a subagent from the
+    // outline drops both, the box included.
+    use tscope_service::nav::OutlineKind;
+    view.update_in(cx, |v, window, cx| v.set_search("cargo", window, cx));
+    view.update(cx, |v, cx| v.select_step(2, cx));
+    cx.simulate_keystrokes("c");
+    assert!(view.read_with(cx, |v, _| v.nav.copy_menu && !v.nav.query.is_empty()));
+    let i =
+        view.read_with(cx, |v, _| v.outline_items().iter().position(|it| it.kind == OutlineKind::Subagent).unwrap());
+    view.update(cx, |v, cx| v.click_outline(i, cx));
+    cx.run_until_parked();
+    view.read_with(cx, |v, cx| {
+        assert_eq!((v.nav.depth(), v.nav.query.as_str(), v.nav.copy_menu), (1, "", false));
+        assert_eq!(v.search_input().read(cx).value().as_ref(), "");
+    });
+    cx.simulate_keystrokes("backspace");
+    let (text, depth) = state(cx);
+    assert_eq!(depth, 0);
+
     // A file that is not there: the session stays, the window says why.
     let missing = dir.path().join("missing.jsonl");
     view.update_in(cx, |v, window, cx| v.open_path(&missing, window, cx));
-    let (text, _) = state(cx);
     assert!(view.read_with(cx, |v, _| v.notice().unwrap().contains("missing.jsonl")));
-    cx.simulate_keystrokes("enter");
-    assert_eq!(state(cx).1, 1, "still the same session");
+    assert_eq!(state(cx), (text.clone(), 0), "still the same session");
     // Another file: it opens on its first turn, and the old history is gone.
     let basic = dir.path().join("basic.jsonl");
     view.update_in(cx, |v, window, cx| v.open_path(&basic, window, cx));
@@ -254,6 +269,14 @@ fn search_box_takes_the_keys(cx: &mut TestAppContext) {
     let before = view.read_with(cx, |v, _| v.rows().to_vec());
     cx.simulate_keystrokes("/");
     assert!(view.read_with(cx, |v, _| v.nav.searching));
+    // Keys the reader binds (j n p c 2 5 o v [ ]) are letters in the box.
+    cx.simulate_keystrokes("j n p c 2 5 o v [ ]");
+    view.read_with(cx, |v, cx| {
+        assert_eq!(v.search_input().read(cx).value().as_ref(), "jnpc25ov[]");
+        assert_eq!((v.nav.selected(), v.nav.page, v.nav.copy_menu, v.nav.turn), (None, Page::Convo, false, 0));
+        assert_eq!(v.rows(), before.as_slice());
+    });
+    view.update_in(cx, |v, window, cx| v.search_input().update(cx, |s, cx| s.set_value("", window, cx)));
     cx.simulate_input("test resu");
     cx.simulate_input("lt");
     view.read_with(cx, |v, _| {

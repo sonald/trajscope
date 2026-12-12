@@ -197,9 +197,10 @@ fn walk_keys(t: &Trajectory, subagent: bool, presses: &mut usize, panics: &mut u
 /// Enter every subagent a session's steps link to, nested ones too, press a few keys inside,
 /// and come back (03 §6.1). Counts entries, and returns that left the reader somewhere else.
 /// Shows nothing.
-fn walk_subagents(t: &Trajectory, entered: &mut usize, bad_back: &mut usize, panics: &mut usize) {
+fn walk_subagents(t: &Trajectory, entered: &mut usize, distinct: &mut usize, bad_back: &mut usize, panics: &mut usize) {
+    use std::collections::HashSet;
     use tscope_service::nav::ReaderNav;
-    fn walk(nav: &mut ReaderNav, n: &mut usize, bad: &mut usize) {
+    fn walk(nav: &mut ReaderNav, n: &mut usize, ids: &mut HashSet<String>, bad: &mut usize) {
         let depth = nav.depth();
         let links: Vec<(String, String)> = nav
             .model
@@ -212,6 +213,7 @@ fn walk_subagents(t: &Trajectory, entered: &mut usize, bad_back: &mut usize, pan
             let before = (nav.turn, nav.rows());
             nav.enter_subagent(&id, &title);
             *n += 1;
+            ids.insert(id.clone());
             if nav.depth() != depth + 1 {
                 *bad += 1;
                 continue;
@@ -227,7 +229,7 @@ fn walk_subagents(t: &Trajectory, entered: &mut usize, bad_back: &mut usize, pan
             }
             nav.key("v");
             if depth < 4 {
-                walk(nav, n, bad);
+                walk(nav, n, ids, bad);
             }
             nav.key("backspace");
             if nav.depth() != depth || (nav.turn, nav.rows()) != before {
@@ -238,13 +240,14 @@ fn walk_subagents(t: &Trajectory, entered: &mut usize, bad_back: &mut usize, pan
     let t = t.clone();
     let r = std::panic::catch_unwind(move || {
         let mut nav = ReaderNav::new(t, false, 0);
-        let (mut n, mut bad) = (0usize, 0usize);
-        walk(&mut nav, &mut n, &mut bad);
-        (n, bad)
+        let (mut n, mut bad, mut ids) = (0usize, 0usize, HashSet::new());
+        walk(&mut nav, &mut n, &mut ids, &mut bad);
+        (n, ids.len(), bad)
     });
     match r {
-        Ok((n, b)) => {
+        Ok((n, d, b)) => {
             *entered += n;
+            *distinct += d;
             *bad_back += b;
         }
         Err(_) => *panics += 1,
@@ -318,7 +321,7 @@ fn check(root: &Path) -> Result<ExitCode> {
     let (mut sessions, mut subagents, mut bad, mut events) = (0usize, 0usize, 0usize, 0usize);
     let (mut raw, mut turns, mut bad_turns) = (0usize, 0usize, 0usize);
     let (mut presses, mut panics) = (0usize, 0usize);
-    let (mut entered, mut bad_back) = (0usize, 0usize);
+    let (mut entered, mut linked, mut bad_back) = (0usize, 0usize, 0usize);
     let (mut literals, mut bad_literals) = (0usize, 0usize);
     let (mut search_slowest, mut search_total, mut search_hits) = (0f64, 0f64, 0usize);
     let mut add = |c: &IngestCounts| {
@@ -348,7 +351,7 @@ fn check(root: &Path) -> Result<ExitCode> {
         add(&t.counts);
         verify_reader(&t, false, &mut turns, &mut bad_turns);
         walk_keys(&t, false, &mut presses, &mut panics);
-        walk_subagents(&t, &mut entered, &mut bad_back, &mut panics);
+        walk_subagents(&t, &mut entered, &mut linked, &mut bad_back, &mut panics);
         check_literals(&t, &mut literals, &mut bad_literals);
         time_search(&t, &mut search_slowest, &mut search_total, &mut search_hits);
         for (s, path) in t.subagents.iter().zip(claude_code::subagent_files(f)) {
@@ -375,7 +378,9 @@ fn check(root: &Path) -> Result<ExitCode> {
     );
     println!("阅读器：建了 {turns} 个回合（默认和逐条各一遍），步骤号或段数、轮数不对的 {bad_turns} 个");
     println!("按键脚本：每个回合按一遍，共 {presses} 次按键，崩溃 {panics} 次");
-    println!("子代理：从步骤进入 {entered} 次，按 Backspace 没回到原处的 {bad_back} 次");
+    println!(
+        "子代理：{subagents} 个子代理文件里，能从步骤进入的 {linked} 个；进出 {entered} 次，按 Backspace 没回到原处的 {bad_back} 次"
+    );
     println!(
         "搜索：每个会话第一次搜索（读回全部工具输出）合计 {search_total:.0} ms，最慢 {search_slowest:.0} ms；一个常见词命中 {search_hits} 处"
     );
