@@ -17,6 +17,7 @@ pub mod remote;
 pub mod search;
 pub mod sources;
 pub mod stats;
+pub mod tasks;
 
 use std::io;
 use std::path::Path;

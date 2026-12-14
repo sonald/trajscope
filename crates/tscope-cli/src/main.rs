@@ -148,6 +148,15 @@ enum DatasetCmd {
         #[arg(long)]
         data: Option<PathBuf>,
     },
+    /// A dataset's tasks: samples, passed, average steps, how they ended.
+    Tasks {
+        name: String,
+        /// all, mixed, passed, failed, unevaluated
+        #[arg(long, default_value = "all")]
+        tab: String,
+        #[arg(long)]
+        data: Option<PathBuf>,
+    },
     /// Download a dataset from the Hugging Face Hub (`org/name`), import and index it. Asks
     /// before downloading; a broken download goes on where it stopped when run again.
     Get {
@@ -359,6 +368,23 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let mut store = tscope_service::index::open_store(&data)?;
             let scan = tscope_service::index::scan(&tscope_service::datasets::source(&data));
             print_report(&tscope_service::index::index_scan(&mut store, &scan, &mut |_| {})?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Dataset { cmd: DatasetCmd::Tasks { name, tab, data } } => {
+            use tscope_service::tasks::Verdict;
+            let tab = match tab.as_str() {
+                "all" => Verdict::All,
+                "mixed" => Verdict::Mixed,
+                "passed" => Verdict::AllPassed,
+                "failed" => Verdict::AllFailed,
+                "unevaluated" => Verdict::NotEvaluated,
+                other => anyhow::bail!("没有 {other} 这个筛选（all、mixed、passed、failed、unevaluated）"),
+            };
+            let data =
+                data.or_else(tscope_service::index::default_root).context("找不到放索引的目录，用 --data 指定")?;
+            let store = tscope_service::index::open_store_reader(&data)?;
+            let q = tscope_query::Query::open(&store)?;
+            print!("{}", tscope_service::tasks::dump(&tscope_service::tasks::tasks(&q, &name, tab)?, tab));
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Dataset { cmd: DatasetCmd::List { data } } => {

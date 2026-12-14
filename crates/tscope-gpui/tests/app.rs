@@ -33,6 +33,8 @@ fn opts(root: &Path) -> AppOpts {
         hold_at: None,
         tz_offset_min: 0,
         start_search: None,
+        start_dataset: None,
+        start_open: None,
         report: None,
     }
 }
@@ -222,6 +224,54 @@ fn wait_filter(app: &Entity<AppView>, cx: &mut VisualTestContext) {
     let start = Instant::now();
     while app.read_with(cx, |v, _| v.is_filtering()) {
         assert!(start.elapsed() < Duration::from_secs(10), "the filter did not finish");
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// 05 M3-3: 数据集 → a dataset's task table (board Data-tasks) → a task opens its first sample;
+/// Backspace comes back to the table.
+#[gpui::test]
+fn the_task_table_opens_a_sample_and_comes_back(cx: &mut TestAppContext) {
+    use tscope_service::tasks::Verdict;
+    let dir = tempfile::tempdir().unwrap();
+    home_with_sessions(&dir.path().join("home"));
+    let (preset, rows) = fixtures_gen::dataset_rows().remove(1);
+    let file = dir.path().join("rows.jsonl");
+    fs::write(&file, rows.iter().map(|r| r.to_string() + "\n").collect::<String>()).unwrap();
+    tscope_service::datasets::import(&dir.path().join("index"), &file, None, Some(preset)).unwrap();
+    cx.update(gpui_kit::init);
+    let o = opts(dir.path());
+    let (app, cx) = cx.add_window_view(|window, cx| AppView::new(o, window, cx));
+    wait_job(&app, cx);
+    app.update_in(cx, |v, window, cx| v.enter_datasets(window, cx));
+    assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Datasets);
+    app.update(cx, |v, cx| v.show_tasks(preset, cx));
+    wait_tasks(&app, cx);
+    let (counts, ids) = app.read_with(cx, |v, _| {
+        let t = v.task_table.as_ref().unwrap();
+        (t.counts, t.rows.iter().map(|r| r.task_id.clone()).collect::<Vec<_>>())
+    });
+    assert_eq!(counts, [2, 1, 0, 1, 0]);
+    assert_eq!(ids, ["demo__list-1", "demo__list-2"]);
+    app.update(cx, |v, cx| v.set_task_tab(Verdict::AllFailed, cx));
+    wait_tasks(&app, cx);
+    let only: Vec<String> =
+        app.read_with(cx, |v, _| v.task_table.as_ref().unwrap().rows.iter().map(|r| r.task_id.clone()).collect());
+    assert_eq!(only, ["demo__list-2"]);
+    // A row opens its first sample in the reader; Backspace comes back here.
+    let path = app.read_with(cx, |v, _| std::path::PathBuf::from(&v.task_table.as_ref().unwrap().rows[0].first_path));
+    app.update_in(cx, |v, window, cx| v.open_session(&path, window, cx));
+    assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Reader);
+    cx.simulate_keystrokes("backspace");
+    cx.run_until_parked();
+    assert_eq!(app.read_with(cx, |v, _| (v.screen, v.task_tab)), (Screen::Tasks, Verdict::AllFailed));
+}
+
+fn wait_tasks(app: &Entity<AppView>, cx: &mut VisualTestContext) {
+    let start = Instant::now();
+    while app.read_with(cx, |v, _| v.is_loading_tasks()) {
+        assert!(start.elapsed() < Duration::from_secs(10), "the task table did not finish");
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(5));
     }

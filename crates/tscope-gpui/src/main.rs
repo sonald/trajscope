@@ -7,6 +7,8 @@
 //! - `TSCOPE_INDEX_HOLD=N` stops indexing after N files (a screenshot of the progress);
 //! - `TSCOPE_THEME=dark|light` forces a theme (default: follow the system, light if unknown);
 //! - `TSCOPE_SEARCH="cargo test"` searches the session after opening, before the keys;
+//! - `TSCOPE_DATASET=name` starts the app shell on that dataset's task table, `TSCOPE_OPEN=org/name`
+//!   with the 打开 HuggingFace 数据集 dialog showing that name;
 //! - `TSCOPE_KEYS="enter j enter"` presses these keys after opening;
 //! - `TSCOPE_QUIT_AFTER=3` quits after this many seconds;
 //! - `TSCOPE_UTC_OFFSET=+08:00` shows clock times at this offset (default: the system's);
@@ -83,6 +85,8 @@ fn run_app(started: std::time::Instant) -> anyhow::Result<()> {
             hold_at,
             tz_offset_min: tz,
             start_search: std::env::var("TSCOPE_SEARCH").ok(),
+            start_dataset: std::env::var("TSCOPE_DATASET").ok(),
+            start_open: std::env::var("TSCOPE_OPEN").ok(),
             report: std::env::var_os("TSCOPE_REPORT").map(|r| (started, PathBuf::from(r))),
         };
         gpui_kit::open_window(opts, cx, move |window, cx| cx.new(|cx| tscope_gpui::AppView::new(o, window, cx)))

@@ -162,3 +162,26 @@ pub fn import_files(data: &Path, files: &[PathBuf], preset: Option<&str>, name: 
     debug_assert!(rows_dir.is_dir());
     Ok(Imported { name, preset: mapping.name, rows: rows.len(), trajectories: n, dir })
 }
+
+/// A dataset imported into the index, as its `dataset.toml` says.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct Listed {
+    pub name: String,
+    pub preset: String,
+    pub rows: usize,
+    pub trajectories: usize,
+}
+
+/// The datasets imported into the index at `data`, by name (cheap: no index is opened).
+pub fn listed(data: &Path) -> Vec<Listed> {
+    let mut out: Vec<Listed> = fs::read_dir(root(data))
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| fs::read_to_string(e.path().join("dataset.toml")).ok())
+                .filter_map(|t| toml::from_str::<Listed>(&t).ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}

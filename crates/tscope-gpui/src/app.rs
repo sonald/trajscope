@@ -33,6 +33,37 @@ pub enum Screen {
     /// Searching every session.
     Sessions,
     Reader,
+    /// The datasets imported (board Data-open behind its dialog).
+    Datasets,
+    /// One dataset's tasks (board Data-tasks).
+    Tasks,
+}
+
+/// The 打开 HuggingFace 数据集 dialog (board Data-open).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Opening {
+    #[default]
+    Typing,
+    Listing,
+    /// What the Hub has: files, bytes, bytes still to download.
+    Listed {
+        name: String,
+        files: usize,
+        bytes: u64,
+        missing: u64,
+    },
+    /// Downloading `file`: bytes so far of its size.
+    Getting {
+        name: String,
+        file: String,
+        have: u64,
+        size: u64,
+    },
+    /// Downloaded and imported; indexing.
+    Indexing {
+        name: String,
+    },
+    Failed(String),
 }
 
 /// Where things are. Everything from the environment in `main`; tests point it at a
@@ -51,6 +82,10 @@ pub struct AppOpts {
     pub tz_offset_min: i32,
     /// Start on the search page with this typed (a screenshot of the results).
     pub start_search: Option<String>,
+    /// Start on this dataset's task table (`TSCOPE_DATASET`), or with the 打开 HuggingFace 数据集
+    /// dialog showing this name typed (`TSCOPE_OPEN`): screenshots.
+    pub start_dataset: Option<String>,
+    pub start_open: Option<String>,
     /// `TSCOPE_REPORT`: when the process started, and where to write the milliseconds to the
     /// first render of the window.
     pub report: Option<(std::time::Instant, PathBuf)>,
@@ -101,6 +136,21 @@ pub struct AppView {
     pub hit_cursor: usize,
     searching: Option<Task<()>>,
     filtering: Option<Task<()>>,
+    /// Datasets in the index: (name, trajectories, tasks).
+    pub datasets: Vec<(String, usize, usize)>,
+    /// The dataset whose tasks are shown, the tab, and the table.
+    pub dataset: Option<String>,
+    pub task_tab: tscope_service::tasks::Verdict,
+    pub task_table: Option<tscope_service::tasks::TaskTable>,
+    loading_tasks: Option<Task<()>>,
+    /// The dialog, while it is open.
+    pub opening: Option<Opening>,
+    ds_input: Entity<InputState>,
+    getting: Option<Task<()>>,
+    /// Shared with the download thread: (file, bytes so far, its size).
+    get_progress: std::sync::Arc<std::sync::Mutex<(String, u64, u64)>>,
+    /// Open this dataset's tasks once the index has it.
+    open_when_indexed: Option<String>,
 }
 
 const POLL: Duration = Duration::from_millis(100);
@@ -143,6 +193,19 @@ impl AppView {
             _ => {}
         })
         .detach();
+        let ds_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("组织/名字，比如 SWE-Gym/OpenHands-Sampled-Trajectories")
+        });
+        cx.subscribe_in(&ds_input, window, |this, _, ev: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = ev {
+                match this.opening {
+                    Some(Opening::Listed { .. }) => this.get_dataset(window, cx),
+                    Some(Opening::Typing | Opening::Failed(_)) => this.list_dataset(cx),
+                    _ => {}
+                }
+            }
+        })
+        .detach();
         let mut v = AppView {
             o,
             dark,
@@ -160,6 +223,16 @@ impl AppView {
             kept: None,
             kept_stale: true,
             filtering: None,
+            datasets: Vec::new(),
+            dataset: None,
+            task_tab: tscope_service::tasks::Verdict::All,
+            task_table: None,
+            loading_tasks: None,
+            opening: None,
+            ds_input,
+            getting: None,
+            get_progress: Default::default(),
+            open_when_indexed: None,
             found_every: Vec::new(),
             cursor: 0,
             keyed: false,
@@ -187,6 +260,14 @@ impl AppView {
             v.enter_sessions(window, cx);
             v.search(&q, cx);
         }
+        if let Some(d) = v.o.start_dataset.clone().filter(|_| !first) {
+            v.show_tasks(&d, cx);
+        }
+        if let Some(name) = v.o.start_open.clone() {
+            v.enter_datasets(window, cx);
+            v.open_dialog(window, cx);
+            v.ds_input.update(cx, |s, cx| s.set_value(name, window, cx));
+        }
         v
     }
 
@@ -211,6 +292,21 @@ impl AppView {
         if finished && !self.job_state.finished {
             self.job_state = st;
             self.load_recent(cx);
+            if let Some(name) = self.open_when_indexed.take() {
+                self.datasets = tscope_service::tasks::datasets_at(&self.o.data).unwrap_or_default();
+                if self.datasets.iter().any(|d| d.0 == name) {
+                    self.opening = None;
+                    self.show_tasks(&name, cx);
+                } else if self.job.again() {
+                    // The pass that was running had already gone past the datasets folder.
+                    self.open_when_indexed = Some(name);
+                    self.job_state = self.job.state();
+                    cx.notify();
+                    return false;
+                } else {
+                    self.opening = Some(Opening::Failed("导入了，但索引里没有找到它".into()));
+                }
+            }
             cx.notify();
         } else if changed {
             self.job_state = st;
@@ -349,6 +445,161 @@ impl AppView {
         cx.notify();
     }
 
+    /// The datasets page.
+    pub fn enter_datasets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.screen = Screen::Datasets;
+        self.datasets = tscope_service::tasks::datasets_at(&self.o.data).unwrap_or_default();
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// A dataset's task table, worked out off the main thread.
+    pub fn show_tasks(&mut self, name: &str, cx: &mut Context<Self>) {
+        if self.dataset.as_deref() != Some(name) {
+            self.task_table = None;
+            self.task_tab = tscope_service::tasks::Verdict::All;
+        }
+        self.dataset = Some(name.to_string());
+        self.screen = Screen::Tasks;
+        let (data, name, tab) = (self.o.data.clone(), name.to_string(), self.task_tab);
+        let work = cx.background_spawn(async move { tscope_service::tasks::tasks_at(&data, &name, tab) });
+        self.loading_tasks = Some(cx.spawn(async move |this, cx| {
+            let r = work.await;
+            let _ = this.update(cx, |v, cx| {
+                match r {
+                    Ok(t) => v.task_table = Some(t),
+                    Err(e) => v.notice = Some(format!("读不了题目表：{e:#}")),
+                }
+                v.loading_tasks = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Whether the task table is still being worked out (tests wait for it).
+    pub fn is_loading_tasks(&self) -> bool {
+        self.loading_tasks.is_some()
+    }
+
+    pub fn set_task_tab(&mut self, tab: tscope_service::tasks::Verdict, cx: &mut Context<Self>) {
+        self.task_tab = tab;
+        if let Some(name) = self.dataset.clone() {
+            self.show_tasks(&name, cx);
+        }
+    }
+
+    /// Open the 打开 HuggingFace 数据集 dialog.
+    pub fn open_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.opening = Some(Opening::Typing);
+        self.ds_input.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
+    pub fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A download keeps going in the background only while the dialog shows it.
+        self.getting = None;
+        self.opening = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Ask the Hub what the typed dataset holds.
+    pub fn list_dataset(&mut self, cx: &mut Context<Self>) {
+        let name = self.ds_input.read(cx).value().trim().to_string();
+        if !name.contains('/') {
+            self.opening = Some(Opening::Failed("写成 组织/名字".into()));
+            cx.notify();
+            return;
+        }
+        self.opening = Some(Opening::Listing);
+        let data = self.o.data.clone();
+        let asked = name.clone();
+        let work = cx.background_spawn(async move {
+            let hub = tscope_service::remote::Hub::from_env();
+            hub.manifest(&asked, "main").map(|m| {
+                let d = tscope_service::remote::dir(&data, &asked);
+                let missing: u64 = m
+                    .files
+                    .iter()
+                    .map(|f| {
+                        f.size.saturating_sub(std::fs::metadata(d.join(&f.path)).map_or(0, |x| x.len()).min(f.size))
+                    })
+                    .sum();
+                (m.files.len(), m.bytes(), missing)
+            })
+        });
+        self.getting = Some(cx.spawn(async move |this, cx| {
+            let r = work.await;
+            let _ = this.update(cx, |v, cx| {
+                v.opening = Some(match r {
+                    Ok((files, bytes, missing)) => Opening::Listed { name, files, bytes, missing },
+                    Err(e) => Opening::Failed(format!("{e:#}")),
+                });
+                v.getting = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Download what is missing, import, and index; then show the tasks.
+    pub fn get_dataset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Opening::Listed { name, .. }) = self.opening.clone() else { return };
+        self.opening = Some(Opening::Getting { name: name.clone(), file: String::new(), have: 0, size: 0 });
+        let (data, asked, progress) = (self.o.data.clone(), name.clone(), self.get_progress.clone());
+        let work = cx.background_spawn(async move {
+            let hub = tscope_service::remote::Hub::from_env();
+            tscope_service::remote::get(&data, &hub, &asked, "main", None, &mut |_, _| true, &mut |f, have, size| {
+                if let Ok(mut p) = progress.lock() {
+                    *p = (f.to_string(), have, size);
+                }
+            })
+        });
+        // Show the download's progress while it lasts.
+        let progress = self.get_progress.clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(POLL).await;
+                let p = progress.lock().map(|p| p.clone()).unwrap_or_default();
+                let going = this.update(cx, |v, cx| {
+                    let Some(Opening::Getting { file, have, size, .. }) = &mut v.opening else { return false };
+                    (*file, *have, *size) = p;
+                    cx.notify();
+                    true
+                });
+                if !matches!(going, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+        self.getting = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = work.await;
+            let _ = this.update_in(cx, |v, window, cx| {
+                match result {
+                    Ok(tscope_service::remote::Got::Ready { .. }) => {
+                        v.opening = Some(Opening::Indexing { name: name.clone() });
+                        v.open_when_indexed = Some(name.clone());
+                        let source = tscope_service::datasets::source(&v.o.data);
+                        if v.job.state().sources.iter().any(|s| s.source.root == source.root) {
+                            v.job.again();
+                        } else {
+                            v.job.add(source);
+                        }
+                        v.job_state = v.job.state();
+                        v.watch_job(window, cx);
+                    }
+                    Ok(tscope_service::remote::Got::Declined) => v.opening = None,
+                    Err(e) => v.opening = Some(Opening::Failed(format!("{e:#}"))),
+                }
+                v.getting = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     /// The page that searches every session, with the keys in its box.
     pub fn enter_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.screen = Screen::Sessions;
@@ -433,7 +684,11 @@ impl AppView {
     /// Back from the reader: to the page it was opened from.
     fn back_from_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.save_place(cx);
-        if self.back_to == Screen::Sessions {
+        if self.back_to == Screen::Tasks {
+            self.screen = Screen::Tasks;
+            window.focus(&self.focus, cx);
+            cx.notify();
+        } else if self.back_to == Screen::Sessions {
             self.screen = Screen::Sessions;
             self.query.update(cx, |s, cx| s.focus(window, cx));
             cx.notify();
@@ -474,7 +729,10 @@ impl AppView {
             r
         });
         self.reader = Some(reader);
-        self.back_to = if self.screen == Screen::Sessions { Screen::Sessions } else { Screen::Home };
+        self.back_to = match self.screen {
+            Screen::Sessions | Screen::Tasks => self.screen,
+            _ => Screen::Home,
+        };
         self.screen = Screen::Reader;
         self.notice = None;
         cx.notify();
@@ -485,7 +743,17 @@ impl AppView {
     }
 
     pub fn press(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.opening.is_some() {
+            // The dialog has the keys: Esc closes it, the rest go to its box.
+            if key == "escape" {
+                self.close_dialog(window, cx);
+                return true;
+            }
+            return false;
+        }
         match (self.screen, key) {
+            (Screen::Tasks, "backspace" | "escape") => self.enter_datasets(window, cx),
+            (Screen::Datasets, "escape") => self.enter_home(window, cx),
             (Screen::First, "enter") => self.enter_home(window, cx),
             (Screen::Home, "j" | "down") => {
                 self.cursor =
@@ -697,12 +965,17 @@ impl AppView {
                                 button("enter", "进入主页", true, p)
                                     .on_click(cx.listener(|this, _, window, cx| this.enter_home(window, cx))),
                             )
-                            // Datasets come in M3.
                             .child(
                                 div()
+                                    .id("first-open-ds")
+                                    .cursor_pointer()
                                     .text_size(px(14.5))
-                                    .text_color(p.faint)
-                                    .child("打开 HuggingFace 数据集（还没做）"),
+                                    .text_color(p.accent)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.enter_datasets(window, cx);
+                                        this.open_dialog(window, cx);
+                                    }))
+                                    .child("打开 HuggingFace 数据集"),
                             ),
                     ),
             ),
@@ -760,7 +1033,16 @@ impl AppView {
                 item("nav-sessions", IconName::Inbox, "会话", self.screen == Screen::Sessions, true)
                     .on_click(cx.listener(|this, _, window, cx| this.enter_sessions(window, cx))),
             )
-            .child(item("nav-data", IconName::Folder, "数据集", false, false))
+            .child(
+                item(
+                    "nav-data",
+                    IconName::Folder,
+                    "数据集",
+                    matches!(self.screen, Screen::Datasets | Screen::Tasks),
+                    true,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.enter_datasets(window, cx))),
+            )
             .child(item("nav-stats", IconName::ChartPie, "统计", false, false))
             .child(div().flex_1())
             .child(item("nav-settings", IconName::Settings, "设置", false, false))
@@ -922,9 +1204,46 @@ impl AppView {
             .flex()
             .flex_col()
             .gap(px(40.))
-            .child(div().flex().flex_col().gap(px(6.)).child(section_label("数据集", p)).child(
-                div().py(px(8.)).text_size(px(14.)).text_color(p.faint).child("打开 HuggingFace 数据集（还没做）"),
-            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(section_label("数据集", p))
+                    .children(tscope_service::datasets::listed(&self.o.data).into_iter().take(4).enumerate().map(
+                        |(i, d)| {
+                            let name = d.name.clone();
+                            div()
+                                .id(("home-ds", i))
+                                .cursor_pointer()
+                                .py(px(6.))
+                                .flex()
+                                .flex_col()
+                                .hover(|s| s.text_color(p.accent))
+                                .on_click(cx.listener(move |this, _, _, cx| this.show_tasks(&name, cx)))
+                                .child(div().truncate().text_size(px(14.5)).child(d.name.clone()))
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .text_color(p.faint)
+                                        .child(format!("{} 条轨迹", d.trajectories)),
+                                )
+                        },
+                    ))
+                    .child(
+                        div()
+                            .id("home-open-ds")
+                            .cursor_pointer()
+                            .py(px(8.))
+                            .text_size(px(14.))
+                            .text_color(p.accent)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.enter_datasets(window, cx);
+                                this.open_dialog(window, cx);
+                            }))
+                            .child("打开 HuggingFace 数据集"),
+                    ),
+            )
             .child(div().flex().flex_col().gap(px(12.)).child(section_label("这一周", p)).child(week));
         div().flex_1().min_h_0().flex().justify_center().child(
             Self::column(1120.)
@@ -1150,6 +1469,229 @@ impl AppView {
     }
 }
 
+impl AppView {
+    /// 数据集 (board Data-open, behind its dialog): the datasets imported, and the way to open
+    /// one from the Hub.
+    fn datasets_page(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        let listed = tscope_service::datasets::listed(&self.o.data);
+        let head = div()
+            .flex()
+            .items_end()
+            .gap(px(16.))
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(24.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .line_height(relative(1.3))
+                    .child("数据集"),
+            )
+            .when(!listed.is_empty(), |d| {
+                d.child(
+                    button("open-ds", "打开 HuggingFace 数据集", false, p)
+                        .on_click(cx.listener(|this, _, window, cx| this.open_dialog(window, cx))),
+                )
+            });
+        let body = if listed.is_empty() {
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(16.))
+                .py(px(48.))
+                .border_t_1()
+                .border_color(p.line)
+                .child(div().text_color(p.muted).child("还没有打开过数据集。"))
+                .child(
+                    button("open-ds-empty", "打开 HuggingFace 数据集", true, p)
+                        .on_click(cx.listener(|this, _, window, cx| this.open_dialog(window, cx))),
+                )
+        } else {
+            div().flex().flex_col().children(listed.into_iter().enumerate().map(|(i, d)| {
+                let name = d.name.clone();
+                let sub = format!("{} 行 · {} 条轨迹 · 预设 {}", d.rows, d.trajectories, d.preset);
+                list_row(("ds", i), None, &d.name, &sub, "", false, false, p, &self.o.theme)
+                    .on_click(cx.listener(move |this, _, _, cx| this.show_tasks(&name, cx)))
+            }))
+        };
+        div().flex_1().min_h_0().flex().justify_center().child(Self::column(1080.).gap(px(28.)).child(head).child(body))
+    }
+
+    /// One dataset's tasks (board Data-tasks): tabs by verdict, a table of tasks.
+    fn tasks_page(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        use tscope_service::tasks::Verdict;
+        let name = self.dataset.clone().unwrap_or_default();
+        let mut col = Self::column(1080.).gap(px(28.));
+        let Some(t) = self.task_table.clone() else {
+            return div().flex_1().min_h_0().flex().justify_center().child(
+                col.child(div().text_size(px(24.)).font_weight(FontWeight::SEMIBOLD).child(name))
+                    .child(div().text_color(p.faint).child("正在整理题目……")),
+            );
+        };
+        let mut sub = format!("{} 道题", t.tasks);
+        match t.per_task {
+            Some(k) => sub += &format!("，每题 {k} 条采样"),
+            None => sub += &format!("，{} 条采样", t.trajectories),
+        }
+        col = col.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div().text_size(px(24.)).font_weight(FontWeight::SEMIBOLD).line_height(relative(1.3)).child(name),
+                )
+                .child(div().text_color(p.muted).child(sub)),
+        );
+        let tabs =
+            div().flex().gap(px(4.)).children(Verdict::TABS.iter().zip(t.counts).enumerate().map(|(i, (v, n))| {
+                let (v, on) = (*v, *v == self.task_tab);
+                div()
+                    .id(("tab", i))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(36.))
+                    .px(px(14.))
+                    .rounded(px(8.))
+                    .text_size(px(14.5))
+                    .when(on, |d| d.bg(p.sel).text_color(p.ink).font_weight(FontWeight::MEDIUM))
+                    .when(!on, |d| d.text_color(p.muted).hover(|s| s.text_color(p.ink)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_task_tab(v, cx)))
+                    .child(v.text())
+                    .child(div().text_size(px(13.)).text_color(p.faint).child(n.to_string()))
+            }));
+        let cell =
+            |w: f32, right: bool| div().flex_none().w(relative(w)).px(px(14.)).when(right, |d| d.flex().justify_end());
+        let head = div()
+            .flex()
+            .py(px(10.))
+            .border_b_1()
+            .border_color(p.line)
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(p.faint)
+            .child(cell(0.52, false).child("题目"))
+            .child(cell(0.14, true).child("通过"))
+            .child(cell(0.14, true).child("平均步数"))
+            .child(cell(0.20, false).child("结束方式"));
+        let rows = t.rows.iter().enumerate().map(|(i, r)| {
+            let path = std::path::PathBuf::from(&r.first_path);
+            div()
+                .id(("task", i))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .py(px(13.))
+                .border_b_1()
+                .border_color(p.line)
+                .text_size(px(14.5))
+                .hover(|s| s.bg(p.sel))
+                .on_click(cx.listener(move |this, _, window, cx| this.open_session(&path, window, cx)))
+                .child(cell(0.52, false).child(div().truncate().child(r.task_id.clone())))
+                .child(cell(0.14, true).child(r.passed_text()))
+                .child(cell(0.14, true).child(format!("{:.0}", r.avg_steps)))
+                .child(cell(0.20, false).text_color(p.muted).child(div().truncate().child(r.ending_text())))
+        });
+        let empty = t.rows.is_empty().then(|| div().py(px(24.)).text_color(p.faint).child("这一类没有题"));
+        col = col.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(16.))
+                .child(tabs)
+                .child(div().flex().flex_col().child(head).children(rows).children(empty)),
+        );
+        div().flex_1().min_h_0().flex().justify_center().child(col)
+    }
+
+    /// The 打开 HuggingFace 数据集 dialog over the page (board Data-open).
+    fn dialog(&self, o: &Opening, p: Palette, cx: &mut Context<Self>) -> Div {
+        use tscope_service::remote::size_text;
+        let t = &self.o.theme;
+        let field = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(div().text_size(px(14.)).text_color(p.muted).child("数据集"))
+            .child(
+                div()
+                    .h(px(44.))
+                    .px(px(14.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(p.accent)
+                    .bg(p.card)
+                    .font_family(t.mono.clone())
+                    .child(div().flex_1().child(Input::new(&self.ds_input).appearance(false))),
+            );
+        let (text, primary): (Option<String>, Option<(&'static str, bool)>) = match o {
+            Opening::Typing => (None, Some(("查看", true))),
+            Opening::Listing => (Some("正在问 Hub 这个数据集有哪些文件……".into()), None),
+            Opening::Listed { files, bytes, missing, .. } if *missing == 0 => {
+                (Some(format!("{files} 个数据文件共 {}，已经都在本机。", size_text(*bytes))), Some(("打开", true)))
+            }
+            Opening::Listed { files, bytes, missing, .. } => (
+                Some(format!(
+                    "要下载 {}（{files} 个数据文件，共 {}），存到本机缓存。",
+                    size_text(*missing),
+                    size_text(*bytes)
+                )),
+                Some(("下载并打开", true)),
+            ),
+            Opening::Getting { file, have, size, .. } if *size > 0 => {
+                (Some(format!("正在下载 {file}：{} / {}", size_text(*have), size_text(*size))), None)
+            }
+            Opening::Getting { .. } => (Some("开始下载……".into()), None),
+            Opening::Indexing { .. } => (Some("下载好了，正在导入和建索引……".into()), None),
+            Opening::Failed(e) => (Some(e.clone()), Some(("再试一次", false))),
+        };
+        let failed = matches!(o, Opening::Failed(_));
+        let action = primary.map(|(label, primary)| {
+            button("dialog-go", label, primary, p).on_click(cx.listener(|this, _, window, cx| match this.opening {
+                Some(Opening::Listed { .. }) => this.get_dataset(window, cx),
+                _ => this.list_dataset(cx),
+            }))
+        });
+        let card = div()
+            .w(px(560.))
+            .p(px(28.))
+            .flex()
+            .flex_col()
+            .gap(px(20.))
+            .rounded(px(14.))
+            .bg(p.bg)
+            .border_1()
+            .border_color(p.line2)
+            .shadow_lg()
+            .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child("打开 HuggingFace 数据集"))
+            .child(field)
+            .children(text.map(|x| div().text_color(if failed { p.bad } else { p.ink }).child(x)))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(12.))
+                    .child(
+                        button("dialog-cancel", "取消", false, p)
+                            .on_click(cx.listener(|this, _, window, cx| this.close_dialog(window, cx))),
+                    )
+                    .children(action),
+            );
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui_kit::hsla(0., 0., 0., 0.25))
+            .child(card)
+    }
+}
+
 /// A small key cap.
 fn kbd(k: &'static str, p: Palette, t: &Theme) -> Div {
     div()
@@ -1269,17 +1811,22 @@ impl Render for AppView {
         let body = match self.screen {
             Screen::First => self.first_open(p, cx),
             Screen::Sessions => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.sessions(p, cx)),
+            Screen::Datasets => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.datasets_page(p, cx)),
+            Screen::Tasks => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.tasks_page(p, cx)),
             _ => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.home(p, cx)),
+        };
+        let body = match self.opening.clone() {
+            Some(o) => div().flex_1().min_h_0().flex().relative().child(body).child(self.dialog(&o, p, cx)),
+            None => body,
         };
         div()
             .track_focus(&self.focus)
             // On the search page the box has the keys; these are the page's before it sees them.
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                if this.screen == Screen::Sessions
-                    && let Some(k) = key_name(&ev.keystroke)
-                    && matches!(k.as_str(), "up" | "down" | "escape")
-                    && this.press(&k, window, cx)
-                {
+                let Some(k) = key_name(&ev.keystroke) else { return };
+                let page_key = this.screen == Screen::Sessions && matches!(k.as_str(), "up" | "down" | "escape");
+                let dialog_key = this.opening.is_some() && k == "escape";
+                if (page_key || dialog_key) && this.press(&k, window, cx) {
                     cx.stop_propagation();
                 }
             }))

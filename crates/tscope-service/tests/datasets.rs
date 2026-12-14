@@ -141,3 +141,43 @@ fn parquet_rows_with_nested_and_json_string_columns() {
         }
     }
 }
+
+/// 05 M3-3: the task table's numbers against ones worked out by hand from the synthetic rows.
+#[test]
+fn task_table_matches_a_hand_count() {
+    use tscope_service::tasks::{Verdict, tasks};
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("index");
+    let all = fixtures_gen::dataset_rows();
+    for (preset, rows) in &all {
+        import(&data, &jsonl(dir.path(), &preset.replace('/', "_"), rows), None, Some(preset)).unwrap();
+    }
+    index(&data);
+    let store = open_store_reader(&data).unwrap();
+    let q = Query::open(&store).unwrap();
+
+    // CodeScout: the pass line is 3. demo__list-1: rewards 3.0 and 1.5 → 1 of 2, mixed;
+    // demo__list-2: 0 and 0 → none of 2, all failed. Each sample made 2 calls.
+    let t = tasks(&q, "OpenHands/CodeScout_Training_Rollouts", Verdict::All).unwrap();
+    assert_eq!((t.tasks, t.trajectories, t.per_task), (2, 4, Some(2)));
+    let rows: Vec<(&str, usize, usize, Verdict, f64)> =
+        t.rows.iter().map(|r| (r.task_id.as_str(), r.passed, r.evaluated, r.verdict, r.avg_steps)).collect();
+    assert_eq!(rows, [("demo__list-1", 1, 2, Verdict::Mixed, 2.0), ("demo__list-2", 0, 2, Verdict::AllFailed, 2.0)]);
+    assert_eq!(t.counts, [2, 1, 0, 1, 0]);
+
+    // SWE-Gym: resolved, not resolved, no verdict — one task each.
+    let t = tasks(&q, "SWE-Gym/OpenHands-Sampled-Trajectories", Verdict::All).unwrap();
+    assert_eq!(t.counts, [3, 0, 1, 1, 1]);
+    let texts: Vec<String> = t.rows.iter().map(|r| r.passed_text()).collect();
+    assert_eq!(texts, ["1 / 1", "0 / 1", "未评测"]);
+    let only = tasks(&q, "SWE-Gym/OpenHands-Sampled-Trajectories", Verdict::NotEvaluated).unwrap();
+    assert_eq!(only.rows.iter().map(|r| r.task_id.as_str()).collect::<Vec<_>>(), ["demo__dur-3"]);
+
+    // OpenR1: one problem, three answers: right, wrong, not checked → 1 of 2 evaluated.
+    let t = tasks(&q, "open-r1/OpenR1-Math-220k", Verdict::All).unwrap();
+    assert_eq!((t.rows[0].samples, t.rows[0].evaluated, t.rows[0].passed), (3, 2, 1));
+    // SWE-agent: the run ended on its cost limit.
+    let t = tasks(&q, "nebius/SWE-agent-trajectories", Verdict::All).unwrap();
+    assert_eq!(t.rows[0].ending_text(), "花费用尽");
+    assert_eq!(tscope_service::tasks::datasets(&q).unwrap().len(), 5);
+}
