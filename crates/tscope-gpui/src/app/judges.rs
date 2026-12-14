@@ -16,6 +16,12 @@ impl AppView {
     /// The 判定列 page; what can be sent depends on the settings at the time.
     pub fn enter_judges(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let _ = window;
+        // A plan, a send box or a run going on stays (a click on 判定列 must not start another).
+        if self.judges.as_ref().is_some_and(|p| p.stage != Stage::Idle) {
+            self.screen = Screen::Judges;
+            cx.notify();
+            return;
+        }
         let settings = self.o.llm.as_ref().and_then(|e| Settings::load(&e.config).ok()).filter(Settings::ready);
         let at = self.judges.as_ref().map_or(0, |j| j.at);
         let mut page = JudgePage::open(&self.o.data, settings);
@@ -124,10 +130,8 @@ impl AppView {
                 .when(on, |d| d.bg(p.sel).font_weight(FontWeight::MEDIUM))
                 .when(!on, |d| d.text_color(p.muted).hover(|s| s.text_color(p.ink)))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(pg) = &mut this.judges
-                        && pg.stage == Stage::Idle
-                    {
-                        pg.at = i;
+                    if let Some(pg) = &mut this.judges {
+                        pg.select(i);
                         cx.notify();
                     }
                 }))

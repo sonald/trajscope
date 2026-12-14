@@ -122,6 +122,12 @@ fn the_judges_page(cx: &mut TestAppContext) {
     assert!(v.send.as_ref().unwrap().to.ends_with("claude-opus-5-5"));
     cx.simulate_keystrokes("h");
     assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Judges, "the send box is modal");
+    // A click elsewhere and back on 判定列 finds the same send box, not a new idle page.
+    app.update_in(cx, |v, window, cx| {
+        v.enter_home(window, cx);
+        v.enter_judges(window, cx);
+    });
+    assert_eq!(vm(cx).stage, Stage::Confirm);
     cx.simulate_keystrokes("escape");
     assert_eq!(vm(cx).stage, Stage::Idle);
     assert!(stub.0.lock().unwrap().is_empty());

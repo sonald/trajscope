@@ -25,8 +25,13 @@ use tscope_store::labels::Labels;
 
 use crate::llm::{Keys, Settings};
 
-/// Room for one answer: a verdict and a sentence or two.
-const MAX_OUTPUT: u64 = 1024;
+/// Room for one answer: a verdict and a sentence or two, and the model's thinking, which
+/// counts against it (it cannot be turned off on every model).
+const MAX_OUTPUT: u64 = 4096;
+
+/// This many answers cut off in a row stop a run: the room is too small for this model, and
+/// the rest would be paid for and come back 没判定 too.
+const CUT_OFF_STOP: usize = 3;
 
 /// The provider as a judge uses it: short answers.
 pub fn provider(s: &Settings) -> Provider {
@@ -87,6 +92,16 @@ pub fn get(data: &Path, name: &str) -> Result<Judge> {
 /// The calibration set: trajectories with exactly one of the judge's two codes on the whole
 /// trajectory (one with both is left out: people did not agree).
 pub fn trial_targets(data: &Path, j: &Judge) -> Result<Vec<Target>> {
+    // Where the file is now (the label keeps where it was when labelled).
+    let now_at: HashMap<u64, String> = match crate::index::open_store_reader(data) {
+        Ok(store) => store.all_trajectories()?.into_iter().map(|t| (t.traj_id, t.path)).collect(),
+        Err(_) => HashMap::new(),
+    };
+    labelled(data, j, &now_at)
+}
+
+/// The calibration set, with paths from `now_at` where it has them.
+fn labelled(data: &Path, j: &Judge, now_at: &HashMap<u64, String>) -> Result<Vec<Target>> {
     let mut by: HashMap<u64, (String, bool, bool)> = HashMap::new();
     for l in Labels::read(data)?.list(None)?.into_iter().filter(|l| l.seq.is_none()) {
         let e = by.entry(l.traj).or_insert((l.path.clone(), false, false));
@@ -96,11 +111,6 @@ pub fn trial_targets(data: &Path, j: &Judge) -> Result<Vec<Target>> {
             e.2 = true;
         }
     }
-    // Where the file is now (the label keeps where it was when labelled).
-    let now_at: HashMap<u64, String> = match crate::index::open_store_reader(data) {
-        Ok(store) => store.all_trajectories()?.into_iter().map(|t| (t.traj_id, t.path)).collect(),
-        Err(_) => HashMap::new(),
-    };
     let mut out: Vec<Target> = by
         .into_iter()
         .filter(|(_, (_, y, n))| y != n)
@@ -304,6 +314,7 @@ pub fn run(
         stopped: None,
         calibration: None,
     };
+    let mut cut_off = 0;
     for (i, t) in targets.iter().enumerate() {
         if stop.load(Ordering::Relaxed) {
             out.stopped = Some(format!("停在第 {} 条，再运行会接着做", i + 1));
@@ -325,6 +336,7 @@ pub fn run(
                 } else {
                     match llm::ask(http, &p, &key, &mut cache, &job, &pieces, now()) {
                         Ok(a) => {
+                            cut_off = 0;
                             if !a.cached {
                                 out.sent += 1;
                                 out.cost += a.cost.unwrap_or(0.0);
@@ -339,10 +351,18 @@ pub fn run(
                             }
                         }
                         Err(e) => {
-                            let refused =
-                                matches!(e.downcast_ref::<Failed>(), Some(Failed::Refused(_) | Failed::CutOff));
+                            let failed = e.downcast_ref::<Failed>();
+                            let refused = matches!(failed, Some(Failed::Refused(_) | Failed::CutOff));
+                            cut_off = if matches!(failed, Some(Failed::CutOff)) { cut_off + 1 } else { 0 };
                             let msg = format!("{e:#}");
-                            (Verdict::Undecided, Vec::new(), msg.clone(), None, (!refused).then_some(msg))
+                            let stop = if !refused {
+                                Some(msg.clone())
+                            } else if cut_off >= CUT_OFF_STOP {
+                                Some(format!("连着 {cut_off} 条回答都被截断（{msg}）"))
+                            } else {
+                                None
+                            };
+                            (Verdict::Undecided, Vec::new(), msg, None, stop)
                         }
                     }
                 }
@@ -424,9 +444,12 @@ pub struct Row {
 
 /// The trial set with its answers by `model` (the board's 试跑的 N 条 table).
 pub fn trial_rows(data: &Path, j: &Judge, model: &str) -> Result<Vec<Row>> {
-    let judges = Judges::read(data)?;
+    rows_for(&Judges::read(data)?, j, model, trial_targets(data, j)?)
+}
+
+fn rows_for(judges: &Judges, j: &Judge, model: &str, targets: Vec<Target>) -> Result<Vec<Row>> {
     let mut out = Vec::new();
-    for t in trial_targets(data, j)? {
+    for t in targets {
         let v = judges.verdict(&j.name, t.traj, model, PROMPT_VERSION)?;
         let verdict = v.as_ref().and_then(|v| Verdict::from_code(&v.verdict));
         let agree = match (t.human, verdict) {
@@ -602,6 +625,9 @@ pub struct JudgePage {
     stop: std::sync::Arc<AtomicBool>,
     /// traj_id → (title, path) from the index.
     titles: HashMap<u64, (String, String)>,
+    /// What the open judge shows, read when it opens, changes or a run ends (not per frame).
+    trial: Vec<Row>,
+    answers: Vec<tscope_store::judges::Verdict>,
 }
 
 impl JudgePage {
@@ -621,6 +647,8 @@ impl JudgePage {
             progress: Default::default(),
             stop: Default::default(),
             titles: HashMap::new(),
+            trial: Vec::new(),
+            answers: Vec::new(),
         };
         p.reload();
         p
@@ -636,6 +664,28 @@ impl JudgePage {
                 all.into_iter().map(|t| (t.traj_id, (t.title.clone().unwrap_or_default(), t.path.clone()))).collect()
             })
             .unwrap_or_default();
+        self.refresh();
+    }
+
+    /// Read the open judge's trial set and answers.
+    fn refresh(&mut self) {
+        (self.trial, self.answers) = (Vec::new(), Vec::new());
+        let (Some(j), Some(model)) = (self.judge().cloned(), self.shown_model()) else { return };
+        let Ok(judges) = Judges::read(&self.data) else { return };
+        let now_at: HashMap<u64, String> = self.titles.iter().map(|(k, v)| (*k, v.1.clone())).collect();
+        let targets = labelled(&self.data, &j, &now_at).unwrap_or_default();
+        self.trial = rows_for(&judges, &j, &model, targets).unwrap_or_default();
+        self.answers = judges
+            .verdicts(&j.name)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|v| v.model == model && v.prompt_version == PROMPT_VERSION)
+            .collect();
+    }
+
+    /// The model whose answers are shown: the one set now, else the one the trial was with.
+    fn shown_model(&self) -> Option<String> {
+        self.model().or_else(|| self.judge().and_then(|j| j.calibration.as_ref().map(|c| c.model.clone())))
     }
 
     pub fn judge(&self) -> Option<&Judge> {
@@ -688,15 +738,11 @@ impl JudgePage {
             },
             Stage::Idle => match k {
                 "j" | "down" if self.at + 1 < self.judges.len() => {
-                    self.at += 1;
-                    self.last = None;
-                    self.failed = None;
+                    self.select(self.at + 1);
                     true
                 }
                 "k" | "up" if self.at > 0 => {
-                    self.at -= 1;
-                    self.last = None;
-                    self.failed = None;
+                    self.select(self.at - 1);
                     true
                 }
                 "j" | "down" | "k" | "up" => true,
@@ -717,6 +763,17 @@ impl JudgePage {
                 _ => false,
             },
         }
+    }
+
+    /// Open another judge.
+    pub fn select(&mut self, at: usize) {
+        if self.stage != Stage::Idle || at >= self.judges.len() {
+            return;
+        }
+        self.at = at;
+        self.last = None;
+        self.failed = None;
+        self.refresh();
     }
 
     /// Plan the next step (off the key path).
@@ -797,27 +854,14 @@ impl JudgePage {
         }
     }
 
-    fn rows(&self, j: &Judge, model: &str) -> Vec<Row> {
+    fn rows(&self) -> Vec<Row> {
         match self.tab {
-            Tab::Trial | Tab::Disagree => {
-                let rows = trial_rows(&self.data, j, model).unwrap_or_default();
-                if self.tab == Tab::Disagree {
-                    rows.into_iter().filter(|r| r.agree == Some(false)).collect()
-                } else {
-                    rows
-                }
-            }
+            Tab::Trial => self.trial.clone(),
+            Tab::Disagree => self.trial.iter().filter(|r| r.agree == Some(false)).cloned().collect(),
             Tab::All => {
-                let human: HashMap<u64, bool> = trial_targets(&self.data, j)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter_map(|t| Some((t.traj, t.human?)))
-                    .collect();
-                Judges::read(&self.data)
-                    .and_then(|x| x.verdicts(&j.name))
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|v| v.model == model && v.prompt_version == PROMPT_VERSION)
+                let human: HashMap<u64, bool> = self.trial.iter().filter_map(|r| Some((r.traj, r.human?))).collect();
+                self.answers
+                    .iter()
                     .map(|v| {
                         let verdict = Verdict::from_code(&v.verdict).unwrap_or(Verdict::Undecided);
                         let h = human.get(&v.traj).copied();
@@ -829,11 +873,11 @@ impl JudgePage {
                         };
                         Row {
                             traj: v.traj,
-                            path: v.path,
+                            path: v.path.clone(),
                             human: h,
                             answer: verdict.text().into(),
-                            seqs: v.seqs,
-                            why: v.why,
+                            seqs: v.seqs.clone(),
+                            why: v.why.clone(),
                             agree,
                         }
                     })
@@ -843,7 +887,7 @@ impl JudgePage {
     }
 
     pub fn vm(&self) -> JudgeVm {
-        let model = self.model().or_else(|| self.judge().and_then(|j| j.calibration.as_ref().map(|c| c.model.clone())));
+        let model = self.shown_model();
         let mut vm = JudgeVm {
             judges: self
                 .judges
@@ -875,14 +919,7 @@ impl JudgePage {
             Purpose::Trial => "试跑".to_string(),
             Purpose::All => "对全部运行".to_string(),
         });
-        let m = model.unwrap_or_default();
-        let trial = trial_rows(&self.data, j, &m).unwrap_or_default();
-        let answers: Vec<_> = Judges::read(&self.data)
-            .and_then(|x| x.verdicts(&j.name))
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|v| v.model == m && v.prompt_version == PROMPT_VERSION)
-            .collect();
+        let (trial, answers) = (&self.trial, &self.answers);
         let count = |v: Verdict| answers.iter().filter(|x| x.verdict == v.code()).count();
         vm.counts = [Verdict::Yes, Verdict::No, Verdict::Unsure, Verdict::Undecided]
             .iter()
@@ -901,7 +938,7 @@ impl JudgePage {
             None => "",
         };
         vm.rows = self
-            .rows(j, &m)
+            .rows()
             .into_iter()
             .take(500)
             .map(|r| {

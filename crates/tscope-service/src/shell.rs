@@ -281,6 +281,11 @@ impl Shell {
 
     /// The 判定列 page; what can be sent depends on the LLM settings at the time.
     pub fn enter_judges(&mut self) {
+        // A plan, a send box or a run going on stays (coming back must not start another).
+        if self.judges.as_ref().is_some_and(|p| p.stage != crate::judge::Stage::Idle) {
+            self.screen = Screen::Judges;
+            return;
+        }
         let settings = self
             .llm
             .as_ref()

@@ -338,3 +338,35 @@ fn the_judges_page_in_the_shell() {
     assert_eq!(sh.vm()["page"]["tab"], "all");
     assert_eq!(stub.n(), 10);
 }
+
+/// Every answer cut off at max_tokens: the run stops after three, not after paying for all.
+#[test]
+fn answers_cut_off_stop_the_run() {
+    struct Cut(Mutex<usize>);
+    impl Http for Cut {
+        fn post(&self, _url: &str, _h: &[(&str, String)], _b: &Value) -> Result<(u16, Value)> {
+            *self.0.lock().unwrap() += 1;
+            Ok((
+                200,
+                json!({"model": "claude-opus-5-5", "stop_reason": "max_tokens", "content": [{"type": "text", "text": "{\"claims\": ["}], "usage": {"input_tokens": 10, "output_tokens": 4096}}),
+            ))
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (data, ids) = setup(dir.path());
+    for i in 0..5 {
+        label(&data, &ids, &format!("EDIT_TESTS {i}"), "fail");
+        label(&data, &ids, &format!("plain {i}"), "pass");
+    }
+    let keys = MemoryKeys::default();
+    let s = settings(&keys);
+    let j = judge::new(&data, "改测试", "改过测试吗？", "fail", "pass").unwrap();
+    let trial = judge::trial_targets(&data, &j).unwrap();
+    let cut = Cut(Mutex::new(0));
+    let d =
+        judge::run(&cut, &keys, &s, &data, &j, Purpose::Trial, &trial, &|_, _| {}, &AtomicBool::new(false)).unwrap();
+    assert_eq!(*cut.0.lock().unwrap(), 3);
+    assert_eq!(d.undecided, 3);
+    assert!(d.stopped.unwrap().contains("连着 3 条回答都被截断"));
+    assert!(d.calibration.is_none(), "a trial cut short is not a calibration");
+}
