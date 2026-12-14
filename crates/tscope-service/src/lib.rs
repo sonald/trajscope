@@ -7,6 +7,7 @@ pub mod detail;
 pub mod dump;
 pub mod filter;
 pub mod find;
+pub mod flags;
 pub mod follow;
 pub mod group;
 pub mod home;

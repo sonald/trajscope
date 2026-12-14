@@ -332,7 +332,7 @@ function reader(frame: Frame, area: Rect, ui: Ui, st: Styles) {
       convo(frame, rest, ui, st)
       break
     case "overview":
-      overview(frame, rest, p.content, st)
+      overview(frame, rest, p.content, st, p.flags ?? [])
       break
     case "changes":
     case "timeline":
@@ -379,7 +379,7 @@ function convo(frame: Frame, r: Rect, ui: Ui, st: Styles) {
   if (d.hidden_lines && y < r.y + r.rows) put(frame, x, y++, `… 中间还有 ${d.hidden_lines} 行`, w, st.muted)
 }
 
-function overview(frame: Frame, r: Rect, o: Json, st: Styles) {
+function overview(frame: Frame, r: Rect, o: Json, st: Styles, flags: Json[]) {
   if (!o) return
   let y = r.y
   put(frame, r.x, y++, o.result, r.columns, st.bold)
@@ -397,6 +397,14 @@ function overview(frame: Frame, r: Rect, o: Json, st: Styles) {
       if (y >= r.y + r.rows - 3) break
       put(frame, r.x, y, m.label, 10, m.minor ? st.muted : st.bad)
       line(frame, { ...r, x: r.x + 10, columns: r.columns - 10 }, y++, m.detail, m.at, st)
+    }
+    y++
+  }
+  if (flags.length && y < r.y + r.rows - 2) {
+    put(frame, r.x, y++, "规则检测到的", r.columns, st.muted)
+    for (const f of flags) {
+      if (y >= r.y + r.rows - 3) break
+      line(frame, r, y++, f.detail ? `${f.title}：${f.detail}` : f.title, f.at, st)
     }
     y++
   }

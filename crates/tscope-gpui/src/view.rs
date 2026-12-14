@@ -33,6 +33,8 @@ pub struct ReaderView {
     detail: Option<(usize, StepVm, Result<StepDetail, String>)>,
     raw: Option<Result<RawView, String>>,
     overview: Option<Rc<tscope_service::overview::Overview>>,
+    /// The detector rules' hits, worked out with the 概览 (05 M5-2).
+    flags: Rc<Vec<tscope_service::flags::Flag>>,
     /// The 改动 page, read back from the files: kept while the same session (and the same
     /// number of events) is shown.
     changes: Option<(String, usize, Rc<tscope_service::changes::Changes>)>,
@@ -184,6 +186,7 @@ impl ReaderView {
             detail: None,
             raw: None,
             overview: None,
+            flags: Rc::new(Vec::new()),
             changes: None,
             card: None,
             outline: Rc::new(Vec::new()),
@@ -520,6 +523,9 @@ impl ReaderView {
             Page::Convo | Page::Overview | Page::Changes | Page::Timeline => None,
         };
         self.overview = (self.nav.page == Page::Overview).then(|| Rc::new(self.nav.overview()));
+        if self.nav.page == Page::Overview {
+            self.flags = Rc::new(tscope_service::flags::flags(&self.nav.model, &self.nav.traj));
+        }
         self.card = self.nav.card();
         if self.nav.page == Page::Changes {
             let key = (self.nav.traj.path.clone(), self.nav.traj.events.len());
@@ -1661,7 +1667,43 @@ impl ReaderView {
                     .child(div().flex().gap(px(4.)).child(kbd("n", p)).child(kbd("p", p))),
                 moments,
                 "没有",
-            ));
+            ))
+            .when(!self.flags.is_empty(), |d| {
+                let rows: Vec<Stateful<Div>> = self
+                    .flags
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| {
+                        let seq = f.seq;
+                        let detail = if f.hit.detail.is_empty() {
+                            f.hit.title.to_string()
+                        } else {
+                            format!("{}：{}", f.hit.title, f.hit.detail)
+                        };
+                        div()
+                            .id(("flag", i))
+                            .flex()
+                            .items_center()
+                            .gap(px(14.))
+                            .min_h(px(48.))
+                            .border_b_1()
+                            .border_color(p.line)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(p.sel))
+                            .on_click(cx.listener(move |this, _, _, cx| this.open_at(seq, cx)))
+                            .child(div().flex_1().min_w_0().truncate().child(detail))
+                            .child(div().flex_none().text_size(px(13.5)).text_color(p.faint).child(f.at.clone()))
+                    })
+                    .collect();
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(label("规则检测到的（只说看到了什么，要你看证据）".into()))
+                        .child(div().flex().flex_col().children(rows)),
+                )
+            });
         let right_col = div()
             .flex_none()
             .w(px(380.))

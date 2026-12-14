@@ -117,6 +117,13 @@ enum Cmd {
         #[arg(long)]
         data: Option<PathBuf>,
     },
+    /// Run the detector rules on a session or a dataset sample (`hf:<dataset>#<row>`).
+    Detect {
+        file: PathBuf,
+        /// Only print which rules fired (no paths or words from the session).
+        #[arg(long)]
+        count: bool,
+    },
     /// Counts over the whole index (sessions, turns, tools, tokens, cost, this week).
     Stats {
         /// The 统计 page instead: week or month, by project and day, costliest sessions.
@@ -491,6 +498,25 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let q = tscope_query::Query::open_loaded(&store)?;
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
             print!("{}", tscope_service::stats::dump(&tscope_service::stats::stats(&q, now)?));
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Detect { file, count } => {
+            let file = match file.to_str().filter(|f| f.starts_with("hf:")) {
+                Some(loc) => {
+                    let data = tscope_service::index::default_root().context("找不到索引的目录")?;
+                    tscope_service::datasets::locate(&data, loc).with_context(|| format!("索引里没有 {loc}"))?
+                }
+                None => file,
+            };
+            let t = open(&file).with_context(|| format!("读不了 {}", file.display()))?;
+            let m = build(&t, &Rules::builtin(), &ReaderOpts::default());
+            let flags = tscope_service::flags::flags(&m, &t);
+            if count {
+                let ids: Vec<&str> = flags.iter().map(|f| f.hit.rule).collect();
+                println!("{}", if ids.is_empty() { "-".to_string() } else { ids.join(" ") });
+            } else {
+                print!("{}", tscope_service::flags::dump(&flags));
+            }
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Serve { stdio, utc_offset, data } => {

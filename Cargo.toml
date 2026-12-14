@@ -6,6 +6,7 @@ members = [
     "crates/tscope-adapters",
     "crates/tscope-store",
     "crates/tscope-query",
+    "crates/tscope-analysis",
     "crates/tscope-service",
     "crates/tscope-rpc",
     "crates/tscope-cli",
@@ -20,6 +21,7 @@ default-members = [
     "crates/tscope-adapters",
     "crates/tscope-store",
     "crates/tscope-query",
+    "crates/tscope-analysis",
     "crates/tscope-service",
     "crates/tscope-rpc",
     "crates/tscope-cli",
@@ -49,6 +51,7 @@ tscope-payload = { path = "crates/tscope-payload" }
 tscope-adapters = { path = "crates/tscope-adapters" }
 tscope-store = { path = "crates/tscope-store" }
 tscope-query = { path = "crates/tscope-query" }
+tscope-analysis = { path = "crates/tscope-analysis" }
 tscope-service = { path = "crates/tscope-service" }
 tscope-rpc = { path = "crates/tscope-rpc" }
 

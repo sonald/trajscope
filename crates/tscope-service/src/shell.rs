@@ -591,6 +591,9 @@ fn reader_vm(r: &ReaderNav) -> Value {
         "rows": rows.len(), "focus": focus, "focus_key": r.focus_key(), "selected": r.selected(),
         "detail": detail, "content": content,
         "card": r.card().map(|c| json!({"head": c.head, "verdict": c.verdict, "passed": c.passed, "detail": c.detail})),
+        "flags": if r.page == Page::Overview {
+            crate::flags::flags(&r.model, &r.traj).iter().map(|f| json!({"title": f.hit.title, "detail": f.hit.detail, "at": f.at, "rule": f.hit.rule})).collect::<Vec<_>>()
+        } else { Vec::new() },
         "search": {"on": r.searching, "query": r.query, "hits": hits, "at": at},
         "highlights": m.highlights.len(), "help": r.help,
     })

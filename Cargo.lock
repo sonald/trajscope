@@ -8776,6 +8776,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tscope-analysis"
+version = "0.1.0"
+dependencies = [
+ "fixtures-gen",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tscope-adapters",
+ "tscope-model",
+]
+
+[[package]]
 name = "tscope-cli"
 version = "0.1.0"
 dependencies = [
@@ -8866,6 +8879,7 @@ dependencies = [
  "tempfile",
  "toml 0.8.23",
  "tscope-adapters",
+ "tscope-analysis",
  "tscope-model",
  "tscope-payload",
  "tscope-query",
