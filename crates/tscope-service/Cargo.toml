@@ -21,6 +21,11 @@ serde_json.workspace = true
 regex.workspace = true
 toml = "0.8"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+keyring = { version = "4.2", optional = true }
+
+[features]
+# The system keychain for the LLM key (05 M5-5); the apps turn it on, tests do not.
+keyring = ["dep:keyring"]
 
 [dev-dependencies]
 insta.workspace = true

@@ -15,6 +15,7 @@ pub mod home;
 pub mod index;
 pub mod labels;
 pub mod lanes;
+pub mod llm;
 pub mod nav;
 pub mod overview;
 pub mod reader;

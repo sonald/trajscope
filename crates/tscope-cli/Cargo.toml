@@ -15,7 +15,8 @@ path = "src/main.rs"
 tscope-model.workspace = true
 tscope-adapters.workspace = true
 tscope-store.workspace = true
-tscope-service.workspace = true
+tscope-service = { workspace = true, features = ["keyring"] }
+tscope-analysis.workspace = true
 tscope-query.workspace = true
 tscope-rpc.workspace = true
 tscope-payload.workspace = true

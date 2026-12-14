@@ -108,6 +108,13 @@ enum Cmd {
         #[command(subcommand)]
         cmd: DatasetCmd,
     },
+    /// The LLM features (off by default): settings, the key, what a question would send, asking.
+    Llm {
+        #[command(subcommand)]
+        cmd: Option<LlmCmd>,
+        #[arg(long)]
+        data: Option<PathBuf>,
+    },
     /// Labels (标注): list them, add one, the codebook, export and import, the review queue.
     Labels {
         #[command(subcommand)]
@@ -177,6 +184,47 @@ enum Cmd {
         /// Session files, or directories to search.
         paths: Vec<PathBuf>,
     },
+}
+
+#[derive(Subcommand)]
+enum LlmCmd {
+    On,
+    Off,
+    /// Which service: `anthropic` (with --model), or `openai` with --url, --model, --context.
+    Use {
+        kind: String,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        url: Option<String>,
+        /// The model's context window in tokens (OpenAI-compatible services).
+        #[arg(long, default_value_t = 128_000)]
+        context: u64,
+        /// Dollars per million input and output tokens, when the service is not one this knows.
+        #[arg(long)]
+        price_in: Option<f64>,
+        #[arg(long)]
+        price_out: Option<f64>,
+    },
+    /// Put the API key in the system keychain (read from stdin), or take it out.
+    Key {
+        #[arg(long)]
+        delete: bool,
+    },
+    /// What asking QUESTION about FILE would send, to whom, for how much (sends nothing).
+    Plan {
+        file: PathBuf,
+        question: String,
+    },
+    /// Ask QUESTION about FILE. Shows what will be sent and asks first, unless --yes.
+    Ask {
+        file: PathBuf,
+        question: String,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Forget the cached answers.
+    ClearCache,
 }
 
 #[derive(Subcommand)]
@@ -545,6 +593,130 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let q = tscope_query::Query::open_loaded(&store)?;
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
             print!("{}", tscope_service::stats::dump(&tscope_service::stats::stats(&q, now)?));
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Llm { cmd, data } => {
+            use tscope_service::llm::{Keys, Settings, SystemKeys};
+            let config = tscope_service::sources::config_root().context("找不到配置目录")?;
+            let mut st = Settings::load(&config)?;
+            let data = data.or_else(tscope_service::index::default_root).context("找不到索引的目录，用 --data 指定")?;
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
+            let read = |file: &Path| -> Result<Trajectory> {
+                let file = match file.to_str().filter(|f| f.starts_with("hf:")) {
+                    Some(loc) => {
+                        tscope_service::datasets::locate(&data, loc).with_context(|| format!("索引里没有 {loc}"))?
+                    }
+                    None => file.to_path_buf(),
+                };
+                open(&file).with_context(|| format!("读不了 {}", file.display()))
+            };
+            let manifest = |m: &tscope_analysis::llm::Manifest| {
+                println!("{}", m.summary());
+                for (i, c) in m.chunks.iter().enumerate() {
+                    let rounds = c.rounds.map_or(String::new(), |r| format!(" 第 {}–{} 轮", r.0, r.1));
+                    println!(
+                        "  请求 {}：第 {}–{} 回合{rounds}，事件 #{}–#{}（{} 个），约 {} token",
+                        i + 1,
+                        c.turns.0,
+                        c.turns.1,
+                        c.first_seq,
+                        c.last_seq,
+                        c.events,
+                        c.tokens
+                    );
+                }
+                if m.combine {
+                    println!("  最后一次请求把各段的结论合起来");
+                }
+                for (turn, round, n) in &m.too_big {
+                    println!("  放不进：第 {turn} 回合第 {round} 轮约 {n} token");
+                }
+            };
+            match cmd {
+                None => {
+                    let p = &st.provider;
+                    println!("{}", if st.enabled { "已打开" } else { "没有打开（tscope llm on）" });
+                    println!("服务 {:?} {}，模型 {}，上下文 {} token", p.kind, p.base_url, p.model, p.context_tokens);
+                    let price = match (p.price_in, p.price_out) {
+                        (Some(i), Some(o)) => format!("${i} / ${o} 每百万 token（输入 / 输出）"),
+                        _ => "价格未知".into(),
+                    };
+                    println!("{price}；发送前{}", if st.ask_every_time { "每次都先确认" } else { "只在第一次确认" });
+                }
+                Some(LlmCmd::On | LlmCmd::Off) => {
+                    st.enabled = matches!(cmd, Some(LlmCmd::On));
+                    st.save(&config)?;
+                    println!("{}", if st.enabled { "打开了" } else { "关掉了" });
+                }
+                Some(LlmCmd::Use { kind, model, url, context, price_in, price_out }) => {
+                    let mut p = match kind.as_str() {
+                        "anthropic" => {
+                            let mut p = tscope_analysis::llm::Provider::anthropic(
+                                model.as_deref().unwrap_or(tscope_analysis::llm::DEFAULT_MODEL),
+                            );
+                            if let Some(u) = url {
+                                // Through a proxy: fallbacks are a Claude API parameter.
+                                p.base_url = u;
+                                p.fallbacks = false;
+                            }
+                            p
+                        }
+                        "openai" => tscope_analysis::llm::Provider::openai(
+                            &url.context("openai 要 --url（比如 http://localhost:8000/v1）")?,
+                            &model.context("openai 要 --model")?,
+                            context,
+                        ),
+                        other => anyhow::bail!("没有 {other}（anthropic 或 openai）"),
+                    };
+                    if price_in.is_some() {
+                        p.price_in = price_in;
+                    }
+                    if price_out.is_some() {
+                        p.price_out = price_out;
+                    }
+                    st.provider = p;
+                    st.save(&config)?;
+                    println!("好了");
+                }
+                Some(LlmCmd::Key { delete }) => {
+                    if delete {
+                        SystemKeys.delete(&st.key_name())?;
+                        println!("删掉了");
+                    } else {
+                        let mut key = String::new();
+                        std::io::stdin().read_line(&mut key)?;
+                        let key = key.trim();
+                        anyhow::ensure!(!key.is_empty(), "没有读到 key（从标准输入给）");
+                        SystemKeys.set(&st.key_name(), key)?;
+                        println!("存进了系统钥匙串");
+                    }
+                }
+                Some(LlmCmd::Plan { file, question }) => {
+                    manifest(&tscope_service::llm::plan(&st, &read(&file)?, &question).manifest);
+                }
+                Some(LlmCmd::Ask { file, question, yes }) => {
+                    let t = read(&file)?;
+                    let place = t.cwd.clone().unwrap_or_default();
+                    if st.must_confirm(&place) && !yes {
+                        manifest(&tscope_service::llm::plan(&st, &t, &question).manifest);
+                        print!("发送？[y/N] ");
+                        std::io::stdout().flush()?;
+                        let mut a = String::new();
+                        std::io::stdin().read_line(&mut a)?;
+                        if !a.trim().eq_ignore_ascii_case("y") {
+                            println!("没有发送");
+                            return Ok(ExitCode::SUCCESS);
+                        }
+                    }
+                    let http = tscope_analysis::llm::UreqHttp::default();
+                    let a = tscope_service::llm::ask(&http, &st, &SystemKeys, &data, &t, &question, now)?;
+                    print!("{}", tscope_service::llm::dump(&a));
+                }
+                Some(LlmCmd::ClearCache) => {
+                    tscope_analysis::llm::Cache::open(&tscope_service::llm::cache_path(&data))?.clear()?;
+                    println!("清掉了");
+                }
+            }
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Labels { cmd, code, data } => {
