@@ -100,6 +100,13 @@ pub struct Settings {
     /// Projects and datasets where "这个项目以后不用再问" was ticked.
     #[serde(default)]
     pub confirmed: Vec<String>,
+    /// The key names ([`Settings::key_name`]) a key was kept under, so going back to a
+    /// service or address finds its key again.
+    #[serde(default)]
+    pub keys: Vec<String>,
+    /// The last settings of the other kind of service, so switching back restores them.
+    #[serde(default)]
+    pub others: Vec<Provider>,
 }
 
 fn yes() -> bool {
@@ -114,6 +121,8 @@ impl Default for Settings {
             key_set: false,
             confirm_first: true,
             confirmed: Vec::new(),
+            keys: Vec::new(),
+            others: Vec::new(),
         }
     }
 }
@@ -168,11 +177,14 @@ impl Settings {
     /// again everywhere. True when the address changed.
     pub fn set_provider(&mut self, p: Provider) -> bool {
         let moved = p.kind != self.provider.kind || p.base_url != self.provider.base_url;
-        if moved {
-            self.key_set = false;
-            self.confirmed.clear();
+        if self.key_set && !self.keys.contains(&self.key_name()) {
+            self.keys.push(self.key_name());
         }
         self.provider = p;
+        if moved {
+            self.key_set = self.keys.contains(&self.key_name());
+            self.confirmed.clear();
+        }
         moved
     }
 
@@ -182,10 +194,15 @@ impl Settings {
         if kind == self.provider.kind {
             return;
         }
-        self.set_provider(match kind {
-            Kind::Anthropic => Provider::anthropic(llm::DEFAULT_MODEL),
-            Kind::OpenAi => Provider::openai(OPENAI_URL, "", 128_000),
-        });
+        let back = match self.others.iter().position(|p| p.kind == kind) {
+            Some(i) => self.others.remove(i),
+            None => match kind {
+                Kind::Anthropic => Provider::anthropic(llm::DEFAULT_MODEL),
+                Kind::OpenAi => Provider::openai(OPENAI_URL, "", 128_000),
+            },
+        };
+        self.others.push(self.provider.clone());
+        self.set_provider(back);
     }
 
     /// 地址.
@@ -234,7 +251,17 @@ impl Settings {
         anyhow::ensure!(!key.is_empty(), "key 是空的");
         keys.set(&self.key_name(), key)?;
         self.key_set = true;
+        if !self.keys.contains(&self.key_name()) {
+            self.keys.push(self.key_name());
+        }
         Ok(())
+    }
+
+    /// The key of this service was deleted.
+    pub fn forget_key(&mut self) {
+        self.key_set = false;
+        let name = self.key_name();
+        self.keys.retain(|k| *k != name);
     }
 }
 

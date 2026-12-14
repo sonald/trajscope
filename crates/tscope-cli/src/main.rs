@@ -696,7 +696,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 Some(LlmCmd::Key { delete }) => {
                     if delete {
                         SystemKeys.delete(&st.key_name())?;
-                        st.key_set = false;
+                        st.forget_key();
                         st.save(&config)?;
                         println!("删掉了");
                     } else {
@@ -704,8 +704,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         std::io::stdin().read_line(&mut key)?;
                         let key = key.trim();
                         anyhow::ensure!(!key.is_empty(), "没有读到 key（从标准输入给）");
-                        SystemKeys.set(&st.key_name(), key)?;
-                        st.key_set = true;
+                        st.set_key(&SystemKeys, key)?;
                         st.save(&config)?;
                         println!("存进了系统钥匙串");
                     }

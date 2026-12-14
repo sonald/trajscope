@@ -265,13 +265,15 @@ pub fn plan(p: &Provider, job: &Job, pieces: &[Piece]) -> Plan {
                 _ => turns.push(vec![x]),
             }
         }
+        // Sizes are added up as pieces go in (a turn can have thousands of rounds).
         let size = |v: &[&Piece]| v.iter().map(|x| estimate(&x.text) + 1).sum::<u64>();
-        let mut cur: Vec<&Piece> = Vec::new();
+        let (mut cur, mut cur_size): (Vec<&Piece>, u64) = (Vec::new(), 0);
         for t in turns {
             let n = size(&t);
             if n > budget {
                 if !cur.is_empty() {
                     groups.push((std::mem::take(&mut cur), false));
+                    cur_size = 0;
                 }
                 let mut rounds: Vec<Vec<&Piece>> = Vec::new();
                 for x in t {
@@ -280,25 +282,29 @@ pub fn plan(p: &Provider, job: &Job, pieces: &[Piece]) -> Plan {
                         _ => rounds.push(vec![x]),
                     }
                 }
-                let mut part: Vec<&Piece> = Vec::new();
+                let (mut part, mut part_size): (Vec<&Piece>, u64) = (Vec::new(), 0);
                 for r in rounds {
                     let m = size(&r);
                     if m > budget {
                         too_big.push((r[0].turn, r[0].round, m));
                     }
-                    if !part.is_empty() && size(&part) + m > budget {
+                    if !part.is_empty() && part_size + m > budget {
                         groups.push((std::mem::take(&mut part), true));
+                        part_size = 0;
                     }
                     part.extend(r);
+                    part_size += m;
                 }
                 if !part.is_empty() {
                     groups.push((part, true));
                 }
             } else {
-                if !cur.is_empty() && size(&cur) + n > budget {
+                if !cur.is_empty() && cur_size + n > budget {
                     groups.push((std::mem::take(&mut cur), false));
+                    cur_size = 0;
                 }
                 cur.extend(t);
+                cur_size += n;
             }
         }
         if !cur.is_empty() {

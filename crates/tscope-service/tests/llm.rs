@@ -207,12 +207,17 @@ fn asking_in_the_reader() {
 #[derive(Default)]
 struct Gate {
     open: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    /// Requests that reached the gate (holding it, so they go through in this order).
+    arrived: std::sync::atomic::AtomicUsize,
     sent: Mutex<Vec<Value>>,
 }
 
 impl Http for Gate {
     fn post(&self, _url: &str, _h: &[(&str, String)], body: &Value) -> Result<(u16, Value)> {
-        self.open.lock().unwrap().as_ref().unwrap().recv().ok();
+        let gate = self.open.lock().unwrap();
+        self.arrived.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        gate.as_ref().unwrap().recv().ok();
+        drop(gate);
         self.sent.lock().unwrap().push(body.clone());
         let which = if body.to_string().contains("别的事") { "关于 B" } else { "关于 A" };
         let text = json!({"claims": [{"text": which, "seqs": []}]}).to_string();
@@ -252,6 +257,9 @@ fn an_answer_for_a_session_left_is_dropped() {
     sh.settle();
     sh.key("s");
     assert_eq!(sh.vm()["page"]["ask"]["stage"], "waiting");
+    while http.arrived.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+        std::thread::yield_now();
+    }
     // …when B is opened and asked the same. A's answer comes back first: B shows none of it.
     sh.open(&b);
     sh.key("s");
@@ -322,6 +330,12 @@ fn settings_screen_and_changing_where_it_sends() {
     assert_eq!(s.provider.kind, Kind::OpenAi);
     assert!(!s.key_set && s.confirmed.is_empty());
     assert_eq!(sh.vm()["page"]["model"]["models"], json!([]));
+    // And back: the model chosen and the key are found again (the ticks are not).
+    sh.key("enter");
+    let s = Settings::load(&config).unwrap();
+    assert_eq!((s.provider.kind, s.provider.model.as_str()), (Kind::Anthropic, "claude-sonnet-5-5"));
+    assert!(s.key_set && s.confirmed.is_empty());
+    sh.key("enter");
     // An Anthropic proxy is another address too, with a key of its own, and no fallbacks.
     let mut s = Settings { key_set: true, confirmed: vec!["/w".into()], ..Settings::default() };
     assert_eq!(s.key_name(), "anthropic");
