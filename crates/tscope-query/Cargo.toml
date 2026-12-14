@@ -1,0 +1,18 @@
+[package]
+name = "tscope-query"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+tscope-store.workspace = true
+anyhow.workspace = true
+# parquet built in: without it read_parquet downloads the extension on first use (P0-3's 2.2 s).
+duckdb = { version = "=1.20001.0", features = ["bundled", "parquet"] }
+arrow = { version = "60.2", default-features = false }
+
+[dev-dependencies]
+tempfile.workspace = true
+tscope-model.workspace = true

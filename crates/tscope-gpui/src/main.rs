@@ -12,7 +12,8 @@
 //! - `TSCOPE_UTC_OFFSET=+08:00` shows clock times at this offset (default: the system's);
 //! - `TSCOPE_FOLLOW=0` does not jump to the latest turn of a file written in the last two
 //!   minutes (scripts open freshly written fixtures); growth is still shown;
-//! - `TSCOPE_REPORT=file` writes the time to the first frame there; with
+//! - `TSCOPE_REPORT=file` writes the time to the first frame there (the app shell: to its first
+//!   render); with
 //!   `TSCOPE_SCROLL_SECS=N` it also scrolls the conversation for N seconds, writes frame counts and
 //!   quits (`scripts/bench.sh`).
 
@@ -56,7 +57,7 @@ fn forced_dark() -> Option<bool> {
 }
 
 /// No file given: the app shell.
-fn run_app() -> anyhow::Result<()> {
+fn run_app(started: std::time::Instant) -> anyhow::Result<()> {
     let data = tscope_service::index::default_root().ok_or_else(|| anyhow::anyhow!("找不到放索引的目录"))?;
     let home = std::env::var_os("TSCOPE_HOME").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
     let config = tscope_service::sources::config_root();
@@ -82,6 +83,7 @@ fn run_app() -> anyhow::Result<()> {
             hold_at,
             tz_offset_min: tz,
             start_search: std::env::var("TSCOPE_SEARCH").ok(),
+            report: std::env::var_os("TSCOPE_REPORT").map(|r| (started, PathBuf::from(r))),
         };
         gpui_kit::open_window(opts, cx, move |window, cx| cx.new(|cx| tscope_gpui::AppView::new(o, window, cx)))
             .detach();
@@ -98,7 +100,7 @@ fn run_app() -> anyhow::Result<()> {
 
 fn main() -> anyhow::Result<()> {
     let started = std::time::Instant::now();
-    let Some(arg) = std::env::args().nth(1) else { return run_app() };
+    let Some(arg) = std::env::args().nth(1) else { return run_app(started) };
     let path = PathBuf::from(arg);
     let (traj, follower) =
         tscope_service::follow::Follower::open(&path).map_err(|e| anyhow::anyhow!("读不了 {}：{e}", path.display()))?;

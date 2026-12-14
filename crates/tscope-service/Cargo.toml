@@ -12,6 +12,7 @@ tscope-model.workspace = true
 tscope-payload.workspace = true
 tscope-adapters.workspace = true
 tscope-store.workspace = true
+tscope-query.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

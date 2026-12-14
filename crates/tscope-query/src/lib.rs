@@ -1,0 +1,157 @@
+//! SQL over the index (05 M2-11, 02 §6): an in-memory DuckDB with views over the live Parquet
+//! segments the catalog lists. Nothing is copied; each query reads the segments.
+//!
+//! Views:
+//! - `trajectories`: one row per session file (`traj.parquet`);
+//! - `steps`: one row per event (`steps.parquet`); a tool result's status is on its own row,
+//!   which points at its call with `pair_seq`;
+//! - `tool_calls`: each call with its result's status beside it;
+//! - `turns`: per turn of each file (turn 0, before the first prompt, is left out).
+//!
+//! DuckDB never reaches the network: parquet is built in and extensions are not installed or
+//! loaded on demand.
+
+use std::path::PathBuf;
+
+use anyhow::{Context, Result};
+use arrow::datatypes::{DataType, Schema};
+use duckdb::Connection;
+use duckdb::types::ValueRef;
+use tscope_store::{StepRow, Store, TrajRow};
+
+pub struct Query {
+    db: Connection,
+}
+
+/// A query's result as text, for printing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Table {
+    pub columns: Vec<String>,
+    /// None for SQL NULL.
+    pub rows: Vec<Vec<Option<String>>>,
+}
+
+const TOOL_CALLS: &str = "CREATE VIEW tool_calls AS
+SELECT c.traj_id, c.seq, c.turn, c.step, c.ts, c.tool_name, c.tool_cat, c.call_id, c.path,
+       r.seq AS result_seq, r.is_error, r.exit_code, r.interrupted, r.dur_ms,
+       r.lines_added, r.lines_removed, r.result_len, r.agent_id
+FROM steps c
+LEFT JOIN steps r ON r.traj_id = c.traj_id AND r.kind = 'tool_result' AND r.pair_seq = c.seq
+WHERE c.kind = 'tool_call'";
+
+const TURNS: &str = "CREATE VIEW turns AS
+SELECT traj_id, turn,
+       arg_min(kind, seq) AS opened_by,
+       min(ts) AS started, max(ts) AS ended,
+       count(*) FILTER (WHERE kind = 'tool_call') AS n_tool_calls,
+       count(*) FILTER (WHERE kind = 'tool_result' AND is_error) AS n_tool_errors,
+       count(*) FILTER (WHERE kind = 'interrupt') AS n_interrupts,
+       coalesce(sum(tok_in), 0) AS tok_in, coalesce(sum(tok_out), 0) AS tok_out,
+       coalesce(sum(tok_cache_read), 0) AS tok_cache_read, coalesce(sum(tok_cache_write), 0) AS tok_cache_write
+FROM steps WHERE turn > 0 GROUP BY traj_id, turn";
+
+impl Query {
+    /// Views over the store's live segments.
+    pub fn open(store: &Store) -> Result<Query> {
+        Query::over(&store.segment_paths("traj")?, &store.segment_paths("steps")?)
+    }
+
+    /// Like [`Query::open`], but the segments are read once into tables in memory: for many
+    /// queries in a row (every query on the views reads every segment file again).
+    pub fn open_loaded(store: &Store) -> Result<Query> {
+        Query::build(&store.segment_paths("traj")?, &store.segment_paths("steps")?, true)
+    }
+
+    /// Views over these segment files.
+    pub fn over(traj: &[PathBuf], steps: &[PathBuf]) -> Result<Query> {
+        Query::build(traj, steps, false)
+    }
+
+    fn build(traj: &[PathBuf], steps: &[PathBuf], load: bool) -> Result<Query> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("SET autoinstall_known_extensions = false; SET autoload_known_extensions = false;")?;
+        db.execute_batch(&source("trajectories", traj, &TrajRow::schema(), load))?;
+        db.execute_batch(&source("steps", steps, &StepRow::schema(), load))?;
+        db.execute_batch(TOOL_CALLS)?;
+        db.execute_batch(TURNS)?;
+        Ok(Query { db })
+    }
+
+    /// Run one statement and return its rows as text.
+    pub fn table(&self, sql: &str) -> Result<Table> {
+        let mut st = self.db.prepare(sql)?;
+        let mut rows = st.query([])?;
+        let mut out = Vec::new();
+        let mut columns: Vec<String> = Vec::new();
+        while let Some(r) = rows.next()? {
+            if columns.is_empty() {
+                columns = r.as_ref().column_names();
+            }
+            let mut row = Vec::with_capacity(columns.len());
+            for i in 0..columns.len() {
+                row.push(text(r.get_ref(i)?));
+            }
+            out.push(row);
+        }
+        drop(rows);
+        if columns.is_empty() {
+            columns = st.column_names();
+        }
+        Ok(Table { columns, rows: out })
+    }
+
+    /// One number (`select count(*) …`).
+    pub fn number(&self, sql: &str) -> Result<i64> {
+        self.db.query_row(sql, [], |r| r.get::<_, Option<i64>>(0)).map(|v| v.unwrap_or(0)).context("query")
+    }
+
+    pub fn connection(&self) -> &Connection {
+        &self.db
+    }
+}
+
+/// A view over the files, or an empty table of the same columns when there are none
+/// (`read_parquet` needs at least one file).
+fn source(name: &str, files: &[PathBuf], schema: &Schema, load: bool) -> String {
+    if files.is_empty() {
+        let cols: Vec<String> =
+            schema.fields().iter().map(|f| format!("\"{}\" {}", f.name(), sql_type(f.data_type()))).collect();
+        return format!("CREATE TABLE {name} ({});", cols.join(", "));
+    }
+    let list: Vec<String> =
+        files.iter().map(|p| format!("'{}'", p.display().to_string().replace('\'', "''"))).collect();
+    let what = if load { "TABLE" } else { "VIEW" };
+    format!("CREATE {what} {name} AS SELECT * FROM read_parquet([{}], union_by_name = true);", list.join(", "))
+}
+
+fn sql_type(t: &DataType) -> &'static str {
+    match t {
+        DataType::UInt64 => "UBIGINT",
+        DataType::UInt32 => "UINTEGER",
+        DataType::Int64 => "BIGINT",
+        DataType::Int32 => "INTEGER",
+        DataType::Boolean => "BOOLEAN",
+        DataType::Float64 => "DOUBLE",
+        _ => "VARCHAR",
+    }
+}
+
+fn text(v: ValueRef) -> Option<String> {
+    Some(match v {
+        ValueRef::Null => return None,
+        ValueRef::Boolean(b) => b.to_string(),
+        ValueRef::TinyInt(n) => n.to_string(),
+        ValueRef::SmallInt(n) => n.to_string(),
+        ValueRef::Int(n) => n.to_string(),
+        ValueRef::BigInt(n) => n.to_string(),
+        ValueRef::HugeInt(n) => n.to_string(),
+        ValueRef::UTinyInt(n) => n.to_string(),
+        ValueRef::USmallInt(n) => n.to_string(),
+        ValueRef::UInt(n) => n.to_string(),
+        ValueRef::UBigInt(n) => n.to_string(),
+        ValueRef::Float(n) => n.to_string(),
+        ValueRef::Double(n) => n.to_string(),
+        ValueRef::Text(b) => String::from_utf8_lossy(b).into_owned(),
+        other => format!("{other:?}"),
+    })
+}

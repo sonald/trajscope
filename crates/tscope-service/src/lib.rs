@@ -4,6 +4,7 @@ pub mod activity;
 pub mod changes;
 pub mod detail;
 pub mod dump;
+pub mod filter;
 pub mod find;
 pub mod follow;
 pub mod home;
@@ -13,6 +14,7 @@ pub mod overview;
 pub mod reader;
 pub mod search;
 pub mod sources;
+pub mod stats;
 
 use std::io;
 use std::path::Path;

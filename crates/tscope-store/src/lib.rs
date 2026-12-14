@@ -45,7 +45,7 @@ use sha2::{Digest, Sha256};
 pub use rows::{Doc, StepRow, TrajRow, traj_id};
 
 /// Bump when the catalog or a segment's columns change: the index is then rebuilt.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 /// Delta parts a generation may collect before they are merged into a new one.
 pub const MAX_PARTS: i64 = 8;
 /// Bytes before the checkpoint whose hash tells an append from a rewrite.

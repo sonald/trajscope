@@ -5,6 +5,7 @@ members = [
     "crates/tscope-payload",
     "crates/tscope-adapters",
     "crates/tscope-store",
+    "crates/tscope-query",
     "crates/tscope-service",
     "crates/tscope-cli",
     "fixtures/gen",
@@ -17,6 +18,7 @@ default-members = [
     "crates/tscope-payload",
     "crates/tscope-adapters",
     "crates/tscope-store",
+    "crates/tscope-query",
     "crates/tscope-service",
     "crates/tscope-cli",
     "fixtures/gen",
@@ -44,7 +46,18 @@ tscope-model = { path = "crates/tscope-model" }
 tscope-payload = { path = "crates/tscope-payload" }
 tscope-adapters = { path = "crates/tscope-adapters" }
 tscope-store = { path = "crates/tscope-store" }
+tscope-query = { path = "crates/tscope-query" }
 tscope-service = { path = "crates/tscope-service" }
 
 [profile.release]
 debug = 1
+
+# DuckDB is C++ built by its build script (cc reads DEBUG and OPT_LEVEL from these). With
+# debug info its static library is ~1.5 GB and lands in every binary and test that links it:
+# build it without, and optimised also in dev (tests run its queries).
+[profile.dev.package.libduckdb-sys]
+debug = false
+opt-level = 2
+
+[profile.release.package.libduckdb-sys]
+debug = false

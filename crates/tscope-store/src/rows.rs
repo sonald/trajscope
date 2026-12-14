@@ -72,6 +72,11 @@ macro_rules! table {
         pub struct $name { $($(#[$fm])* pub $f: $t),* }
 
         impl $name {
+            /// The segment's columns (what [`Self::to_batch`] writes).
+            pub fn schema() -> Schema {
+                (*Self::to_batch(&[]).schema()).clone()
+            }
+
             pub fn to_batch(rows: &[Self]) -> RecordBatch {
                 let mut fields = Vec::new();
                 let mut cols: Vec<ArrayRef> = Vec::new();
@@ -177,6 +182,8 @@ table! {
         side_tok_in: u64 => UInt64Array,
         side_tok_out: u64 => UInt64Array,
         cost_usd: Option<f64> => Float64Array,
+        /// The part of `cost_usd` a fork copied from its parent (counted there).
+        cost_inherited_usd: Option<f64> => Float64Array,
         lines: u32 => UInt32Array,
         broken: u32 => UInt32Array,
         thinking_without_text: u32 => UInt32Array,
@@ -337,6 +344,7 @@ pub fn traj_row(doc: &Doc) -> TrajRow {
         side_tok_in: side.input,
         side_tok_out: side.output,
         cost_usd: t.cost_usd,
+        cost_inherited_usd: t.cost_inherited_usd,
         lines: t.counts.lines,
         broken: t.counts.broken,
         thinking_without_text: t.fidelity.thinking_without_text,

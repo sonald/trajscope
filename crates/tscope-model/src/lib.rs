@@ -279,6 +279,9 @@ pub struct Trajectory {
     pub started: Option<Millis>,
     pub ended: Option<Millis>,
     pub cost_usd: Option<f64>,
+    /// The part of `cost_usd` copied from the session this one was forked from (pi copies the
+    /// entries up to the fork, costs included); counted there already.
+    pub cost_inherited_usd: Option<f64>,
     /// Sum of [`ModelCall::usage`] over `model_calls` (this file only, not its subagents).
     pub usage: Usage,
     pub model_calls: Vec<ModelCall>,
@@ -364,6 +367,7 @@ impl Trajectory {
         self.started = d.started;
         self.ended = d.ended;
         self.cost_usd = d.cost_usd;
+        self.cost_inherited_usd = d.cost_inherited_usd;
         self.usage.add(&d.usage);
         let mut calls = d.model_calls.into_iter();
         if d.continues_call
@@ -408,6 +412,7 @@ mod tests {
             started: None,
             ended: None,
             cost_usd: None,
+            cost_inherited_usd: None,
             usage: Usage::default(),
             model_calls: Vec::new(),
             events,

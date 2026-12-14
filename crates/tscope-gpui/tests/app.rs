@@ -33,6 +33,7 @@ fn opts(root: &Path) -> AppOpts {
         hold_at: None,
         tz_offset_min: 0,
         start_search: None,
+        report: None,
     }
 }
 
@@ -115,6 +116,8 @@ fn a_hit_opens_the_reader_at_its_step(cx: &mut TestAppContext) {
     let o = opts(dir.path());
     let (app, cx) = cx.add_window_view(|window, cx| AppView::new(o, window, cx));
     wait_job(&app, cx);
+    // The fixtures have a fixed date: do not let 最近 30 天 drop them as time goes by.
+    app.update(cx, |v, _| v.filter = tscope_service::filter::Filter::everything());
     // `/` puts the keys in the home page's search box; typing goes on in the search page.
     cx.simulate_keystrokes("enter /");
     assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Home);
@@ -183,4 +186,43 @@ fn the_home_page_takes_you_back_where_you_were(cx: &mut TestAppContext) {
     app.update_in(cx, |v, window, cx| v.resume(window, cx));
     let reader = app.read_with(cx, |v, _| v.reader().cloned()).unwrap();
     assert_eq!(reader.read_with(cx, |r, _| r.nav.place()).0, 2);
+}
+
+/// 05 M2-11: the session list's filters cut the list and the search results.
+#[gpui::test]
+fn filters_cut_the_list_and_the_results(cx: &mut TestAppContext) {
+    use tscope_service::filter::{Filter, Outcome};
+    let dir = tempfile::tempdir().unwrap();
+    home_with_sessions(&dir.path().join("home"));
+    cx.update(gpui_kit::init);
+    let o = opts(dir.path());
+    let (app, cx) = cx.add_window_view(|window, cx| AppView::new(o, window, cx));
+    wait_job(&app, cx);
+    app.update_in(cx, |v, window, cx| {
+        v.filter = Filter::everything();
+        v.enter_sessions(window, cx);
+    });
+    wait_filter(&app, cx);
+    let every = app.read_with(cx, |v, _| v.all.len());
+    assert!(every > 1);
+    app.update(cx, |v, cx| v.set_filter(Filter { outcome: Outcome::Errors, ..Filter::everything() }, cx));
+    wait_filter(&app, cx);
+    let errors: Vec<u32> = app.read_with(cx, |v, _| v.all.iter().map(|r| r.errors).collect());
+    assert!(!errors.is_empty() && errors.iter().all(|e| *e > 0), "{errors:?}");
+    app.update(cx, |v, cx| v.set_filter(Filter { harness: Some("pi".into()), ..Filter::everything() }, cx));
+    wait_filter(&app, cx);
+    let pi: Vec<&str> = app.read_with(cx, |v, _| v.all.iter().map(|r| r.harness).collect());
+    assert_eq!(pi, ["pi"]);
+    app.update(cx, |v, cx| v.set_filter(Filter { project: Some("nope".into()), ..Filter::everything() }, cx));
+    wait_filter(&app, cx);
+    assert_eq!(app.read_with(cx, |v, _| v.all.len()), 0);
+}
+
+fn wait_filter(app: &Entity<AppView>, cx: &mut VisualTestContext) {
+    let start = Instant::now();
+    while app.read_with(cx, |v, _| v.is_filtering()) {
+        assert!(start.elapsed() < Duration::from_secs(10), "the filter did not finish");
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }

@@ -11,6 +11,11 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{Icon, IconName};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::collections::HashSet;
+
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use tscope_service::filter::{Choices, Filter, Outcome};
 use tscope_service::find::{Hit, SessionHits};
 use tscope_service::home::{HomeVm, Place, RecentRow};
 use tscope_service::index::{Job, JobState, SourceState};
@@ -46,6 +51,9 @@ pub struct AppOpts {
     pub tz_offset_min: i32,
     /// Start on the search page with this typed (a screenshot of the results).
     pub start_search: Option<String>,
+    /// `TSCOPE_REPORT`: when the process started, and where to write the milliseconds to the
+    /// first render of the window.
+    pub report: Option<(std::time::Instant, PathBuf)>,
 }
 
 pub struct AppView {
@@ -60,8 +68,19 @@ pub struct AppView {
     poll: Option<Task<()>>,
     /// The home page.
     pub home: HomeVm,
-    /// Every session, for the search page before anything is typed.
+    /// The sessions the filter keeps, for the search page before anything is typed.
     pub all: Vec<RecentRow>,
+    /// Every session in the index.
+    every: Vec<RecentRow>,
+    /// The session list's filter, what its menus offer, and the sessions it keeps (None: the
+    /// index could not be asked, so nothing is filtered out).
+    pub filter: Filter,
+    choices: Choices,
+    kept: Option<HashSet<String>>,
+    /// The index changed since `kept` was asked for.
+    kept_stale: bool,
+    /// Search results before the filter.
+    found_every: Vec<SessionHits>,
     /// The home page row the keys are on, shown once a key has moved it.
     pub cursor: usize,
     keyed: bool,
@@ -81,6 +100,7 @@ pub struct AppView {
     /// The hit the keys are on, counted across sessions.
     pub hit_cursor: usize,
     searching: Option<Task<()>>,
+    filtering: Option<Task<()>>,
 }
 
 const POLL: Duration = Duration::from_millis(100);
@@ -113,6 +133,9 @@ impl AppView {
                 // Typing in the home page's box goes on in the search page.
                 if this.screen == Screen::Home && !q.trim().is_empty() {
                     this.screen = Screen::Sessions;
+                    if this.kept_stale {
+                        this.refilter(cx);
+                    }
                 }
                 this.search(&q, cx);
             }
@@ -131,6 +154,13 @@ impl AppView {
             poll: None,
             home: HomeVm::default(),
             all: Vec::new(),
+            every: Vec::new(),
+            filter: Filter::default(),
+            choices: Choices::default(),
+            kept: None,
+            kept_stale: true,
+            filtering: None,
+            found_every: Vec::new(),
             cursor: 0,
             keyed: false,
             reading: None,
@@ -145,7 +175,7 @@ impl AppView {
             hit_cursor: 0,
             searching: None,
         };
-        v.load_recent();
+        v.load_recent(cx);
         v.watch_job(window, cx);
         // Closing the app keeps the place in the session being read.
         v._quit = Some(cx.on_app_quit(|v, cx| {
@@ -180,7 +210,7 @@ impl AppView {
         let finished = st.finished;
         if finished && !self.job_state.finished {
             self.job_state = st;
-            self.load_recent();
+            self.load_recent(cx);
             cx.notify();
         } else if changed {
             self.job_state = st;
@@ -189,11 +219,61 @@ impl AppView {
         finished
     }
 
-    pub fn load_recent(&mut self) {
+    pub fn load_recent(&mut self, cx: &mut Context<Self>) {
         let now = now_ms();
         self.home = tscope_service::home::home(&self.o.data, now, 8, self.o.tz_offset_min).unwrap_or_default();
-        self.all = tscope_service::home::recent(&self.o.data, 500, self.o.tz_offset_min).unwrap_or_default();
+        self.every = tscope_service::home::recent(&self.o.data, 500, self.o.tz_offset_min).unwrap_or_default();
+        // The filter asks the index (~80 ms): only when the list is looked at.
+        self.kept_stale = true;
+        if self.screen == Screen::Sessions {
+            self.refilter(cx);
+        } else {
+            self.show_kept();
+        }
         self.cursor = self.cursor.min(self.home.recent.len().saturating_sub(1));
+    }
+
+    /// Ask the index which sessions the filter keeps, and show only those.
+    /// Off the main thread (~100 ms on a real index); the newest filter wins, and the list
+    /// stays as it was until the answer comes.
+    fn refilter(&mut self, cx: &mut Context<Self>) {
+        let (data, f) = (self.o.data.clone(), self.filter.clone());
+        let work = cx.background_spawn(async move { tscope_service::filter::apply(&data, &f, now_ms()) });
+        self.kept_stale = false;
+        self.filtering = Some(cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |v, cx| {
+                match result {
+                    Ok((choices, kept)) => {
+                        v.choices = choices;
+                        v.kept = Some(kept);
+                    }
+                    Err(_) => v.kept = None,
+                }
+                v.show_kept();
+                v.filtering = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Whether the filter is still being worked out (tests wait for it).
+    pub fn is_filtering(&self) -> bool {
+        self.filtering.is_some()
+    }
+
+    /// The list and the search results, cut to the sessions the filter keeps.
+    fn show_kept(&mut self) {
+        let keep = |p: &str| self.kept.as_ref().is_none_or(|k| k.contains(p));
+        self.all = self.every.iter().filter(|r| keep(&r.path)).cloned().collect();
+        self.found = self.found_every.iter().filter(|s| keep(&s.session.path)).cloned().collect();
+        self.hit_cursor = 0;
+    }
+
+    pub fn set_filter(&mut self, f: Filter, cx: &mut Context<Self>) {
+        self.filter = f;
+        self.refilter(cx);
+        cx.notify();
     }
 
     /// Remember where the reader is in its session (接着看 on the home page). Inside a
@@ -264,7 +344,7 @@ impl AppView {
             self.watch_job(window, cx);
         }
         self.screen = Screen::Home;
-        self.load_recent();
+        self.load_recent(cx);
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -272,6 +352,9 @@ impl AppView {
     /// The page that searches every session, with the keys in its box.
     pub fn enter_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.screen = Screen::Sessions;
+        if self.kept_stale {
+            self.refilter(cx);
+        }
         self.query.update(cx, |s, cx| s.focus(window, cx));
         // Indexed since the last search: look again.
         let q = self.found_for.clone();
@@ -289,6 +372,7 @@ impl AppView {
         if q.is_empty() {
             self.searching = None;
             self.found.clear();
+            self.found_every.clear();
             self.found_for.clear();
             self.hit_cursor = 0;
             cx.notify();
@@ -306,16 +390,16 @@ impl AppView {
                 match result {
                     Ok(found) => {
                         v.found_total = found.total;
-                        v.found = found.sessions;
+                        v.found_every = found.sessions;
                         v.notice = None;
                     }
                     Err(_) => {
-                        v.found.clear();
+                        v.found_every.clear();
                         v.notice = Some("索引还没建好，建好以后就能搜索".into());
                     }
                 }
                 v.found_for = q;
-                v.hit_cursor = 0;
+                v.show_kept();
                 v.searching = None;
                 cx.notify();
             });
@@ -932,10 +1016,20 @@ impl AppView {
                     })
             })
             .collect();
+        let filtered = self.found.len() < self.found_every.len();
         let status = if self.found_for.is_empty() {
             format!("{} 个会话", self.all.len())
+        } else if self.found.is_empty() && filtered {
+            format!("筛选后没有“{}”", self.found_for)
         } else if self.found.is_empty() {
             format!("没有找到“{}”", self.found_for)
+        } else if filtered {
+            let shown: usize = self.found.iter().map(|s| s.hits.len() + s.more).sum();
+            format!(
+                "{} 个会话 · {shown} 处（筛掉了 {} 个会话）",
+                self.found.len(),
+                self.found_every.len() - self.found.len()
+            )
         } else if total > tscope_service::find::MAX_HITS {
             format!("{total} 处，列出最相关的 {} 处所在的 {} 个会话", tscope_service::find::MAX_HITS, self.found.len())
         } else {
@@ -972,13 +1066,87 @@ impl AppView {
                     div()
                         .mt(px(-12.))
                         .mb(px(-8.))
+                        .ml(px(-10.))
                         .flex()
+                        .items_center()
+                        .child(self.filters(p, cx))
                         .child(div().flex_1())
                         .child(div().text_size(px(13.5)).text_color(p.faint).child(status)),
                 )
                 .when_some(self.notice.clone(), |d, n| d.child(div().text_color(p.bad).child(n)))
                 .child(div().flex().flex_col().children(groups).children(all)),
         )
+    }
+}
+
+impl AppView {
+    /// The session list's filters (board Sessions): 项目, 时间, 来源, 结果, each a menu.
+    fn filters(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        let view = cx.entity().downgrade();
+        let f = self.filter.clone();
+        // One menu: its name, the value shown, and (label, the filter it sets, chosen).
+        let menu = |id: &'static str, name: &'static str, value: String, items: Vec<(String, Filter, bool)>| {
+            let view = view.clone();
+            Button::new(id)
+                .ghost()
+                .compact()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(px(14.))
+                        .text_color(p.muted)
+                        .child(name)
+                        .child(div().text_color(p.ink).child(value))
+                        .child(Icon::new(IconName::ChevronDown).size(px(14.)).text_color(p.faint)),
+                )
+                .dropdown_menu(move |mut m, _, _| {
+                    for (label, to, on) in items.clone() {
+                        let view = view.clone();
+                        m = m.item(PopupMenuItem::new(label).checked(on).on_click(move |_, _, cx| {
+                            let _ = view.update(cx, |v, cx| v.set_filter(to.clone(), cx));
+                        }));
+                    }
+                    m
+                })
+        };
+        let with = |g: &dyn Fn(&mut Filter)| {
+            let mut x = f.clone();
+            g(&mut x);
+            x
+        };
+        let mut projects = vec![("全部".to_string(), with(&|x| x.project = None), f.project.is_none())];
+        projects.extend(self.choices.projects.iter().map(|(name, n)| {
+            let n2 = name.clone();
+            (format!("{name}（{n}）"), with(&|x| x.project = Some(n2.clone())), f.project.as_deref() == Some(name))
+        }));
+        let spans = tscope_service::filter::SPANS
+            .iter()
+            .map(|d| (tscope_service::filter::span_text(*d), with(&|x| x.days = *d), f.days == *d))
+            .collect();
+        let mut sources = vec![("全部".to_string(), with(&|x| x.harness = None), f.harness.is_none())];
+        sources.extend(self.choices.harnesses.iter().map(|(id, name, n)| {
+            let id2 = id.clone();
+            (format!("{name}（{n}）"), with(&|x| x.harness = Some(id2.clone())), f.harness.as_deref() == Some(id))
+        }));
+        let outcomes = [Outcome::All, Outcome::Errors, Outcome::Interrupted]
+            .into_iter()
+            .map(|o| (o.text().to_string(), with(&|x| x.outcome = o), f.outcome == o))
+            .collect();
+        let source_name = f
+            .harness
+            .as_deref()
+            .map(|h| tscope_service::filter::harness_name(h).to_string())
+            .unwrap_or_else(|| "全部".into());
+        div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .child(menu("filter-project", "项目", f.project.clone().unwrap_or_else(|| "全部".into()), projects))
+            .child(menu("filter-time", "时间", tscope_service::filter::span_text(f.days), spans))
+            .child(menu("filter-source", "来源", source_name, sources))
+            .child(menu("filter-outcome", "结果", f.outcome.text().to_string(), outcomes))
     }
 }
 
@@ -1090,6 +1258,9 @@ impl Focusable for AppView {
 
 impl Render for AppView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some((started, file)) = self.o.report.take() {
+            let _ = std::fs::write(file, format!("first_render_ms {}\n", started.elapsed().as_millis()));
+        }
         if let (Screen::Reader, Some(r)) = (self.screen, &self.reader) {
             return div().size_full().child(r.clone()).into_any_element();
         }

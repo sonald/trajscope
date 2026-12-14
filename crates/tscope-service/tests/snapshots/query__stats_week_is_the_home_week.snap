@@ -1,0 +1,10 @@
+---
+source: crates/tscope-service/tests/query.rs
+expression: "tscope_service::stats::dump(&s)"
+---
+Claude Code：4 个会话（6 个文件）
+pi：2 个会话（2 个文件）
+会话 6，回合 19，工具调用 53（报错 5），你中断 3 次
+token：输入 3650，输出 1061，读缓存 42800
+花费 $0.43（3 个会话没记花费）
+这一周：4 个会话 · 运行 9 分钟 · 花费 $0.42（3 个会话没有记花费）

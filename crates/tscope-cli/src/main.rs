@@ -102,6 +102,21 @@ enum Cmd {
         #[arg(long)]
         data: Option<PathBuf>,
     },
+    /// Counts over the whole index (sessions, turns, tools, tokens, cost, this week).
+    Stats {
+        #[arg(long)]
+        data: Option<PathBuf>,
+    },
+    /// SQL over the index: views trajectories, steps, tool_calls, turns (DuckDB).
+    Query {
+        #[arg(long)]
+        sql: String,
+        /// Tab-separated, with a header line, for scripts.
+        #[arg(long)]
+        tsv: bool,
+        #[arg(long)]
+        data: Option<PathBuf>,
+    },
     /// Per-turn call, segment and round counts as TSV (no content), for scripts/seg-compare.sh.
     SegCounts {
         /// Session files, or directories to search.
@@ -228,6 +243,24 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 println!("没有找到“{query}”");
             }
             Ok(if found.is_empty() { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+        }
+        Cmd::Stats { data } => {
+            let data = data.or_else(tscope_service::index::default_root).context("找不到索引的目录，用 --data 指定")?;
+            let store = tscope_service::index::open_store_reader(&data)
+                .with_context(|| format!("{} 里没有能用的索引，先运行 tscope index", data.display()))?;
+            let q = tscope_query::Query::open_loaded(&store)?;
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
+            print!("{}", tscope_service::stats::dump(&tscope_service::stats::stats(&q, now)?));
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Query { sql, tsv, data } => {
+            let data = data.or_else(tscope_service::index::default_root).context("找不到索引的目录，用 --data 指定")?;
+            let store = tscope_service::index::open_store_reader(&data)
+                .with_context(|| format!("{} 里没有能用的索引，先运行 tscope index", data.display()))?;
+            let q = tscope_query::Query::open(&store)?;
+            let t = q.table(&sql)?;
+            print!("{}", if tsv { tsv_text(&t) } else { table_text(&t) });
+            Ok(ExitCode::SUCCESS)
         }
         Cmd::SegCounts { paths } => {
             let rules = Rules::builtin();
@@ -862,4 +895,48 @@ fn check(root: &Path) -> Result<ExitCode> {
         println!("不守恒或读不了的文件 {bad} 个");
     }
     Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+fn cell(c: &Option<String>) -> &str {
+    c.as_deref().unwrap_or("NULL")
+}
+
+fn tsv_text(t: &tscope_query::Table) -> String {
+    let mut s = t.columns.join("\t") + "\n";
+    for r in &t.rows {
+        s += &(r.iter().map(|c| cell(c).replace(['\t', '\n'], " ")).collect::<Vec<_>>().join("\t") + "\n");
+    }
+    s
+}
+
+/// Columns padded to their widest cell (a CJK character counts two); numbers to the right.
+fn table_text(t: &tscope_query::Table) -> String {
+    let width = |s: &str| s.chars().map(|c| if c.len_utf8() > 1 { 2 } else { 1 }).sum::<usize>();
+    let mut w: Vec<usize> = t.columns.iter().map(|c| width(c)).collect();
+    for r in &t.rows {
+        for (i, c) in r.iter().enumerate() {
+            w[i] = w[i].max(width(cell(c)));
+        }
+    }
+    let numeric: Vec<bool> = (0..t.columns.len())
+        .map(|i| t.rows.iter().all(|r| r[i].as_deref().is_none_or(|v| v.parse::<f64>().is_ok())))
+        .collect();
+    let line = |cells: Vec<&str>| {
+        let parts: Vec<String> = cells
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let pad = " ".repeat(w[i] - width(c));
+                if numeric[i] { format!("{pad}{c}") } else { format!("{c}{pad}") }
+            })
+            .collect();
+        parts.join("  ").trim_end().to_string() + "\n"
+    };
+    let mut s = line(t.columns.iter().map(String::as_str).collect());
+    s += &(w.iter().map(|n| "-".repeat(*n)).collect::<Vec<_>>().join("  ") + "\n");
+    for r in &t.rows {
+        s += &line(r.iter().map(cell).collect());
+    }
+    s += &format!("（{} 行）\n", t.rows.len());
+    s
 }

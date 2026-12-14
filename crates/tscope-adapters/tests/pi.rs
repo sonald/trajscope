@@ -137,6 +137,12 @@ mod pi_sessions {
         let k = kinds(&fork);
         assert_eq!(&k[..kinds(&tree).len()], kinds(&tree).as_slice());
         assert_eq!(&k[kinds(&tree).len()..], ["prompt", "text"]);
+        // The entries copied from the parent (written before the fork's header) carry the
+        // parent's cost; only the rest is the fork's own.
+        let (all, copied) = (fork.cost_usd.unwrap(), fork.cost_inherited_usd.unwrap());
+        assert!((copied - tree.cost_usd.unwrap()).abs() < 1e-9, "{copied} vs {:?}", tree.cost_usd);
+        assert!(all > copied);
+        assert_eq!(tree.cost_inherited_usd, None);
     }
 
     #[test]

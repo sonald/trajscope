@@ -189,7 +189,7 @@ pub struct Week {
 
 /// A longer gap between two records is time away, not work.
 pub const IDLE: i64 = 5 * 60_000;
-const WEEK: i64 = 7 * 86_400_000;
+pub const WEEK: i64 = 7 * 86_400_000;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HomeVm {
@@ -245,13 +245,14 @@ pub fn home(data: &Path, now: i64, limit: usize, tz_offset_min: i32) -> Result<H
     let mut week = Week::default();
     for t in sessions.iter().filter(|t| t.started.is_some_and(|s| now - s < WEEK && s <= now)) {
         week.sessions += 1;
+        // A pi fork's copied entries were paid for in the session it came from.
         match t.cost_usd {
-            Some(c) => week.cost_usd += c,
+            Some(c) => week.cost_usd += c - t.cost_inherited_usd.unwrap_or(0.0),
             None => week.without_cost += 1,
         }
     }
     // Active time and cost of the week's files, subagents included (their work is the
-    // session's). TODO(M2-11): a pi fork repeats its parent's entries; summed twice here.
+    // session's).
     for t in all.iter().filter(|t| t.started.is_some_and(|s| now - s < WEEK && s <= now)) {
         if part_of_another(t)
             && let Some(c) = t.cost_usd

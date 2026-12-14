@@ -254,6 +254,8 @@ enum Counted {
 
 struct Builder {
     t: Trajectory,
+    /// A fork's header time: entries written before it were copied from the parent.
+    forked_at: Option<Millis>,
     /// Tool calls waiting for their result: call id → seq.
     calls: HashMap<String, u32>,
 }
@@ -273,6 +275,7 @@ impl Builder {
                 started: None,
                 ended: None,
                 cost_usd: None,
+                cost_inherited_usd: None,
                 usage: Usage::default(),
                 model_calls: Vec::new(),
                 events: Vec::new(),
@@ -285,6 +288,7 @@ impl Builder {
                 earlier_calls: Vec::new(),
             },
             calls: HashMap::new(),
+            forked_at: None,
         }
     }
 
@@ -305,6 +309,8 @@ impl Builder {
     /// Tokens and cost pi counts for the session, on any route: model answers, summaries,
     /// `usage` entries and tools that called a model.
     fn spend(&mut self, r: &Value) {
+        let ts = r.get("timestamp").and_then(Value::as_str).and_then(parse_iso_millis);
+        let copied = self.forked_at.zip(ts).is_some_and(|(f, t)| t < f);
         let main = match r.get("type").and_then(Value::as_str) {
             Some("message") => {
                 let m = r.get("message").unwrap_or(&Value::Null);
@@ -312,7 +318,7 @@ impl Builder {
                     Some("assistant") => m.get("usage"),
                     Some("toolResult") => {
                         // Not the session's main usage; only its cost.
-                        self.add_cost(m.get("usage"));
+                        self.add_cost(m.get("usage"), copied);
                         None
                     }
                     _ => None,
@@ -323,13 +329,16 @@ impl Builder {
         };
         if let Some(u) = main {
             self.t.usage.add(&usage(u));
-            self.add_cost(Some(u));
+            self.add_cost(Some(u), copied);
         }
     }
 
-    fn add_cost(&mut self, u: Option<&Value>) {
+    fn add_cost(&mut self, u: Option<&Value>, copied: bool) {
         if let Some(c) = u.and_then(|u| u.pointer("/cost/total")).and_then(Value::as_f64) {
             self.t.cost_usd = Some(self.t.cost_usd.unwrap_or(0.0) + c);
+            if copied {
+                self.t.cost_inherited_usd = Some(self.t.cost_inherited_usd.unwrap_or(0.0) + c);
+            }
         }
     }
 
@@ -343,6 +352,7 @@ impl Builder {
                 }
                 self.t.cwd = s("cwd");
                 self.t.parent_id = s("parentSession").map(|p| id_from_path(&p));
+                self.forked_at = ts.filter(|_| self.t.parent_id.is_some());
                 if let Some(ts) = ts {
                     self.t.started = Some(self.t.started.map_or(ts, |s| s.min(ts)));
                 }
