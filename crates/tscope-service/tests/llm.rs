@@ -73,15 +73,19 @@ fn settings_and_asking_one_session() {
     assert!(e.contains("没有打开"), "{e}");
     s.enabled = true;
     s.save(&config).unwrap();
-    assert!(Settings::configured(&config));
     assert_eq!(Settings::load(&config).unwrap(), s);
-    // On, but no key yet.
+    // On, but no key yet: still not shown, and asking says why.
     if std::env::var_os("TSCOPE_LLM_KEY").is_none() {
+        assert!(!Settings::configured(&config));
         let e = format!("{:#}", ask(&stub, &s, &keys, &data, &t, "为什么失败", 1).unwrap_err());
         assert!(e.contains("API key"), "{e}");
     }
     assert!(stub.sent.lock().unwrap().is_empty());
     keys.set(&s.key_name(), "k").unwrap();
+    s.key_set = true;
+    s.save(&config).unwrap();
+    assert!(Settings::configured(&config));
+    assert!(!std::fs::read_to_string(Settings::path(&config)).unwrap().contains("\"k\""));
     // The manifest first: one request, what goes where.
     let pl = plan(&s, &t, "为什么失败");
     assert_eq!(pl.manifest.chunks.len(), 1);
@@ -92,11 +96,37 @@ fn settings_and_asking_one_session() {
     assert!(ask(&stub, &s, &keys, &data, &t, "为什么失败", 2).unwrap().cached);
     assert_eq!(stub.sent.lock().unwrap().len(), 1);
     assert!(tscope_service::llm::cache_path(&data).is_file());
-    // Confirming: every time by default; once per place when asked not to.
-    assert!(s.must_confirm("/w"));
-    s.ask_every_time = false;
-    s.confirmed.push("/w".into());
-    assert!(!s.must_confirm("/w") && s.must_confirm("/elsewhere"));
+    // Confirming: in a project until "以后不用再问" is ticked there; never with the switch off.
+    let place = tscope_service::llm::place_of(&t);
+    assert_eq!(place, "/w");
+    assert!(s.must_confirm(&place));
+    s.confirmed.push(place.clone());
+    assert!(!s.must_confirm(&place) && s.must_confirm("/elsewhere"));
+    s.confirm_first = false;
+    assert!(!s.must_confirm("/elsewhere"));
     let text = tscope_service::llm::dump(&a);
     assert!(text.starts_with("模型写的 · claude-opus-5-5") && text.contains("#3"));
+}
+
+/// The output as the step detail reads it: once, without the record around it.
+#[test]
+fn a_result_piece_is_the_output_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = session(dir.path());
+    let p = pieces(&t);
+    let first = p.iter().find(|x| x.text.contains("的结果，出错")).unwrap();
+    assert_eq!(first.text.matches("out 150\n").count(), 1);
+    assert!(p.iter().all(|x| !x.text.contains("toolu_") && !x.text.contains("2026-") && !x.text.contains("/w\n")));
+    // Calls made together: each result carries its own output only.
+    let mut s = Session::new("p", "/w", START);
+    s.prompt("look around");
+    let ids = s.calls(&[("Read", json!({"file_path": "/w/a.rs"})), ("Read", json!({"file_path": "/w/b.rs"}))]);
+    s.result(&ids[0], "File does not exist.", true, Value::Null);
+    s.result(&ids[1], "fn b() {}", false, Value::Null);
+    fixtures_gen::write_all(dir.path(), &[Fixture { path: "p.jsonl".into(), body: s.finish() }]).unwrap();
+    let t = tscope_service::open(&dir.path().join("p.jsonl")).unwrap();
+    let results: Vec<String> = pieces(&t).into_iter().filter(|x| x.text.contains("的结果")).map(|x| x.text).collect();
+    assert_eq!(results.len(), 2);
+    assert!(results[0].ends_with("出错：File does not exist.") && !results[0].contains("fn b()"), "{results:?}");
+    assert!(results[1].ends_with("：fn b() {}"), "{results:?}");
 }

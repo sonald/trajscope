@@ -641,7 +641,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         (Some(i), Some(o)) => format!("${i} / ${o} 每百万 token（输入 / 输出）"),
                         _ => "价格未知".into(),
                     };
-                    println!("{price}；发送前{}", if st.ask_every_time { "每次都先确认" } else { "只在第一次确认" });
+                    println!(
+                        "{price}；{}",
+                        if st.confirm_first {
+                            "第一次在一个项目里用时先确认"
+                        } else {
+                            "发送前不确认"
+                        }
+                    );
+                    println!("API key：{}", if st.key_set { "存在系统钥匙串里" } else { "还没有（tscope llm key）" });
                 }
                 Some(LlmCmd::On | LlmCmd::Off) => {
                     st.enabled = matches!(cmd, Some(LlmCmd::On));
@@ -681,6 +689,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 Some(LlmCmd::Key { delete }) => {
                     if delete {
                         SystemKeys.delete(&st.key_name())?;
+                        st.key_set = false;
+                        st.save(&config)?;
                         println!("删掉了");
                     } else {
                         let mut key = String::new();
@@ -688,6 +698,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         let key = key.trim();
                         anyhow::ensure!(!key.is_empty(), "没有读到 key（从标准输入给）");
                         SystemKeys.set(&st.key_name(), key)?;
+                        st.key_set = true;
+                        st.save(&config)?;
                         println!("存进了系统钥匙串");
                     }
                 }
@@ -696,7 +708,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 }
                 Some(LlmCmd::Ask { file, question, yes }) => {
                     let t = read(&file)?;
-                    let place = t.cwd.clone().unwrap_or_default();
+                    let place = tscope_service::llm::place_of(&t);
                     if st.must_confirm(&place) && !yes {
                         manifest(&tscope_service::llm::plan(&st, &t, &question).manifest);
                         print!("发送？[y/N] ");

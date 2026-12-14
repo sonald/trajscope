@@ -10,18 +10,16 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use tscope_analysis::detect::texts_from_bytes;
 use tscope_analysis::llm::{self, Answer, Cache, Http, Job, Kind, Piece, Plan, Provider};
 use tscope_model::{EventKind, Trajectory, TurnOrigin};
-use tscope_payload::record::read_source;
 
 use crate::reader::{Numbering, numbering};
 
 /// Every event the model may need, in order, each starting with `[#seq]`; tool inputs and
-/// outputs in full, read back from the file (01 LLM-3: nothing is cut).
+/// outputs in full, read back from the file the way the step detail reads them, without its
+/// head-and-tail cut (01 LLM-3: nothing is cut).
 pub fn pieces(t: &Trajectory) -> Vec<Piece> {
-    let bytes = read_source(Path::new(&t.path)).map(|b| b.to_vec()).unwrap_or_default();
-    let texts = texts_from_bytes(t, &bytes);
+    let mut outputs: std::collections::HashMap<u32, String> = std::collections::HashMap::new();
     let numbers = numbering(t, crate::is_subagent_path(Path::new(&t.path)), &mut Numbering::default());
     let mut out = Vec::new();
     let (mut turn_at, mut round, mut group) = (u32::MAX, 0u32, None);
@@ -45,9 +43,12 @@ pub fn pieces(t: &Trajectory) -> Vec<Piece> {
             EventKind::AgentText { text } => format!("[#{s}] 智能体：{text}"),
             EventKind::Thinking { text, .. } if !text.trim().is_empty() => format!("[#{s}] 智能体思考：{text}"),
             EventKind::ToolCall(c) => {
-                let input = texts
-                    .get(&s)
-                    .map(|x| x.input.clone())
+                let d = crate::detail::step_detail(t, s, 0).ok();
+                if let Some(d) = &d {
+                    outputs.insert(s, d.output_text.clone());
+                }
+                let input = d
+                    .map(|d| d.input)
                     .filter(|x| !x.is_empty())
                     .or_else(|| c.command.clone())
                     .or_else(|| c.path.clone())
@@ -67,7 +68,7 @@ pub fn pieces(t: &Trajectory) -> Vec<Piece> {
                     how.push(format!("退出码 {code}"));
                 }
                 let how = if how.is_empty() { String::new() } else { format!("，{}", how.join("，")) };
-                let output = texts.get(call_seq).map(|x| x.output.clone()).unwrap_or_default();
+                let output = outputs.get(call_seq).cloned().unwrap_or_default();
                 format!("[#{s}] #{call_seq} 的结果{how}：{output}")
             }
             EventKind::Compaction { .. } => format!("[#{s}] （上下文在这里被压缩）"),
@@ -88,10 +89,15 @@ pub fn pieces(t: &Trajectory) -> Vec<Piece> {
 pub struct Settings {
     pub enabled: bool,
     pub provider: Provider,
-    /// Ask before every send (the default), or only the first time in a project or dataset.
+    /// A key was put in the keychain for this service (written by `tscope llm key`; the key
+    /// itself is never here). Lets the front ends decide what to show without opening the
+    /// keychain.
+    #[serde(default)]
+    pub key_set: bool,
+    /// 设置 › 发送: "第一次在一个项目里用时，先给我看发什么、多少钱".
     #[serde(default = "yes")]
-    pub ask_every_time: bool,
-    /// Projects and datasets already confirmed once.
+    pub confirm_first: bool,
+    /// Projects and datasets where "这个项目以后不用再问" was ticked.
     #[serde(default)]
     pub confirmed: Vec<String>,
 }
@@ -105,7 +111,8 @@ impl Default for Settings {
         Settings {
             enabled: false,
             provider: Provider::anthropic(llm::DEFAULT_MODEL),
-            ask_every_time: true,
+            key_set: false,
+            confirm_first: true,
             confirmed: Vec::new(),
         }
     }
@@ -131,14 +138,19 @@ impl Settings {
         Ok(())
     }
 
-    /// Turned on: the front ends show the LLM features (a missing key is said when sending).
+    /// On, with a key: the front ends show the LLM features. Without it they show none of
+    /// them (05 M5-6). Does not open the keychain.
+    pub fn ready(&self) -> bool {
+        self.enabled && (self.key_set || std::env::var("TSCOPE_LLM_KEY").is_ok_and(|k| !k.is_empty()))
+    }
+
     pub fn configured(config: &Path) -> bool {
-        Settings::load(config).is_ok_and(|s| s.enabled)
+        Settings::load(config).is_ok_and(|s| s.ready())
     }
 
     /// Whether this send needs the person to look at the manifest first.
     pub fn must_confirm(&self, place: &str) -> bool {
-        self.ask_every_time || !self.confirmed.iter().any(|c| c == place)
+        self.confirm_first && !self.confirmed.iter().any(|c| c == place)
     }
 
     /// The name the key is kept under: one per kind of service and address.
@@ -207,6 +219,14 @@ pub fn key(settings: &Settings, keys: &dyn Keys) -> Result<String> {
         return Ok(k);
     }
     keys.get(&settings.key_name())?.context("还没有填 API key（tscope llm key）")
+}
+
+/// The project or dataset a trajectory belongs to, for "这个项目以后不用再问".
+pub fn place_of(t: &Trajectory) -> String {
+    match &t.eval {
+        Some(e) => format!("dataset:{}", e.dataset),
+        None => t.cwd.clone().unwrap_or_default(),
+    }
 }
 
 /// Where answers are cached: beside the labels in the index folder, not in the catalog (an
