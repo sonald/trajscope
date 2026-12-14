@@ -248,6 +248,8 @@ impl Shell {
         match crate::open(path) {
             Ok(t) => {
                 let mut nav = ReaderNav::new(t, crate::is_subagent_path(path), self.tz_offset_min);
+                // Labels live beside the index (05 M5-4); without them the reader still reads.
+                let _ = nav.attach_labels(&self.data);
                 // As in the desktop app: a session written in the last two minutes is followed
                 // (its latest turn, in the conversation); a finished one opens on its 概览.
                 let live = std::fs::metadata(path)
@@ -628,6 +630,8 @@ fn reader_vm(r: &ReaderNav) -> Value {
         } else { Vec::new() },
         "search": {"on": r.searching, "query": r.query, "hits": hits, "at": at},
         "highlights": m.highlights.len(), "help": r.help,
+        "marks": r.trajectory_marks(), "marked": r.marked,
+        "codebook": r.codebook().iter().map(|c| json!({"key": c.key, "name": c.name})).collect::<Vec<_>>(),
     })
 }
 

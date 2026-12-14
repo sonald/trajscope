@@ -111,7 +111,10 @@ fn main() -> anyhow::Result<()> {
         tscope_service::follow::Follower::open(&path).map_err(|e| anyhow::anyhow!("读不了 {}：{e}", path.display()))?;
     let follow_now = std::env::var("TSCOPE_FOLLOW").as_deref() != Ok("0");
     let tz = std::env::var("TSCOPE_UTC_OFFSET").map(|s| offset_minutes(&s)).unwrap_or_else(|_| local_offset_minutes());
-    let nav = ReaderNav::new(traj, tscope_service::is_subagent_path(&path), tz);
+    let mut nav = ReaderNav::new(traj, tscope_service::is_subagent_path(&path), tz);
+    if let Some(data) = tscope_service::index::default_root() {
+        let _ = nav.attach_labels(&data);
+    }
     let opened = started.elapsed();
     let forced_dark = forced_dark();
     let keys: Vec<String> =

@@ -16,9 +16,11 @@
 //!   `turns`.
 //! - A bare word that is not a column is a string (`harness == codex`); `-7d`, `-12h`, `-30m`
 //!   are times that long before now.
+//! - `x == null` / `x != null` ask whether a value is missing.
 //! - `x ~ /re/` matches a regular expression; `x ~ "text"` contains the text, ignoring case.
 //! - `steps.any(p)`, `steps.all(p)`, `steps.count(p)` look at the trajectory's tool calls
-//!   (columns of `tool_calls`; `tool` is `tool_name`).
+//!   (columns of `tool_calls`; `tool` is `tool_name`); `labels.any(p)`, `labels.all(p)` and
+//!   `labels.count(p)` look at what people marked on it (`code`, `seq`, `note`, `at`).
 //! - Names kept from 02: `started_at`, `ended_at`, `n_steps`, `cost`.
 
 use std::collections::BTreeSet;
@@ -223,6 +225,7 @@ fn columns_of(source: &str) -> BTreeSet<String> {
             .map(|s| s.to_string())
             .collect()
         }
+        "labels" => c = ["path", "seq", "code", "note", "at"].iter().map(|s| s.to_string()).collect(),
         "turns" => {
             c = [
                 "traj_id",
@@ -330,6 +333,10 @@ impl Parser<'_> {
             Some(Tok::Op(op @ ("==" | "!=" | "<" | "<=" | ">" | ">="))) => {
                 self.at += 1;
                 let r = self.add_value()?;
+                // `x == null` asks whether it is missing (in SQL, `= NULL` is never true).
+                if r == "NULL" && matches!(op, "==" | "!=") {
+                    return Ok(format!("({l} IS {}NULL)", if op == "!=" { "NOT " } else { "" }));
+                }
                 let op = match op {
                     "==" => "=",
                     "!=" => "<>",
@@ -427,20 +434,25 @@ impl Parser<'_> {
                 Ok(e)
             }
             Some(Tok::LBrack) => bail!("列表只能写在 in 后面"),
-            Some(Tok::Ident(w)) if w == "steps" && self.peek() == Some(&Tok::Dot) => {
+            Some(Tok::Ident(w)) if (w == "steps" || w == "labels") && self.peek() == Some(&Tok::Dot) => {
                 self.at += 1;
-                let Some(Tok::Ident(f)) = self.next() else { bail!("steps. 后面应该是 any、all 或 count") };
-                // The predicate is about tool calls.
-                let outer = std::mem::replace(&mut self.cols, columns_of("tool_calls"));
+                let Some(Tok::Ident(f)) = self.next() else { bail!("{w}. 后面应该是 any、all 或 count") };
+                // The predicate is about tool calls, or about labels.
+                let inner = if w == "steps" { "tool_calls" } else { "labels" };
+                let outer = std::mem::replace(&mut self.cols, columns_of(inner));
                 let args = self.args();
                 self.cols = outer;
                 let p = args?.into_iter().next().unwrap_or_else(|| "TRUE".into());
-                let from = "FROM tool_calls s WHERE s.traj_id = t.traj_id";
+                let from = if w == "steps" {
+                    "FROM tool_calls s WHERE s.traj_id = t.traj_id"
+                } else {
+                    "FROM labels s WHERE s.path = t.path"
+                };
                 match f.as_str() {
                     "any" => Ok(format!("EXISTS (SELECT 1 {from} AND {p})")),
                     "all" => Ok(format!("NOT EXISTS (SELECT 1 {from} AND NOT ({p}))")),
                     "count" => Ok(format!("(SELECT count(*) {from} AND {p})")),
-                    other => bail!("没有 steps.{other}（有 any、all、count）"),
+                    other => bail!("没有 {w}.{other}（有 any、all、count）"),
                 }
             }
             Some(Tok::Ident(w)) if self.peek() == Some(&Tok::LParen) => {
@@ -478,12 +490,12 @@ pub fn compile(src: &str, now: i64) -> Result<String> {
     let toks = lex(src)?;
     let mut i = 0;
     let source = match toks.first() {
-        Some(Tok::Ident(s)) if matches!(s.as_str(), "trajectories" | "steps" | "tool_calls" | "turns") => {
+        Some(Tok::Ident(s)) if matches!(s.as_str(), "trajectories" | "steps" | "tool_calls" | "turns" | "labels") => {
             i = 1;
             s.clone()
         }
         Some(Tok::Pipe) => "trajectories".into(),
-        _ => bail!("TQL 要从 trajectories、steps、tool_calls 或 turns 开始，或者以 | 开头"),
+        _ => bail!("TQL 要从 trajectories、steps、tool_calls、turns 或 labels 开始，或者以 | 开头"),
     };
     let mut cols = columns_of(&source);
     // Stages: each is a CTE over the previous one.

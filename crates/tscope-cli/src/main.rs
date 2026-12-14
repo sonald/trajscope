@@ -108,6 +108,16 @@ enum Cmd {
         #[command(subcommand)]
         cmd: DatasetCmd,
     },
+    /// Labels (标注): list them, add one, the codebook, export and import, the review queue.
+    Labels {
+        #[command(subcommand)]
+        cmd: Option<LabelsCmd>,
+        /// Only this code.
+        #[arg(long)]
+        code: Option<String>,
+        #[arg(long)]
+        data: Option<PathBuf>,
+    },
     /// Serve the terminal app: JSON-RPC 2.0, one message per line, on stdin and stdout.
     Serve {
         #[arg(long)]
@@ -166,6 +176,33 @@ enum Cmd {
     SegCounts {
         /// Session files, or directories to search.
         paths: Vec<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum LabelsCmd {
+    /// Put a label on a trajectory, or on one of its steps.
+    Add {
+        file: PathBuf,
+        code: String,
+        /// `2.5`: turn 2, step 5; without it the whole trajectory.
+        #[arg(long)]
+        step: Option<String>,
+        #[arg(long, default_value = "")]
+        note: String,
+    },
+    /// The codes and their keys in the reader.
+    Codebook,
+    /// Everything (codebook and labels) as JSON Lines, to a file or stdout (`-`).
+    Export { file: PathBuf },
+    /// Read what export wrote: its codebook replaces this one, its labels are added.
+    Import { file: PathBuf },
+    /// What still needs a label: the trajectories a TQL query picks (it must give `path`)
+    /// that carry none yet.
+    Queue {
+        tql: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
     },
 }
 
@@ -508,6 +545,71 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let q = tscope_query::Query::open_loaded(&store)?;
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
             print!("{}", tscope_service::stats::dump(&tscope_service::stats::stats(&q, now)?));
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Labels { cmd, code, data } => {
+            use tscope_store::labels::Labels;
+            let data = data.or_else(tscope_service::index::default_root).context("找不到索引的目录，用 --data 指定")?;
+            let l = Labels::open(&data)?;
+            match cmd {
+                None => {
+                    let all: Vec<_> =
+                        l.list(None)?.into_iter().filter(|x| code.as_deref().is_none_or(|c| x.code == c)).collect();
+                    print!("{}", tscope_service::labels::dump(&all, &l.codebook()?));
+                    println!("共 {} 条", all.len());
+                }
+                Some(LabelsCmd::Codebook) => print!("{}", tscope_service::labels::dump_codebook(&l.codebook()?)),
+                Some(LabelsCmd::Add { file, code, step, note }) => {
+                    let t = open(&file).with_context(|| format!("读不了 {}", file.display()))?;
+                    if !l.codebook()?.iter().any(|c| c.code == code) {
+                        anyhow::bail!("编码本里没有 {code}（tscope labels codebook 看有哪些）");
+                    }
+                    let seq = match step {
+                        None => None,
+                        Some(s) => {
+                            let m = build(&t, &Rules::builtin(), &ReaderOpts::default());
+                            let (turn, n) = s.split_once('.').context("步要写成 回合.步，比如 2.5")?;
+                            let (turn, n): (usize, usize) = (turn.parse()?, n.parse()?);
+                            let seq = m
+                                .turns
+                                .iter()
+                                .find(|tv| tv.index == turn)
+                                .and_then(|tv| steps_in(tv).into_iter().find(|x| x.n == n).map(|x| x.seq))
+                                .context("没有这一步")?;
+                            Some(seq)
+                        }
+                    };
+                    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
+                    l.add(&tscope_store::labels::Label { path: t.path.clone(), seq, code, note, at })?;
+                    l.snapshot()?;
+                    println!("标好了");
+                }
+                Some(LabelsCmd::Export { file }) => {
+                    let text = l.export()?;
+                    if file.as_os_str() == "-" {
+                        print!("{text}");
+                    } else {
+                        std::fs::write(&file, text)?;
+                        println!("写到了 {}", file.display());
+                    }
+                }
+                Some(LabelsCmd::Import { file }) => {
+                    let n = l.import(&std::fs::read_to_string(&file)?)?;
+                    println!("读进 {n} 条");
+                }
+                Some(LabelsCmd::Queue { tql, limit }) => {
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
+                    let q = tscope_service::labels::queue(
+                        &data,
+                        tql.as_deref().unwrap_or(tscope_service::labels::ALL),
+                        now,
+                    )?;
+                    println!("已标 {} / {}，还有 {} 条", q.done, q.total, q.todo.len());
+                    for (path, title) in q.todo.iter().take(limit) {
+                        println!("  {title}  {path}");
+                    }
+                }
+            }
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Similar { file, step, data } => {

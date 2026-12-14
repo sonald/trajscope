@@ -541,7 +541,9 @@ impl ReaderView {
         match Follower::open(path) {
             Ok((traj, follower)) => {
                 let tz = self.nav.opts.tz_offset_min;
-                self.nav = ReaderNav::new(traj, tscope_service::is_subagent_path(path), tz);
+                let mut nav = ReaderNav::new(traj, tscope_service::is_subagent_path(path), tz);
+                nav.carry_labels(&mut self.nav);
+                self.nav = nav;
                 self.notice = None;
                 self.depth = 0;
                 self.scrolls.clear();
@@ -1848,8 +1850,9 @@ impl ReaderView {
             ("n p", "下一个 / 上一个值得看的地方"),
             ("o", "在原文里打开当前步骤"),
             ("v", "当前回合在按段 / 逐条之间切换"),
-            ("2  5", "对话页 / 原文页"),
+            ("1 2 3 4 5", "概览 / 对话 / 改动 / 时间线 / 原文"),
             ("c", "复制菜单，再按数字选"),
+            ("g b u", "标注 通过 / 失败 / 首个失败；大写标整条"),
             ("/", "在这条会话里搜索；Enter 跳到第一处，Esc 清空"),
             ("?", "帮助"),
         ];
@@ -1903,6 +1906,9 @@ fn row_element(
                 .flex_col()
                 .gap(px(12.))
                 .child(div().text_size(px(t.small)).text_color(p.faint).child(facts))
+                .children((!r.marks.is_empty()).then(|| {
+                    div().text_size(px(t.small)).text_color(p.accent).child(format!("标了：{}", r.marks.join(" · ")))
+                }))
                 .child(
                     div()
                         .text_size(px(t.title))
@@ -1970,6 +1976,10 @@ fn row_element(
                                 .text_color(p.faint)
                                 .child(d)
                         })),
+                )
+                .children(
+                    (!r.marks.is_empty())
+                        .then(|| div().flex_none().text_size(px(13.)).text_color(p.accent).child(r.marks.join(" · "))),
                 )
                 .child(
                     div()
@@ -2119,6 +2129,17 @@ impl Render for ReaderView {
             }))
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(p.sel))
             .child(self.top_bar(p, cx))
+            .children(self.nav.marked.clone().filter(|_| self.notice.is_none()).map(|m| {
+                div()
+                    .flex_none()
+                    .px(px(20.))
+                    .py(px(8.))
+                    .bg(p.card)
+                    .border_b_1()
+                    .border_color(p.line)
+                    .text_color(p.accent)
+                    .child(m)
+            }))
             .children(self.notice.clone().map(|n| {
                 div()
                     .flex_none()

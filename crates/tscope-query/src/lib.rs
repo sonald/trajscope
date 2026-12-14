@@ -6,7 +6,9 @@
 //! - `steps`: one row per event (`steps.parquet`); a tool result's status is on its own row,
 //!   which points at its call with `pair_seq`;
 //! - `tool_calls`: each call with its result's status beside it;
-//! - `turns`: per turn of each file (turn 0, before the first prompt, is left out).
+//! - `turns`: per turn of each file (turn 0, before the first prompt, is left out);
+//! - `labels`: what people marked (05 M5-4), from the index's `labels.parquet`: `path`, `seq`
+//!   (NULL: the whole trajectory), `code`, `note`, `at`.
 //!
 //! DuckDB never reaches the network: parquet is built in and extensions are not installed or
 //! loaded on demand.
@@ -65,13 +67,30 @@ FROM steps WHERE turn > 0 GROUP BY traj_id, turn";
 impl Query {
     /// Views over the store's live segments.
     pub fn open(store: &Store) -> Result<Query> {
-        Query::over(&store.segment_paths("traj")?, &store.segment_paths("steps")?)
+        let q = Query::over(&store.segment_paths("traj")?, &store.segment_paths("steps")?)?;
+        q.load_labels(store.root())?;
+        Ok(q)
     }
 
     /// Like [`Query::open`], but the segments are read once into tables in memory: for many
     /// queries in a row (every query on the views reads every segment file again).
     pub fn open_loaded(store: &Store) -> Result<Query> {
-        Query::build(&store.segment_paths("traj")?, &store.segment_paths("steps")?, true)
+        let q = Query::build(&store.segment_paths("traj")?, &store.segment_paths("steps")?, true)?;
+        q.load_labels(store.root())?;
+        Ok(q)
+    }
+
+    /// The `labels` view over the snapshot in the index folder `dir`, when there is one (the
+    /// view is empty until then).
+    pub fn load_labels(&self, dir: &std::path::Path) -> Result<()> {
+        let file = tscope_store::labels::Labels::snapshot_path(dir);
+        if file.is_file() {
+            self.db.execute_batch(&format!(
+                "DROP TABLE IF EXISTS labels; DROP VIEW IF EXISTS labels; {}",
+                source("labels", &[file], &tscope_store::labels::label_schema(), false)
+            ))?;
+        }
+        Ok(())
     }
 
     /// Like [`Query::over`], read into memory once.
@@ -91,6 +110,7 @@ impl Query {
         db.execute_batch(&source("steps", steps, &StepRow::schema(), load))?;
         db.execute_batch(TOOL_CALLS)?;
         db.execute_batch(TURNS)?;
+        db.execute_batch(&source("labels", &[], &tscope_store::labels::label_schema(), false))?;
         Ok(Query { db, results: AtomicUsize::new(0) })
     }
 

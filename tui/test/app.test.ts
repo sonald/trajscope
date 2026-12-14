@@ -158,3 +158,17 @@ test("stats: a query typed and run", async () => {
   assert.equal(a.ui.vm.page.sessions, 2)
   assert.match(a.screen(), /花得最多的会话/)
 })
+
+test("labels: a codebook key marks the focused row, the list shows it", async () => {
+  const a = await start()
+  await a.press("j", "j", "enter", "2")
+  assert.equal(a.ui.vm.page.page, "convo")
+  await a.press("b")
+  assert.equal(a.ui.vm.page.marked, "标了 失败")
+  assert.match(a.screen(), /标了 失败/)
+  assert.match(a.screen(), /\[失败\]/)
+  // The same key again takes it off.
+  await a.press("b")
+  assert.equal(a.ui.vm.page.marked, "去掉 失败")
+  assert.doesNotMatch(a.screen(), /\[失败\]/)
+})

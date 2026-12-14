@@ -159,6 +159,10 @@ pub struct Row {
     pub focusable: bool,
     /// Matches the search, or holds a row that does.
     pub hit: bool,
+    /// The event the row is: a turn's message, a step.
+    pub seq: Option<u32>,
+    /// Labels on it, by name (05 M5-4).
+    pub marks: Vec<String>,
 }
 
 /// One entry of the back history (04 C6): a place in this reader, or the reader one level up,
@@ -222,6 +226,10 @@ pub struct ReaderNav {
     pending_whole: Option<Trajectory>,
     /// A dataset sample's group (itself included), in sample order.
     pub siblings: Vec<std::path::PathBuf>,
+    /// Labels (05 M5-4): open once the front end knows the index; a codebook key marks.
+    labels: Option<tscope_store::labels::Labels>,
+    /// What the last mark did, for the status line: "标了 通过", "去掉 通过".
+    pub marked: Option<String>,
 }
 
 impl ReaderNav {
@@ -259,6 +267,8 @@ impl ReaderNav {
             pending: Vec::new(),
             pending_whole: None,
             siblings: Vec::new(),
+            labels: None,
+            marked: None,
         };
         if nav.traj.harness == tscope_model::Harness::Dataset {
             nav.siblings = crate::sample::siblings(Path::new(&nav.traj.path));
@@ -289,8 +299,10 @@ impl ReaderNav {
         let Ok(t) = crate::open(&next) else { return false };
         let (page, tz) = (self.page, self.opts.tz_offset_min);
         let siblings = std::mem::take(&mut self.siblings);
+        let labels = self.labels.take();
         *self = ReaderNav::new(t, false, tz);
         self.siblings = siblings;
+        self.labels = labels;
         self.page = page;
         true
     }
@@ -693,6 +705,7 @@ impl ReaderNav {
 
     /// Handle a key by its name. Returns false for keys the reader does not use.
     pub fn key(&mut self, key: &str) -> bool {
+        self.marked = None;
         if self.searching {
             // Typing goes to the search box; only Esc and Enter are the reader's.
             match key {
@@ -726,8 +739,79 @@ impl ReaderNav {
                 self.act(a);
                 true
             }
-            None => false,
+            None => self.mark(key),
         }
+    }
+
+    /// Keep labels in `labels.db` of the index at `data` (05 M5-4). Without it the codebook
+    /// keys do nothing.
+    pub fn attach_labels(&mut self, data: &Path) -> anyhow::Result<()> {
+        self.labels = Some(tscope_store::labels::Labels::open(data)?);
+        Ok(())
+    }
+
+    /// Keep the labels of the reader this one replaces (a file dropped on the window).
+    pub fn carry_labels(&mut self, from: &mut ReaderNav) {
+        self.labels = from.labels.take();
+    }
+
+    pub fn codebook(&self) -> Vec<tscope_store::labels::Code> {
+        self.labels.as_ref().and_then(|l| l.codebook().ok()).unwrap_or_default()
+    }
+
+    /// What a mark on `key` would be on: the focused step, else the open one, else the turn's
+    /// message.
+    fn mark_target(&self) -> Option<u32> {
+        let t = self.current()?;
+        let steps = crate::reader::steps_in(t);
+        let by_key = |k: &str| {
+            let n: usize = k.split_once(".n")?.1.parse().ok()?;
+            steps.iter().find(|s| s.n == n).map(|s| s.seq)
+        };
+        self.focus.as_deref().and_then(by_key).or_else(|| self.selected_step().map(|s| s.seq)).or(t.prompt_seq)
+    }
+
+    /// A codebook key: its code goes on (or off) the target; the same letter in capitals marks
+    /// the whole trajectory.
+    fn mark(&mut self, key: &str) -> bool {
+        let Some(db) = &self.labels else { return false };
+        let lower = key.to_lowercase();
+        let Some(code) = db.codebook().ok().and_then(|cb| cb.into_iter().find(|c| c.key == lower)) else {
+            return false;
+        };
+        let whole = key != lower;
+        let seq = if whole { None } else { self.mark_target() };
+        if !whole && seq.is_none() {
+            return false;
+        }
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+        let db = self.labels.as_ref().expect("checked");
+        match db.toggle(&self.traj.path, seq, &code.code, at) {
+            Ok(on) => {
+                let what = if whole { "整条" } else { "" };
+                self.marked = Some(format!("{}{what} {}", if on { "标了" } else { "去掉" }, code.name));
+            }
+            Err(e) => self.marked = Some(format!("标不上：{e}")),
+        }
+        true
+    }
+
+    /// The labels of this trajectory by event (None: the whole trajectory), shown by name.
+    pub fn marks(&self) -> HashMap<Option<u32>, Vec<String>> {
+        let mut out: HashMap<Option<u32>, Vec<String>> = HashMap::new();
+        let Some(db) = &self.labels else { return out };
+        let names: HashMap<String, String> =
+            db.codebook().unwrap_or_default().into_iter().map(|c| (c.code, c.name)).collect();
+        for l in db.list(Some(&self.traj.path)).unwrap_or_default() {
+            let name = names.get(&l.code).cloned().unwrap_or(l.code);
+            out.entry(l.seq).or_default().push(name);
+        }
+        out
+    }
+
+    /// The marks on the whole trajectory, for the header.
+    pub fn trajectory_marks(&self) -> Vec<String> {
+        self.marks().remove(&None).unwrap_or_default()
     }
 
     pub fn act(&mut self, a: Action) {
@@ -1070,6 +1154,7 @@ impl ReaderNav {
             };
             let title = if t.origin == TurnOrigin::System { t.headline.clone() } else { t.prompt.clone() };
             out.push(row(RowKind::Prompt, 0, format!("t{}.p", t.index), who, title));
+            out[0].seq = t.prompt_seq;
         }
         if let (Some(p), Some(first)) = (t.prompt_seq, out.first_mut()) {
             first.hit = self.hit_set.contains(&p);
@@ -1080,6 +1165,14 @@ impl ReaderNav {
         if let Some(f) = &self.focus {
             for r in &mut out {
                 r.focused = r.focusable && &r.key == f;
+            }
+        }
+        if self.labels.is_some() {
+            let marks = self.marks();
+            for r in out.iter_mut().filter(|r| r.seq.is_some()) {
+                if let Some(m) = marks.get(&r.seq) {
+                    r.marks = m.clone();
+                }
             }
         }
         out
@@ -1293,6 +1386,8 @@ fn row(kind: RowKind, depth: u8, key: String, lead: &str, title: String) -> Row 
         focused: false,
         focusable: false,
         hit: false,
+        seq: None,
+        marks: Vec::new(),
     }
 }
 
@@ -1305,6 +1400,7 @@ fn step_row(turn: usize, s: &StepVm, depth: u8) -> Row {
     r.failed = s.status == StepStatus::Failed;
     r.selected = s.selected;
     r.focusable = true;
+    r.seq = Some(s.seq);
     r
 }
 

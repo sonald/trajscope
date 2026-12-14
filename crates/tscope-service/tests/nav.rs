@@ -570,3 +570,36 @@ fn changes_tab_and_back() {
     keys(&mut n, "backspace");
     assert_eq!(n.page, Page::Changes);
 }
+
+/// 05 M5-4, 01 L-1: one key labels what is focused; capitals label the whole trajectory.
+#[test]
+fn codebook_keys_label_the_focused_row() {
+    let f = fx(fixtures_gen::basic(), "basic.jsonl");
+    let mut n = nav(&f);
+    // Without the index's labels the keys are not the reader's.
+    assert!(!n.key("b"));
+    let data = tempfile::tempdir().unwrap();
+    n.attach_labels(data.path()).unwrap();
+    // Focus is on a segment: the mark goes on the turn's message.
+    keys(&mut n, "b");
+    assert_eq!(n.marked.as_deref(), Some("标了 失败"));
+    assert_eq!(n.rows()[0].marks, ["失败"]);
+    // Into the segment, on its second step.
+    keys(&mut n, "enter j j u");
+    let rows = n.rows();
+    let on: Vec<_> = rows.iter().filter(|r| !r.marks.is_empty()).map(|r| (r.key.clone(), r.marks.clone())).collect();
+    assert_eq!(
+        on,
+        [("t1.p".to_string(), vec!["失败".to_string()]), ("t1.n2".to_string(), vec!["首个失败".to_string()])]
+    );
+    keys(&mut n, "G");
+    assert_eq!(n.trajectory_marks(), ["通过"]);
+    keys(&mut n, "G");
+    assert_eq!(n.marked.as_deref(), Some("去掉整条 通过"));
+    assert!(n.trajectory_marks().is_empty());
+    // Another key clears the message.
+    keys(&mut n, "j");
+    assert_eq!(n.marked, None);
+    let all = tscope_store::labels::Labels::open(data.path()).unwrap().list(None).unwrap();
+    assert_eq!(all.len(), 2);
+}

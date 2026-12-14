@@ -151,3 +151,24 @@ fn a_result_is_read_a_window_at_a_time() {
     assert_eq!(w.rows.iter().map(|r| r[0].clone().unwrap()).collect::<Vec<_>>(), ["3", "4", "5"]);
     q.drop_result(h).unwrap();
 }
+
+/// 05 M5-4, 01 L-4: labels are data a query can use.
+#[test]
+fn labels_are_queried() {
+    let dir = tempfile::tempdir().unwrap();
+    let q = query(dir.path());
+    // No labels yet: the view is there and empty.
+    assert!(q.tql("| where labels.any(code == fail) | select traj_id", NOW).unwrap().rows.is_empty());
+    let l = tscope_store::labels::Labels::open(dir.path()).unwrap();
+    l.toggle("/x/t1.jsonl", Some(3), "fail", 1).unwrap();
+    l.toggle("/x/t3.jsonl", None, "fail", 2).unwrap();
+    l.toggle("/x/t3.jsonl", Some(1), "first_fail", 3).unwrap();
+    l.toggle("/x/t2.jsonl", None, "pass", 4).unwrap();
+    q.load_labels(dir.path()).unwrap();
+    let ids =
+        |t: &str| -> Vec<String> { q.tql(t, NOW).unwrap().rows.into_iter().map(|r| r[0].clone().unwrap()).collect() };
+    assert_eq!(ids("| where labels.any(code == fail) | sort traj_id | select traj_id"), ["1", "3"]);
+    assert_eq!(ids("| where labels.any(code == fail and seq == null) | select traj_id"), ["3"]);
+    assert_eq!(ids("| where labels.count() == 0 | sort traj_id | select traj_id"), ["4", "5", "6"]);
+    assert_eq!(ids("labels | group code | agg n = count() | sort code | select code"), ["fail", "first_fail", "pass"]);
+}

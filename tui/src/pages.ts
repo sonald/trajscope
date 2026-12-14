@@ -98,6 +98,7 @@ export function draw(frame: Frame, ui: Ui) {
   // The bottom line: what went wrong, else the keys.
   const msg = ui.error ?? vm.notice
   if (msg) put(frame, foot.x + 1, foot.y, msg, foot.columns - 2, st.bad)
+  else if (vm.page?.marked) put(frame, foot.x + 1, foot.y, vm.page.marked, foot.columns - 2, st.accent)
   else put(frame, foot.x + 1, foot.y, hints(vm), foot.columns - 2, st.muted)
 }
 
@@ -114,7 +115,7 @@ function hints(vm: Json): string {
     case "stats":
       return vm.editing ? "改查询 · Enter 运行 · Esc 不改了" : "/ 改查询 · w 周 · m 月 · j/k 移动 · Enter 打开"
     case "reader":
-      return "j/k 移动 · Enter 展开或看这一步 · [ ] 回合 · n/p 值得看的地方 · 1 概览 2 对话 3 改动 4 时间线 5 原文 · ? 全部快捷键"
+      return "j/k 移动 · Enter 展开或看这一步 · [ ] 回合 · n/p 值得看的地方 · 1 概览 2 对话 3 改动 4 时间线 5 原文 · g/b/u 标注"
     default:
       return "j/k 移动 · Enter 打开 · Esc 回主页"
   }
@@ -351,6 +352,7 @@ function reader(frame: Frame, area: Rect, ui: Ui, st: Styles) {
     put(frame, body.x + widthOf(p.card.verdict) + 2, y++, p.card.detail, body.columns - 16, st.muted)
     y++
   }
+  if (p.marks?.length) put(frame, body.x, y++, `整条标了：${p.marks.join(" · ")}`, body.columns, st.accent)
   if (p.search?.on || p.search?.query) {
     const s = p.search
     put(frame, body.x, y++, `/ ${s.query}${s.on ? "▏" : ""}   ${s.hits ? `第 ${s.at ?? "-"} / ${s.hits} 处` : s.query ? "没有找到" : ""}`, body.columns, st.muted)
@@ -387,7 +389,8 @@ function convo(frame: Frame, r: Rect, ui: Ui, st: Styles) {
     const indent = "  ".repeat(row.depth ?? 0)
     const fold = row.open === true ? "▾ " : row.open === false ? "▸ " : ""
     const lead = row.lead ? `${row.lead}  ` : ""
-    const left = `${indent}${fold}${lead}${row.title}${row.fact ? `  ${row.fact}` : ""}`
+    const marks = row.marks?.length ? `  [${row.marks.join(" · ")}]` : ""
+    const left = `${indent}${fold}${lead}${row.title}${row.fact ? `  ${row.fact}` : ""}${marks}`
     const style = on ? st.sel : row.failed ? st.bad : row.kind === "prompt" ? st.bold : undefined
     line(frame, { ...r, columns: listW }, r.y + i, left, row.right ?? "", st, style, on ? st.sel : st.muted)
   })
