@@ -226,6 +226,9 @@ fn columns_of(source: &str) -> BTreeSet<String> {
             .collect()
         }
         "labels" => c = ["traj_id", "path", "seq", "code", "note", "at"].iter().map(|s| s.to_string()).collect(),
+        "judged" => {
+            c = ["traj_id", "judge", "verdict", "seqs", "why", "model", "at"].iter().map(|s| s.to_string()).collect()
+        }
         "turns" => {
             c = [
                 "traj_id",
@@ -434,20 +437,18 @@ impl Parser<'_> {
                 Ok(e)
             }
             Some(Tok::LBrack) => bail!("列表只能写在 in 后面"),
-            Some(Tok::Ident(w)) if (w == "steps" || w == "labels") && self.peek() == Some(&Tok::Dot) => {
+            Some(Tok::Ident(w))
+                if matches!(w.as_str(), "steps" | "labels" | "judged") && self.peek() == Some(&Tok::Dot) =>
+            {
                 self.at += 1;
                 let Some(Tok::Ident(f)) = self.next() else { bail!("{w}. 后面应该是 any、all 或 count") };
-                // The predicate is about tool calls, or about labels.
-                let inner = if w == "steps" { "tool_calls" } else { "labels" };
+                // The predicate is about tool calls, labels, or judge columns' answers.
+                let inner = if w == "steps" { "tool_calls" } else { w.as_str() };
                 let outer = std::mem::replace(&mut self.cols, columns_of(inner));
                 let args = self.args();
                 self.cols = outer;
                 let p = args?.into_iter().next().unwrap_or_else(|| "TRUE".into());
-                let from = if w == "steps" {
-                    "FROM tool_calls s WHERE s.traj_id = t.traj_id"
-                } else {
-                    "FROM labels s WHERE s.traj_id = t.traj_id"
-                };
+                let from = format!("FROM {inner} s WHERE s.traj_id = t.traj_id");
                 match f.as_str() {
                     "any" => Ok(format!("EXISTS (SELECT 1 {from} AND {p})")),
                     "all" => Ok(format!("NOT EXISTS (SELECT 1 {from} AND NOT ({p}))")),
@@ -490,12 +491,14 @@ pub fn compile(src: &str, now: i64) -> Result<String> {
     let toks = lex(src)?;
     let mut i = 0;
     let source = match toks.first() {
-        Some(Tok::Ident(s)) if matches!(s.as_str(), "trajectories" | "steps" | "tool_calls" | "turns" | "labels") => {
+        Some(Tok::Ident(s))
+            if matches!(s.as_str(), "trajectories" | "steps" | "tool_calls" | "turns" | "labels" | "judged") =>
+        {
             i = 1;
             s.clone()
         }
         Some(Tok::Pipe) => "trajectories".into(),
-        _ => bail!("TQL 要从 trajectories、steps、tool_calls、turns 或 labels 开始，或者以 | 开头"),
+        _ => bail!("TQL 要从 trajectories、steps、tool_calls、turns、labels 或 judged 开始，或者以 | 开头"),
     };
     let mut cols = columns_of(&source);
     // Stages: each is a CTE over the previous one.

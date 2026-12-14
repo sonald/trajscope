@@ -27,6 +27,7 @@
 //! changed. After [`MAX_PARTS`] parts the rows are merged into a new generation.
 
 pub mod fts;
+pub mod judges;
 pub mod labels;
 pub mod rows;
 

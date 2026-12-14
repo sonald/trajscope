@@ -173,3 +173,59 @@ fn labels_are_queried() {
     assert_eq!(ids("| where labels.count() == 0 | sort traj_id | select traj_id"), ["4", "5", "6"]);
     assert_eq!(ids("labels | group code | agg n = count() | sort code | select code"), ["fail", "first_fail", "pass"]);
 }
+
+/// 05 M5-7: a judge column is in queries only once a calibration with its model and prompt
+/// version has passed; 没判定 never is.
+#[test]
+fn only_a_passed_judge_column_can_be_queried() {
+    use tscope_store::judges::{Calibrated, Judge, Judges, Verdict};
+    let dir = tempfile::tempdir().unwrap();
+    let q = query(dir.path());
+    let ids = |q: &tscope_query::Query, t: &str| -> Vec<String> {
+        q.tql(t, NOW).unwrap().rows.into_iter().map(|r| r[0].clone().unwrap()).collect()
+    };
+    assert!(ids(&q, "judged | select traj_id").is_empty());
+    let j = Judges::open(dir.path()).unwrap();
+    j.add(&Judge {
+        name: "leak".into(),
+        question: "?".into(),
+        yes_code: "a".into(),
+        no_code: "b".into(),
+        at: 1,
+        calibration: None,
+    })
+    .unwrap();
+    for (t, verdict, model) in [(1, "yes", "m"), (2, "no", "m"), (3, "undecided", "m"), (4, "yes", "other")] {
+        j.put(&Verdict {
+            judge: "leak".into(),
+            traj: t,
+            path: String::new(),
+            verdict: verdict.into(),
+            seqs: vec![1],
+            why: String::new(),
+            model: model.into(),
+            prompt_version: "judge-1".into(),
+            cost: None,
+            at: 1,
+        })
+        .unwrap();
+    }
+    j.snapshot().unwrap();
+    let cal =
+        |passed| Calibrated { model: "m".into(), prompt_version: "judge-1".into(), passed, detail: "{}".into(), at: 2 };
+    // Answers but no calibration, then a failed one: the column is not there.
+    q.load_judged(dir.path()).unwrap();
+    assert!(ids(&q, "| where judged.any(judge == leak) | select traj_id").is_empty());
+    j.set_calibration("leak", &cal(false)).unwrap();
+    q.load_judged(dir.path()).unwrap();
+    assert!(ids(&q, "judged | select traj_id").is_empty());
+    // Passed for model m: its answers, without 没判定 and without the other model's.
+    j.set_calibration("leak", &cal(true)).unwrap();
+    q.load_judged(dir.path()).unwrap();
+    assert_eq!(ids(&q, "| where judged.any(judge == leak and verdict == yes) | select traj_id"), ["1"]);
+    assert_eq!(ids(&q, "judged | sort traj_id | select traj_id"), ["1", "2"]);
+    assert_eq!(
+        ids(&q, "| where judged.count(judge == leak) == 0 | sort traj_id | select traj_id"),
+        ["3", "4", "5", "6"]
+    );
+}

@@ -69,6 +69,7 @@ impl Query {
     pub fn open(store: &Store) -> Result<Query> {
         let q = Query::over(&store.segment_paths("traj")?, &store.segment_paths("steps")?)?;
         q.load_labels(store.root())?;
+        q.load_judged(store.root())?;
         Ok(q)
     }
 
@@ -77,6 +78,7 @@ impl Query {
     pub fn open_loaded(store: &Store) -> Result<Query> {
         let q = Query::build(&store.segment_paths("traj")?, &store.segment_paths("steps")?, true)?;
         q.load_labels(store.root())?;
+        q.load_judged(store.root())?;
         Ok(q)
     }
 
@@ -85,11 +87,37 @@ impl Query {
     pub fn load_labels(&self, dir: &std::path::Path) -> Result<()> {
         let file = tscope_store::labels::Labels::snapshot_path(dir);
         if file.is_file() {
-            self.db.execute_batch(&format!(
-                "DROP TABLE IF EXISTS labels; DROP VIEW IF EXISTS labels; {}",
-                source("labels", &[file], &tscope_store::labels::label_schema(), false)
-            ))?;
+            self.replace("labels", &source("labels", &[file], &tscope_store::labels::label_schema(), false))?;
         }
+        Ok(())
+    }
+
+    /// The `judged` view over the snapshot in `dir`: answers of judge columns that a passed
+    /// calibration vouches for (05 M5-7). Empty until there are some; a column that has not
+    /// passed is never in it.
+    pub fn load_judged(&self, dir: &std::path::Path) -> Result<()> {
+        use tscope_store::judges::{Judges, judged_schema};
+        let file = Judges::snapshot_path(dir);
+        let sql = if file.is_file() {
+            source("judged", &[file], &judged_schema(), false)
+        } else {
+            source("judged", &[], &judged_schema(), false)
+        };
+        self.replace("judged", &sql)
+    }
+
+    /// Drop `name`, a table or a view, and run `create`.
+    fn replace(&self, name: &str, create: &str) -> Result<()> {
+        let kind: Option<String> = self
+            .db
+            .query_row("SELECT table_type FROM information_schema.tables WHERE table_name = ?", [name], |r| r.get(0))
+            .ok();
+        let drop = match kind.as_deref() {
+            Some("VIEW") => format!("DROP VIEW {name};"),
+            Some(_) => format!("DROP TABLE {name};"),
+            None => String::new(),
+        };
+        self.db.execute_batch(&format!("{drop} {create}"))?;
         Ok(())
     }
 
@@ -111,6 +139,7 @@ impl Query {
         db.execute_batch(TOOL_CALLS)?;
         db.execute_batch(TURNS)?;
         db.execute_batch(&source("labels", &[], &tscope_store::labels::label_schema(), false))?;
+        db.execute_batch(&source("judged", &[], &tscope_store::judges::judged_schema(), false))?;
         Ok(Query { db, results: AtomicUsize::new(0) })
     }
 
