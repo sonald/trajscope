@@ -1,0 +1,15 @@
+# SWE-Gym/OpenHands-Sampled-Trajectories: OpenHands tool calls as OpenAI messages.
+name = "SWE-Gym/OpenHands-Sampled-Trajectories"
+sniff = ["messages", "resolved", "run_id", "test_result"]
+
+[fields]
+task_id = "instance_id"
+reward = "resolved"
+resolved = "resolved"
+pass_at = 1.0
+patch = "test_result.git_patch"
+eval_log = "test_result.test_output"
+
+[steps]
+shape = "openai_messages"
+column = "messages"

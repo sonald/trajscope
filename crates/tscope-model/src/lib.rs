@@ -282,6 +282,9 @@ pub struct Trajectory {
     /// The part of `cost_usd` copied from the session this one was forked from (pi copies the
     /// entries up to the fork, costs included); counted there already.
     pub cost_inherited_usd: Option<f64>,
+    /// For a trajectory from a dataset (an evaluation run or an RL rollout): which task, which
+    /// sample, and how it was scored.
+    pub eval: Option<Eval>,
     /// Sum of [`ModelCall::usage`] over `model_calls` (this file only, not its subagents).
     pub usage: Usage,
     pub model_calls: Vec<ModelCall>,
@@ -302,6 +305,30 @@ pub struct Trajectory {
     /// Calls from before `first_seq` whose results are in this delta, with the call's time.
     /// Empty for a whole file, where the result is stored on the call itself.
     pub earlier_calls: Vec<EarlierCall>,
+}
+
+/// How a dataset trajectory was scored (03 §6.4). Every field is what the row says; a missing
+/// reward is None, never 0 ("没有奖励" is not "奖励为 0").
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct Eval {
+    /// The dataset, as `org/name` or the file it came from.
+    pub dataset: String,
+    /// The row in the dataset, counted from 0.
+    pub row: u64,
+    /// Which of the row's samples, when one row holds several.
+    pub sample: Option<u32>,
+    pub task_id: Option<String>,
+    /// Samples of the same task in one RL step share a group.
+    pub group: Option<String>,
+    pub train_step: Option<i64>,
+    pub reward: Option<f64>,
+    /// The reward's parts, as the row names them.
+    pub reward_parts: Vec<(String, f64)>,
+    /// The reward at or above which a sample counts as passed (the mapping says).
+    pub pass_at: Option<f64>,
+    pub resolved: Option<bool>,
+    /// How the run ended, as the row says (`submitted`, `exit_context`, …).
+    pub exit_status: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -368,6 +395,7 @@ impl Trajectory {
         self.ended = d.ended;
         self.cost_usd = d.cost_usd;
         self.cost_inherited_usd = d.cost_inherited_usd;
+        self.eval = d.eval;
         self.usage.add(&d.usage);
         let mut calls = d.model_calls.into_iter();
         if d.continues_call
@@ -413,6 +441,7 @@ mod tests {
             ended: None,
             cost_usd: None,
             cost_inherited_usd: None,
+            eval: None,
             usage: Usage::default(),
             model_calls: Vec::new(),
             events,

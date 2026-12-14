@@ -13,6 +13,7 @@ tscope-payload.workspace = true
 tscope-adapters.workspace = true
 tscope-store.workspace = true
 tscope-query.workspace = true
+parquet = { version = "60.2", default-features = false, features = ["arrow", "json", "zstd", "snap"] }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -23,6 +24,7 @@ toml = "0.8"
 insta.workspace = true
 fixtures-gen = { path = "../../fixtures/gen" }
 tempfile.workspace = true
+arrow = { version = "60.2", default-features = false, features = ["json"] }
 
 [[bench]]
 name = "reader_open"

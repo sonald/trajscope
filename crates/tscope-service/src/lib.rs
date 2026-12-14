@@ -2,6 +2,7 @@
 
 pub mod activity;
 pub mod changes;
+pub mod datasets;
 pub mod detail;
 pub mod dump;
 pub mod filter;
@@ -32,11 +33,21 @@ pub fn open(path: &Path) -> io::Result<Trajectory> {
         tscope_adapters::codex::read_file(path)
     } else if tscope_adapters::pi::is_session(path) {
         tscope_adapters::pi::read_file(path)
+    } else if is_dataset_file(path) {
+        tscope_adapters::dataset::read_file(path)
     } else if is_subagent_path(path) {
         tscope_adapters::claude_code::read_file(path, true)
     } else {
         tscope_adapters::claude_code::read_session(path)
     }
+}
+
+/// Whether a file is a dataset trajectory written by [`datasets::import`] (its first line is
+/// the `trajectory` header).
+pub fn is_dataset_file(path: &Path) -> bool {
+    let mut head = vec![0u8; 4096];
+    let n = std::fs::File::open(path).and_then(|mut f| std::io::Read::read(&mut f, &mut head)).unwrap_or(0);
+    tscope_adapters::dataset::sniff(&head[..n])
 }
 
 /// Whether a path is a Claude Code subagent file (`…/subagents/agent-*.jsonl`).

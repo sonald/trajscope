@@ -1,0 +1,17 @@
+# nebius/SWE-rebench-leaderboard-trajectories: one run per row; `trajectory` is a JSON string
+# holding a normalised event list.
+name = "nebius/SWE-rebench-leaderboard-trajectories"
+sniff = ["trajectory_id", "trajectory", "resolved", "scaffold"]
+
+[fields]
+task_id = "instance_id"
+model = "model"
+reward = "resolved"
+resolved = "resolved"
+pass_at = 1.0
+exit_status = "exit_status"
+patch = "model_patch"
+
+[steps]
+shape = "events"
+column = "trajectory.events"

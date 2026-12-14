@@ -102,6 +102,12 @@ enum Cmd {
         #[arg(long)]
         data: Option<PathBuf>,
     },
+    /// Datasets: `add` turns a file of rows (Parquet, JSONL, JSON) into trajectories and indexes
+    /// them; `list` shows the presets and what is imported.
+    Dataset {
+        #[command(subcommand)]
+        cmd: DatasetCmd,
+    },
     /// Counts over the whole index (sessions, turns, tools, tokens, cost, this week).
     Stats {
         #[arg(long)]
@@ -121,6 +127,26 @@ enum Cmd {
     SegCounts {
         /// Session files, or directories to search.
         paths: Vec<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum DatasetCmd {
+    Add {
+        file: PathBuf,
+        /// A preset's name (`nebius/SWE-agent-trajectories`, or only `SWE-agent-trajectories`).
+        /// Default: the one whose columns the rows have.
+        #[arg(long)]
+        preset: Option<String>,
+        /// The dataset's name. Default: the preset's.
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        data: Option<PathBuf>,
+    },
+    List {
+        #[arg(long)]
+        data: Option<PathBuf>,
     },
 }
 
@@ -243,6 +269,41 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 println!("没有找到“{query}”");
             }
             Ok(if found.is_empty() { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+        }
+        Cmd::Dataset { cmd: DatasetCmd::Add { file, preset, name, data } } => {
+            let data =
+                data.or_else(tscope_service::index::default_root).context("找不到放索引的目录，用 --data 指定")?;
+            let d = tscope_service::datasets::import(&data, &file, preset.as_deref(), name.as_deref())?;
+            println!("{}：{} 行，{} 条轨迹（预设 {}）", d.name, d.rows, d.trajectories, d.preset);
+            let mut store = tscope_service::index::open_store(&data)?;
+            let scan = tscope_service::index::scan(&tscope_service::datasets::source(&data));
+            let r = tscope_service::index::index_scan(&mut store, &scan, &mut |_| {})?;
+            print_report(&r);
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Dataset { cmd: DatasetCmd::List { data } } => {
+            println!("预设：");
+            for m in tscope_adapters::hf::presets() {
+                println!("  {}（{:?}）", m.name, m.steps.shape);
+            }
+            let data =
+                data.or_else(tscope_service::index::default_root).context("找不到放索引的目录，用 --data 指定")?;
+            let root = tscope_service::datasets::root(&data);
+            let mut names: Vec<String> = std::fs::read_dir(&root)
+                .map(|rd| {
+                    rd.flatten()
+                        .filter(|e| e.path().join("dataset.toml").is_file())
+                        .map(|e| e.file_name().to_string_lossy().into_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            names.sort();
+            println!(
+                "已导入（{}）：{}",
+                root.display(),
+                if names.is_empty() { "没有".to_string() } else { names.join("、") }
+            );
+            Ok(ExitCode::SUCCESS)
         }
         Cmd::Stats { data } => {
             let data = data.or_else(tscope_service::index::default_root).context("找不到索引的目录，用 --data 指定")?;
@@ -573,6 +634,9 @@ fn index(
         }
         Err(e) => return Err(e),
     };
+    if tscope_service::datasets::root(&data).is_dir() {
+        sources.push(tscope_service::datasets::source(&data));
+    }
     let mut failed = 0;
     for s in &sources {
         let scan = tscope_service::index::scan(s);

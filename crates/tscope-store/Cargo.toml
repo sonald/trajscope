@@ -10,6 +10,7 @@ rust-version.workspace = true
 tscope-model.workspace = true
 anyhow.workspace = true
 sha2.workspace = true
+serde_json.workspace = true
 arrow = { version = "60.2", default-features = false }
 parquet = { version = "60.2", default-features = false, features = ["arrow", "zstd"] }
 rusqlite = { version = "0.44", features = ["bundled"] }

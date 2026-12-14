@@ -97,6 +97,8 @@ pub(crate) fn input_pointer(t: &Trajectory, record: &Value, id: &str) -> Option<
                 .find(|p| record.pointer(p).is_some())
                 .map(str::to_string)
         }
+        // A dataset file's call is a record of its own.
+        Harness::Dataset => Some("/input".into()),
         _ => {
             let key = if t.harness == Harness::Pi { "arguments" } else { "input" };
             let blocks = record.pointer("/message/content").and_then(Value::as_array)?;
@@ -114,6 +116,7 @@ pub(crate) fn output_pointer(t: &Trajectory, record: &Value, id: &str) -> Option
             .find(|p| record.pointer(p).is_some())
             .map(str::to_string),
         Harness::Pi => Some("/message/content".into()),
+        Harness::Dataset => Some("/output".into()),
         _ => {
             let blocks = record.pointer("/message/content").and_then(Value::as_array)?;
             let i = blocks.iter().position(|b| b.get("tool_use_id").and_then(Value::as_str) == Some(id))?;

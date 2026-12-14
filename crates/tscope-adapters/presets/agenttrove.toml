@@ -1,0 +1,12 @@
+# open-thoughts/AgentTrove: terminus agent conversations; actions are JSON `commands` in the
+# assistant's text. No reward in the rows.
+name = "open-thoughts/AgentTrove"
+sniff = ["conversations", "agent", "trial_name", "episode"]
+
+[fields]
+task_id = "trial_name"
+model = "model"
+
+[steps]
+shape = "text_actions"
+column = "conversations"

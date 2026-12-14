@@ -733,6 +733,92 @@ pub fn write_all(dir: &Path, fixtures: &[Fixture]) -> io::Result<String> {
     Ok(sums)
 }
 
+/// Synthetic dataset rows in the shapes of the presets (05 M3-1), for tests and screenshots:
+/// (preset, rows). Made up; only the column names follow the real datasets.
+pub fn dataset_rows() -> Vec<(&'static str, Vec<Value>)> {
+    let msg = |role: &str, content: &str| json!({"role": role, "content": content});
+    let call = |id: &str, name: &str, args: Value| json!({"role": "assistant", "content": "", "tool_calls": [{"id": id, "type": "function", "function": {"name": name, "arguments": args.to_string()}}]});
+    let out = |id: &str, text: &str| json!({"role": "tool", "tool_call_id": id, "content": text});
+    // OpenHands-style runs: resolved, not resolved, not evaluated.
+    let swe_gym = |task: &str, resolved: Value| {
+        json!({"instance_id": task, "run_id": "run-1", "resolved": resolved,
+            "messages": [
+                msg("system", "You are a coding agent."),
+                msg("user", &format!("Fix issue {task}: durations with hours are rejected.")),
+                call("c1", "str_replace_editor", json!({"command": "view", "path": "/repo/src/dur.rs"})),
+                out("c1", "fn parse_dur(s: &str) -> Option<u64> {\n    s.strip_suffix('m')?.parse().ok()\n}"),
+                call("c2", "str_replace_editor", json!({"command": "str_replace", "path": "/repo/src/dur.rs",
+                    "old_str": "s.strip_suffix('m')?.parse().ok()", "new_str": "split_units(s)"})),
+                out("c2", "The file /repo/src/dur.rs has been edited."),
+                call("c3", "execute_bash", json!({"command": "cargo test dur"})),
+                out("c3", "test dur::hours ... ok\n[Command finished with exit code 0]"),
+                msg("assistant", "Durations with hours parse now."),
+            ],
+            "tools": [], "test_result": {"git_patch": "--- a/src/dur.rs\n+++ b/src/dur.rs\n", "test_output": "1 passed", "report": {}}})
+    };
+    // CodeScout-style rollouts: two tasks, two rollouts each, rewards in parts.
+    let rollout = |task: &str, n: i64, f: f64, m: f64, e: f64| {
+        let part = |t: &str| json!([{"type": "text", "text": t}]);
+        json!({"instance_id": task, "step": 1, "rollout_number": n,
+            "reward_dict": {"multilevel_localization_f1_reward": (f + m + e) / 3.0, "file_reward": f, "module_reward": m, "entity_reward": e, "multiturn_reward": 0.0},
+            "chat_messages": {"messages": [
+                {"role": "system", "content": part("Find where the bug is.")},
+                {"role": "user", "content": part(&format!("Task {task}: the list endpoint is slow."))},
+                {"role": "assistant", "content": null, "tool_calls": [{"id": "t1", "type": "function", "function": {"name": "terminal", "arguments": "{\"command\": \"rg -n 'fn list' src\"}"}}]},
+                {"role": "tool", "tool_call_id": "t1", "content": part("src/api/list.rs:12: fn list(")},
+                {"role": "assistant", "content": null, "tool_calls": [{"id": "t2", "type": "function", "function": {"name": "localization_finish", "arguments": "{\"files\": [\"src/api/list.rs\"]}"}}]},
+                {"role": "tool", "tool_call_id": "t2", "content": part("recorded")},
+            ], "tools": []}})
+    };
+    // A SWE-rebench-style row: the event list in a JSON string.
+    let events = json!({"events": [
+        {"seq": 0, "type": "prompt", "messages": [{"role": "user", "content": "Make the importer resumable.", "status": "ok"}]},
+        {"seq": 1, "type": "assistant_message", "content": "Looking at the importer."},
+        {"seq": 2, "type": "tool_call", "tool": "Bash", "tool_call_id": "b1", "input": {"command": "cargo test import", "description": "Run import tests"}},
+        {"seq": 3, "type": "tool_result", "tool_call_id": "b1", "status": "error", "content": "1 failed"},
+        {"seq": 4, "type": "tool_call", "tool": "Edit", "tool_call_id": "b2", "input": {"file_path": "/repo/src/import.rs", "old_string": "a", "new_string": "b"}},
+        {"seq": 5, "type": "tool_result", "tool_call_id": "b2", "status": "success", "content": "ok"},
+        {"seq": 6, "type": "final_message", "content": "The importer resumes from its checkpoint."},
+    ]});
+    let rebench = json!({"trajectory_id": "tr-1", "instance_id": "demo__importer-7", "scaffold": "claude-code", "model": "model-a",
+        "resolved": 1, "exit_status": "submitted", "model_patch": "--- a\n+++ b\n", "trajectory": events.to_string()});
+    // SWE-agent-style: actions in the text, outputs as the next user message.
+    let sweagent = json!({"instance_id": "demo__cli-3", "model_name": "model-b", "target": false, "exit_status": "submitted (exit_cost)",
+    "generated_patch": "", "eval_logs": "FAILED",
+    "trajectory": [
+        {"role": "system", "text": "You are an autonomous programmer."},
+        {"role": "user", "text": "The --verbose flag is ignored."},
+        {"role": "ai", "text": "Let me find the flag.\n```\ngrep -rn verbose src\n```"},
+        {"role": "user", "text": "src/cli.rs:40: verbose: bool,"},
+        {"role": "ai", "text": "I think that is it.\n```\nsubmit\n```"},
+    ]});
+    // OpenR1-style: one problem, three answers: right, wrong, not checked.
+    let math = json!({"uuid": "p-1", "problem": "What is 6 × 7?", "generations": ["42", "48", "forty-two"],
+        "correctness_math_verify": [true, false, null]});
+    vec![
+        (
+            "SWE-Gym/OpenHands-Sampled-Trajectories",
+            vec![
+                swe_gym("demo__dur-1", json!(true)),
+                swe_gym("demo__dur-2", json!(false)),
+                swe_gym("demo__dur-3", Value::Null),
+            ],
+        ),
+        (
+            "OpenHands/CodeScout_Training_Rollouts",
+            vec![
+                rollout("demo__list-1", 0, 1.0, 1.0, 1.0),
+                rollout("demo__list-1", 1, 1.0, 0.5, 0.0),
+                rollout("demo__list-2", 0, 0.0, 0.0, 0.0),
+                rollout("demo__list-2", 1, 0.0, 0.0, 0.0),
+            ],
+        ),
+        ("nebius/SWE-rebench-leaderboard-trajectories", vec![rebench]),
+        ("nebius/SWE-agent-trajectories", vec![sweagent]),
+        ("open-r1/OpenR1-Math-220k", vec![math]),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

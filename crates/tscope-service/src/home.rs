@@ -41,7 +41,10 @@ pub fn recent(data: &Path, limit: usize, tz_offset_min: i32) -> Result<Vec<Recen
     let store = crate::index::open_store_reader(data)?;
     let part_of_another =
         |t: &tscope_store::rows::TrajRow| t.agent_id.is_some() || (t.harness == "codex" && t.parent_traj_id.is_some());
-    let mut rows: Vec<_> = store.all_trajectories()?.into_iter().filter(|t| !part_of_another(t)).collect();
+    // A dataset's trajectories are on the 数据集 pages, not among this machine's sessions.
+    let not_dataset = |t: &tscope_store::rows::TrajRow| t.harness != "dataset";
+    let mut rows: Vec<_> =
+        store.all_trajectories()?.into_iter().filter(|t| not_dataset(t) && !part_of_another(t)).collect();
     rows.sort_by_key(|t| std::cmp::Reverse(t.ended.or(t.started).unwrap_or(0)));
     rows.truncate(limit);
     Ok(rows.into_iter().map(|t| row(t, tz_offset_min)).collect())
@@ -205,9 +208,12 @@ pub fn home(data: &Path, now: i64, limit: usize, tz_offset_min: i32) -> Result<H
         (p, t)
     });
     let store = crate::index::open_store_reader(data)?;
-    let all = store.all_trajectories()?;
+    let all: Vec<_> = store.all_trajectories()?;
     let part_of_another =
         |t: &tscope_store::rows::TrajRow| t.agent_id.is_some() || (t.harness == "codex" && t.parent_traj_id.is_some());
+    // A dataset's trajectories are on the 数据集 pages, not among this machine's sessions.
+    let not_dataset = |t: &tscope_store::rows::TrajRow| t.harness != "dataset";
+    let all: Vec<_> = all.into_iter().filter(not_dataset).collect();
     let mut sessions: Vec<_> = all.iter().filter(|t| !part_of_another(t)).cloned().collect();
     sessions.sort_by_key(|t| std::cmp::Reverse(t.ended.or(t.started).unwrap_or(0)));
 

@@ -184,6 +184,19 @@ table! {
         cost_usd: Option<f64> => Float64Array,
         /// The part of `cost_usd` a fork copied from its parent (counted there).
         cost_inherited_usd: Option<f64> => Float64Array,
+        // A dataset trajectory's scoring (model `Eval`); null for a session.
+        dataset: Option<String> => StringArray,
+        task_id: Option<String> => StringArray,
+        group_id: Option<String> => StringArray,
+        sample_idx: Option<u32> => UInt32Array,
+        train_step: Option<i64> => Int64Array,
+        /// Null when the row has none (not 0).
+        reward: Option<f64> => Float64Array,
+        /// The reward's parts as a JSON object.
+        reward_parts: Option<String> => StringArray,
+        pass_at: Option<f64> => Float64Array,
+        resolved: Option<bool> => BooleanArray,
+        exit_status: Option<String> => StringArray,
         lines: u32 => UInt32Array,
         broken: u32 => UInt32Array,
         thinking_without_text: u32 => UInt32Array,
@@ -345,6 +358,20 @@ pub fn traj_row(doc: &Doc) -> TrajRow {
         side_tok_out: side.output,
         cost_usd: t.cost_usd,
         cost_inherited_usd: t.cost_inherited_usd,
+        dataset: t.eval.as_ref().map(|e| e.dataset.clone()),
+        task_id: t.eval.as_ref().and_then(|e| e.task_id.clone()),
+        group_id: t.eval.as_ref().and_then(|e| e.group.clone()),
+        sample_idx: t.eval.as_ref().and_then(|e| e.sample),
+        train_step: t.eval.as_ref().and_then(|e| e.train_step),
+        reward: t.eval.as_ref().and_then(|e| e.reward),
+        reward_parts: t.eval.as_ref().filter(|e| !e.reward_parts.is_empty()).map(|e| {
+            let o: serde_json::Map<String, serde_json::Value> =
+                e.reward_parts.iter().map(|(k, v)| (k.clone(), serde_json::json!(v))).collect();
+            serde_json::Value::Object(o).to_string()
+        }),
+        pass_at: t.eval.as_ref().and_then(|e| e.pass_at),
+        resolved: t.eval.as_ref().and_then(|e| e.resolved),
+        exit_status: t.eval.as_ref().and_then(|e| e.exit_status.clone()),
         lines: t.counts.lines,
         broken: t.counts.broken,
         thinking_without_text: t.fidelity.thinking_without_text,

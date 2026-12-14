@@ -276,6 +276,7 @@ impl Builder {
                 ended: None,
                 cost_usd: None,
                 cost_inherited_usd: None,
+                eval: None,
                 usage: Usage::default(),
                 model_calls: Vec::new(),
                 events: Vec::new(),

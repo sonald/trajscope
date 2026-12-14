@@ -1,0 +1,13 @@
+# open-r1/OpenR1-Math-220k: several answers to one problem, each checked (true / false).
+name = "open-r1/OpenR1-Math-220k"
+sniff = ["generations", "correctness_math_verify", "problem"]
+
+[fields]
+task_id = "uuid"
+pass_at = 1.0
+
+[steps]
+shape = "multi_sample"
+column = "generations"
+prompt = "problem"
+verdicts = "correctness_math_verify"

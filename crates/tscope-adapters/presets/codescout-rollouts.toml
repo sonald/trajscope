@@ -1,0 +1,17 @@
+# OpenHands/CodeScout_Training_Rollouts: RL rollouts; the reward is file + module + entity
+# localisation, each 0 to 1, so 3 is a fully right answer.
+name = "OpenHands/CodeScout_Training_Rollouts"
+sniff = ["reward_dict", "chat_messages", "rollout_number", "step"]
+
+[fields]
+task_id = "instance_id"
+group = "instance_id"
+sample = "rollout_number"
+train_step = "step"
+reward = "reward_dict.file_reward + reward_dict.module_reward + reward_dict.entity_reward"
+reward_parts = "reward_dict"
+pass_at = 3.0
+
+[steps]
+shape = "openai_messages"
+column = "chat_messages.messages"

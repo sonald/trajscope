@@ -121,6 +121,7 @@ pub fn claude_files(root: &Path) -> Vec<PathBuf> {
 pub const CLAUDE: &str = "claude_code";
 pub const CODEX: &str = "codex";
 pub const PI: &str = "pi";
+pub const DATASET: &str = "dataset";
 
 /// Bumped whenever an adapter, the numbering or `tscope_store::rows` changes what is stored
 /// for the same file: an index of another version is rebuilt (unchanged files are never read
@@ -157,6 +158,17 @@ pub fn pi_parse(path: &Path, bytes: &[u8]) -> Parsed {
     let native_id = traj.id.clone();
     let parent_native_id = traj.parent_id.clone();
     Parsed { docs: vec![Doc { traj, native_id, parent_native_id, agent_id: None, numbering: numbers }], resume: None }
+}
+
+/// Read a dataset trajectory file (written whole, never appended to).
+pub fn dataset_parse(path: &Path, bytes: &[u8]) -> Parsed {
+    let traj = tscope_adapters::dataset::parse(path, bytes);
+    let numbers = numbering(&traj, false, &mut Numbering::default());
+    let native_id = traj.id.clone();
+    Parsed {
+        docs: vec![Doc { traj, native_id, parent_native_id: None, agent_id: None, numbering: numbers }],
+        resume: None,
+    }
 }
 
 /// A source's files, listed before any is read, so progress has a total from the start.
@@ -216,7 +228,14 @@ pub fn sync_one(store: &mut Store, harness: Harness, path: &Path) -> Result<Chan
             }
             Input::Tail { .. } => anyhow::bail!("pi sessions are read whole"),
         }),
-        Harness::Dataset => anyhow::bail!("datasets are not indexed from folders"),
+        Harness::Dataset => store.sync_file(path, DATASET, || {
+            let bytes = std::fs::read(path)?;
+            let p = dataset_parse(path, &bytes);
+            if let Some(d) = p.docs.first() {
+                fts = Some(fts_docs(&d.traj, &d.numbering, &bytes));
+            }
+            Ok(p)
+        }),
     }?;
     if fts.is_none() && change != Change::Removed && !store.fts_done(path)? {
         // Read on from the checkpoint (an output that came now can belong to a call indexed
@@ -233,7 +252,7 @@ pub fn sync_one(store: &mut Store, harness: Harness, path: &Path) -> Result<Chan
                 let end = source.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
                 pi_parse(path, &source[..end])
             }
-            Harness::Dataset => anyhow::bail!("datasets are not indexed from folders"),
+            Harness::Dataset => dataset_parse(path, &source),
         };
         if let Some(d) = p.docs.first() {
             fts = Some(fts_docs(&d.traj, &d.numbering, &source));
@@ -343,7 +362,12 @@ pub struct Job {
 impl Job {
     /// Start indexing `sources` into the index at `data`. `hold_at`: stop after that many
     /// files and wait (for a screenshot of the progress; never in normal use).
-    pub fn start(data: PathBuf, sources: Vec<Source>, hold_at: Option<usize>) -> Job {
+    pub fn start(data: PathBuf, mut sources: Vec<Source>, hold_at: Option<usize>) -> Job {
+        // Datasets imported into this index are read like one more folder.
+        let datasets = crate::datasets::source(&data);
+        if datasets.root.is_dir() && !sources.iter().any(|s| s.root == datasets.root) {
+            sources.push(datasets);
+        }
         let state = JobState { sources: sources.into_iter().map(SourceState::new).collect(), ..Default::default() };
         let mut j = Job { state: std::sync::Arc::new(std::sync::Mutex::new(state)), data, hold_at, thread: None };
         j.spawn(0);

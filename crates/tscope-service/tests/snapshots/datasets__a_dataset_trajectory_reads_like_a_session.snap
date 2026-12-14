@@ -1,0 +1,16 @@
+---
+source: crates/tscope-service/tests/datasets.rs
+expression: "tscope_service::dump::dump(&m, tscope_service::dump::DumpOpts\n{ expand_all: true, turn: None })"
+---
+会话：Fix issue demo__dur-1: durations with hours are rejected.
+dataset · 1 个回合 · 3 步 · UTC
+
+══ 第 1 回合 · 你 · 3 段 · 3 步 · 改了 1 个文件
+> Fix issue demo__dur-1: durations with hours are rejected.
+  ▾ 查看代码 · 读了 1 个文件：dur.rs · 1 步
+      1  读  读 /repo/src/dur.rs  ✓
+  ▾ 修改 /repo/src/dur.rs · +1 −1 · 编辑 1 次 · 1 步
+      2  改  改 /repo/src/dur.rs  ✓
+  ▾ 运行测试 · 通过 · 1 步
+      3  测试  cargo test dur  ✓ 通过
+  回复：Durations with hours parse now.

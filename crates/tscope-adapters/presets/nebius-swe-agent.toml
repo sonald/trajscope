@@ -1,0 +1,19 @@
+# nebius/SWE-agent-trajectories: SWE-agent runs, actions written in the text.
+name = "nebius/SWE-agent-trajectories"
+sniff = ["trajectory", "target", "exit_status", "generated_patch"]
+
+[fields]
+task_id = "instance_id"
+model = "model_name"
+reward = "target"
+resolved = "target"
+pass_at = 1.0
+exit_status = "exit_status"
+patch = "generated_patch"
+eval_log = "eval_logs"
+
+[steps]
+shape = "text_actions"
+column = "trajectory"
+text = "text"
+role = "role"
