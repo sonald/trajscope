@@ -76,6 +76,7 @@ fn reader_state(n: &tscope_service::nav::ReaderNav) -> Value {
         tscope_service::nav::Page::Overview => "overview",
         tscope_service::nav::Page::Convo => "convo",
         tscope_service::nav::Page::Changes => "changes",
+        tscope_service::nav::Page::Timeline => "timeline",
         tscope_service::nav::Page::Raw => "raw",
     };
     json!({

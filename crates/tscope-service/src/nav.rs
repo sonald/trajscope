@@ -32,10 +32,11 @@ pub enum Action {
     OpenRaw,
     ToggleFlat,
     Help,
-    /// Tabs by number (03 §7): 概览 (1), 对话 (2), 改动 (3) and 原文 (5) exist so far.
+    /// Tabs by number (03 §7): 概览 (1), 对话 (2), 改动 (3), 时间线 (4), 原文 (5).
     ShowOverview,
     ShowConvo,
     ShowChanges,
+    ShowTimeline,
     ShowRaw,
     /// The 复制 menu of the selected step (03 §7 `c`).
     CopyMenu,
@@ -63,6 +64,7 @@ impl Action {
             "show_overview" => Action::ShowOverview,
             "show_convo" => Action::ShowConvo,
             "show_changes" => Action::ShowChanges,
+            "show_timeline" => Action::ShowTimeline,
             "show_raw" => Action::ShowRaw,
             "copy_menu" => Action::CopyMenu,
             "search" => Action::Search,
@@ -92,6 +94,8 @@ pub enum Page {
     Convo,
     /// 改动 (03 §3.3): each file's changes, read back from the records.
     Changes,
+    /// 时间线 (03 §3.4): who had the time, in four lanes.
+    Timeline,
     Raw,
 }
 
@@ -99,7 +103,7 @@ impl Page {
     /// The pages that sum up the session: their rows open the conversation at a step, and
     /// Backspace comes back (03 §8 C6).
     pub fn sums_up(self) -> bool {
-        matches!(self, Page::Overview | Page::Changes)
+        matches!(self, Page::Overview | Page::Changes | Page::Timeline)
     }
 }
 
@@ -643,6 +647,11 @@ impl ReaderNav {
         }
     }
 
+    /// The 时间线 page of what is shown, on a track `width` pixels (or columns) wide.
+    pub fn timeline(&self, width: f64) -> crate::lanes::Timeline {
+        crate::lanes::timeline(&self.model, &self.traj, width)
+    }
+
     /// The 改动 page of what is shown, read back from the files.
     pub fn changes(&self) -> crate::changes::Changes {
         crate::changes::changes(&self.model, &self.traj)
@@ -803,6 +812,7 @@ impl ReaderNav {
             Action::ShowOverview => self.show_page(Page::Overview),
             Action::ShowConvo => self.show_page(Page::Convo),
             Action::ShowChanges => self.show_page(Page::Changes),
+            Action::ShowTimeline => self.show_page(Page::Timeline),
             Action::ShowRaw => self.show_page(Page::Raw),
             Action::CopyMenu => self.copy_menu = self.selected().is_some() && self.page == Page::Convo,
         }

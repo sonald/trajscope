@@ -560,6 +560,7 @@ fn reader_vm(r: &ReaderNav) -> Value {
         Page::Overview => "overview",
         Page::Convo => "convo",
         Page::Changes => "changes",
+        Page::Timeline => "timeline",
         Page::Raw => "raw",
     };
     let rows = r.rows();
@@ -575,6 +576,8 @@ fn reader_vm(r: &ReaderNav) -> Value {
     let content = match r.page {
         Page::Overview => serde_json::to_value(r.overview()).unwrap_or(Value::Null),
         Page::Changes => crate::changes::dump(&r.changes()).into(),
+        // In character columns: the terminal draws it as it is.
+        Page::Timeline => crate::lanes::dump(&r.timeline(100.0), 100).into(),
         Page::Raw => r.raw().and_then(|x| x.ok()).map_or(Value::Null, |v| {
             json!({"status": v.status, "rows": v.rows.iter().map(|x| json!({"depth": x.depth, "label": x.label, "kind": x.kind, "preview": x.preview})).collect::<Vec<_>>()})
         }),

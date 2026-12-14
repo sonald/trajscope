@@ -276,7 +276,16 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     print!("{}", tscope_service::changes::dump(&tscope_service::changes::changes(&m, &t)));
                     return Ok(ExitCode::SUCCESS);
                 }
-                other => anyhow::bail!("没有 {other} 这一页（有 convo、overview、changes）"),
+                "timeline" => {
+                    let tl = tscope_service::lanes::timeline(&m, &t, 960.0);
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&tl)?);
+                    } else {
+                        print!("{}", tscope_service::lanes::dump(&tl, 96));
+                    }
+                    return Ok(ExitCode::SUCCESS);
+                }
+                other => anyhow::bail!("没有 {other} 这一页（有 convo、overview、changes、timeline）"),
             }
             if json {
                 println!("{}", serde_json::to_string_pretty(&m)?);

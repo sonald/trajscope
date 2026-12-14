@@ -4,5 +4,6 @@
   {"name": "search-hit", "steps": [{"keys": ["/"]}, {"type": "parse_line"}, {"keys": ["enter"]}]},
   {"name": "datasets", "steps": [{"keys": ["d", "enter", "tab", "enter", "j", "enter", "]"]}]},
   {"name": "back-from-group", "steps": [{"keys": ["d", "enter", "enter", "j", "enter", "backspace", "backspace"]}]},
+  {"name": "timeline", "steps": [{"keys": ["j", "enter", "4", "n"]}]},
   {"name": "stats", "steps": [{"keys": ["t", "j", "escape"]}]}
 ]

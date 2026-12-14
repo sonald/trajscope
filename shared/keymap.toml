@@ -19,6 +19,7 @@
 "1" = "show_overview"
 "2" = "show_convo"
 "3" = "show_changes"
+"4" = "show_timeline"
 "5" = "show_raw"
 "c" = "copy_menu"
 "/" = "search"

@@ -111,7 +111,7 @@ function hints(vm: Json): string {
     case "stats":
       return vm.editing ? "改查询 · Enter 运行 · Esc 不改了" : "/ 改查询 · w 周 · m 月 · j/k 移动 · Enter 打开"
     case "reader":
-      return "j/k 移动 · Enter 展开或看这一步 · [ ] 回合 · n/p 值得看的地方 · 1 概览 2 对话 3 改动 5 原文 · ? 全部快捷键"
+      return "j/k 移动 · Enter 展开或看这一步 · [ ] 回合 · n/p 值得看的地方 · 1 概览 2 对话 3 改动 4 时间线 5 原文 · ? 全部快捷键"
     default:
       return "j/k 移动 · Enter 打开 · Esc 回主页"
   }
@@ -300,6 +300,7 @@ const TABS: [string, string][] = [
   ["overview", "概览"],
   ["convo", "对话"],
   ["changes", "改动"],
+  ["timeline", "时间线"],
   ["raw", "原文"],
 ]
 
@@ -334,9 +335,10 @@ function reader(frame: Frame, area: Rect, ui: Ui, st: Styles) {
       overview(frame, rest, p.content, st)
       break
     case "changes":
+    case "timeline":
     case "raw": {
       const lines: string[] =
-        p.page === "changes" ? String(p.content ?? "").split("\n") : (p.content?.rows ?? []).map((x: Json) => `${"  ".repeat(x.depth)}${x.label ? `${x.label}: ` : ""}${x.preview}`)
+        p.page === "changes" || p.page === "timeline" ? String(p.content ?? "").split("\n") : (p.content?.rows ?? []).map((x: Json) => `${"  ".repeat(x.depth)}${x.label ? `${x.label}: ` : ""}${x.preview}`)
       lines.slice(0, rest.rows).forEach((l, i) => put(frame, rest.x, rest.y + i, l, rest.columns))
       break
     }

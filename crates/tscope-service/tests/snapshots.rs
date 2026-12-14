@@ -168,3 +168,33 @@ fn changes() {
     out.push_str(&format!("=== pi tree\n{}", changes_of(&pi)));
     insta::assert_snapshot!(out);
 }
+
+/// 05 M5-1: the timeline's lanes as characters, and they add up to the session.
+#[test]
+fn timelines() {
+    let mut out = String::new();
+    for (fx, name) in [
+        (fixtures_gen::basic(), "basic.jsonl"),
+        (fixtures_gen::messy(), "messy.jsonl"),
+        (fixtures_gen::rounds(), "rounds.jsonl"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        fixtures_gen::write_all(dir.path(), &fx).unwrap();
+        let t = open(&dir.path().join(name)).unwrap();
+        let m = build(&t, &Rules::builtin(), &ReaderOpts::default());
+        let tl = tscope_service::lanes::timeline(&m, &t, 960.0);
+        // Lanes, squeezed absences and waits for background tasks make up the whole session.
+        let (shares, total) = tscope_service::overview::time_shares(&t);
+        let background: i64 = shares.iter().filter(|s| s.label == "等后台任务").map(|s| s.ms).sum();
+        let lanes: i64 =
+            tl.lanes.iter().map(|l| l.total_ms).sum::<i64>() + tl.breaks.iter().map(|b| b.ms).sum::<i64>() + background;
+        assert_eq!(lanes, total, "{name}");
+        // Bars stay on the track, in order.
+        for l in &tl.lanes {
+            assert!(l.bars.windows(2).all(|w| w[0].x1 <= w[1].x0 + 1e-6), "{name} {}", l.name);
+            assert!(l.bars.iter().all(|b| b.x0 >= -1e-6 && b.x1 <= 960.0 + 1e-6), "{name}");
+        }
+        out.push_str(&format!("=== {name}\n{}\n", tscope_service::lanes::dump(&tl, 96)));
+    }
+    insta::assert_snapshot!(out);
+}

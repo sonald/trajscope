@@ -11,6 +11,7 @@ pub mod follow;
 pub mod group;
 pub mod home;
 pub mod index;
+pub mod lanes;
 pub mod nav;
 pub mod overview;
 pub mod reader;

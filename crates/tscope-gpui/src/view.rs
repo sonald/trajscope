@@ -517,7 +517,7 @@ impl ReaderView {
         self.copy_items = if self.nav.copy_menu { self.nav.copy_items() } else { Vec::new() };
         self.raw = match self.nav.page {
             Page::Raw => self.nav.raw().map(|r| r.map_err(|e| e.to_string())),
-            Page::Convo | Page::Overview | Page::Changes => None,
+            Page::Convo | Page::Overview | Page::Changes | Page::Timeline => None,
         };
         self.overview = (self.nav.page == Page::Overview).then(|| Rc::new(self.nav.overview()));
         self.card = self.nav.card();
@@ -725,6 +725,7 @@ impl ReaderView {
                     .child(tab("概览", Page::Overview))
                     .child(tab("对话", Page::Convo))
                     .child(tab("改动", Page::Changes))
+                    .child(tab("时间线", Page::Timeline))
                     .child(tab("原文", Page::Raw)),
             )
     }
@@ -1186,6 +1187,129 @@ impl ReaderView {
         self.nav.open_at(seq);
         self.refresh();
         cx.notify();
+    }
+
+    /// The 时间线 page (board Read-timeline): four lanes on a 960 px track, long absences
+    /// squeezed, interruptions and corrections above; a bar opens the conversation there.
+    fn timeline_page(&self, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        const TRACK: f32 = 960.;
+        let tl = self.nav.timeline(TRACK as f64);
+        let main = div().id("timeline").flex_1().min_w_0().h_full().overflow_y_scroll().flex().justify_center();
+        let clock = |ms: Option<i64>| {
+            ms.map(|t| tscope_service::home::date_time(t, self.nav.opts.tz_offset_min)).unwrap_or_default()
+        };
+        let current = self.nav.current().map(|t| t.index);
+        let band = tl.turns.iter().find(|b| Some(b.index) == current).cloned();
+        let lanes = tl.lanes.iter().enumerate().map(|(li, l)| {
+            let bars = l.bars.iter().enumerate().map(|(bi, b)| {
+                let seq = b.seq;
+                div()
+                    .id(("bar", li * 100_000 + bi))
+                    .absolute()
+                    .left(px(b.x0 as f32))
+                    .top(px(15.))
+                    .w(px(((b.x1 - b.x0) as f32).max(3.)))
+                    .h(px(14.))
+                    .rounded(px(3.))
+                    .bg(if b.failed { p.bad } else { p.muted })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_at(seq, cx)))
+            });
+            div()
+                .flex()
+                .items_center()
+                .h(px(56.))
+                .border_b_1()
+                .border_color(p.line)
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(120.))
+                        .flex()
+                        .flex_col()
+                        .line_height(relative(1.35))
+                        .child(l.name)
+                        .child(div().text_size(px(13.)).text_color(p.faint).child(duration_text(l.total_ms))),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .w(px(TRACK))
+                        .h(px(44.))
+                        .when_some(band.clone(), |d, b| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .left(px(b.x0 as f32))
+                                    .w(px((b.x1 - b.x0) as f32))
+                                    .top_0()
+                                    .h_full()
+                                    .bg(p.sel),
+                            )
+                        })
+                        .children(tl.breaks.iter().map(|br| {
+                            div()
+                                .absolute()
+                                .left(px(br.x as f32))
+                                .w(px(24.))
+                                .top_0()
+                                .h_full()
+                                .border_x_1()
+                                .border_color(p.line2)
+                        }))
+                        .children(bars),
+                )
+        });
+        let marks = div()
+            .flex()
+            .items_center()
+            .h(px(28.))
+            .child(div().flex_none().w(px(120.)).text_size(px(13.)).text_color(p.faint).child("你中断 · 纠正"))
+            .child(
+                div()
+                    .relative()
+                    .w(px(TRACK))
+                    .h(px(24.))
+                    .children(tl.breaks.iter().map(|br| {
+                        div()
+                            .absolute()
+                            .left(px(br.x as f32 - 20.))
+                            .top_0()
+                            .text_size(px(12.5))
+                            .text_color(p.faint)
+                            .child(format!("⋯ 离开 {} ⋯", duration_text(br.ms)))
+                    }))
+                    .children(tl.events.iter().enumerate().map(|(i, e)| {
+                        let seq = e.seq;
+                        div()
+                            .id(("mark", i))
+                            .absolute()
+                            .left(px(e.x as f32))
+                            .top(px(4.))
+                            .text_size(px(12.5))
+                            .text_color(p.bad)
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| this.open_at(seq, cx)))
+                            .child(format!("▾ {}", e.label))
+                    })),
+            );
+        main.child(
+            div()
+                .w_full()
+                .max_w(px(1180.))
+                .px(px(48.))
+                .py(px(36.))
+                .flex()
+                .flex_col()
+                .gap(px(16.))
+                .child(div().text_size(px(13.)).text_color(p.faint).child(format!(
+                    "{} – {}",
+                    clock(tl.start),
+                    clock(tl.end)
+                )))
+                .child(marks)
+                .child(div().flex().flex_col().children(lanes)),
+        )
     }
 
     /// A file row of the 概览: that file on the 改动 page.
@@ -1896,6 +2020,9 @@ impl Render for ReaderView {
                 div().flex_1().flex().min_h_0().child(self.outline(p, cx)).child(self.overview_page(p, cx))
             }
             Page::Changes => self.changes_page(p, cx),
+            Page::Timeline => {
+                div().flex_1().flex().min_h_0().child(self.outline(p, cx)).child(self.timeline_page(p, cx))
+            }
         };
         div()
             .id("reader")
