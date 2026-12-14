@@ -110,6 +110,14 @@ enum Cmd {
     },
     /// Counts over the whole index (sessions, turns, tools, tokens, cost, this week).
     Stats {
+        /// The 统计 page instead: week or month, by project and day, costliest sessions.
+        #[arg(long)]
+        page: Option<String>,
+        /// With --page: the TQL filter that picks the sessions.
+        #[arg(long)]
+        tql: Option<String>,
+        #[arg(long)]
+        utc_offset: Option<String>,
         #[arg(long)]
         data: Option<PathBuf>,
     },
@@ -442,8 +450,24 @@ fn run(cli: Cli) -> Result<ExitCode> {
             );
             Ok(ExitCode::SUCCESS)
         }
-        Cmd::Stats { data } => {
+        Cmd::Stats { page, tql, utc_offset, data } => {
             let data = data.or_else(tscope_service::index::default_root).context("找不到索引的目录，用 --data 指定")?;
+            if let Some(span) = page {
+                use tscope_service::stats::Span;
+                let span = match span.as_str() {
+                    "week" => Span::Week,
+                    "month" => Span::Month,
+                    other => anyhow::bail!("--page 是 week 或 month，不是 {other}"),
+                };
+                let tz = match utc_offset.or_else(|| std::env::var("TSCOPE_UTC_OFFSET").ok()) {
+                    Some(o) => parse_offset(&o).with_context(|| format!("看不懂时区偏移 {o}"))?,
+                    None => 0,
+                };
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
+                let p = tscope_service::stats::page_at(&data, now, span, tql.as_deref(), tz)?;
+                print!("{}", tscope_service::stats::page_dump(&p));
+                return Ok(ExitCode::SUCCESS);
+            }
             let store = tscope_service::index::open_store_reader(&data)
                 .with_context(|| format!("{} 里没有能用的索引，先运行 tscope index", data.display()))?;
             let q = tscope_query::Query::open_loaded(&store)?;

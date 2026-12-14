@@ -298,3 +298,56 @@ fn wait_tasks(app: &Entity<AppView>, cx: &mut VisualTestContext) {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+
+/// 05 M3-7: 统计: the query picks the sessions; 月 has thirty days; a row opens a session and
+/// Backspace comes back.
+#[gpui::test]
+fn the_stats_page_follows_its_query(cx: &mut TestAppContext) {
+    use tscope_service::stats::Span;
+    let dir = tempfile::tempdir().unwrap();
+    home_with_sessions(&dir.path().join("home"));
+    cx.update(gpui_kit::init);
+    let o = opts(dir.path());
+    let (app, cx) = cx.add_window_view(|window, cx| AppView::new(o, window, cx));
+    wait_job(&app, cx);
+    app.update_in(cx, |v, window, cx| {
+        v.enter_stats(window, cx);
+        // The fixtures have a fixed date: no time in the query, so the test does not age.
+        v.set_stats_query("| where n_steps > 0", window, cx);
+    });
+    wait_stats(&app, cx);
+    let (screen, all) = app.read_with(cx, |v, _| (v.screen, v.stats.as_ref().unwrap().sessions));
+    assert_eq!((screen, all), (Screen::Stats, 3));
+    app.update_in(cx, |v, window, cx| v.set_stats_query("| where harness == pi", window, cx));
+    wait_stats(&app, cx);
+    assert_eq!(app.read_with(cx, |v, _| v.stats.as_ref().unwrap().sessions), 1);
+    // A query that groups is not a filter: the page says so and keeps the numbers it had.
+    app.update_in(cx, |v, window, cx| v.set_stats_query("| group model | agg n = count()", window, cx));
+    wait_stats(&app, cx);
+    let (notice, kept) = app.read_with(cx, |v, _| (v.notice.clone(), v.stats.as_ref().unwrap().sessions));
+    assert!(notice.unwrap().contains("只能写 where"));
+    assert_eq!(kept, 1);
+    app.update_in(cx, |v, window, cx| v.set_stats_span(Span::Month, window, cx));
+    wait_stats(&app, cx);
+    assert_eq!(app.read_with(cx, |v, _| v.stats.as_ref().unwrap().by_day.len()), 30);
+    // The costliest session opens; Backspace comes back.
+    app.update_in(cx, |v, window, cx| v.set_stats_query("| where n_steps > 0", window, cx));
+    wait_stats(&app, cx);
+    let path = app.read_with(cx, |v, _| v.stats.as_ref().unwrap().top.first().map(|t| t.0.clone()));
+    if let Some(path) = path {
+        app.update_in(cx, |v, window, cx| v.open_session(std::path::Path::new(&path), window, cx));
+        cx.simulate_keystrokes("backspace");
+        cx.run_until_parked();
+        assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Stats);
+    }
+}
+
+fn wait_stats(app: &Entity<AppView>, cx: &mut VisualTestContext) {
+    let start = Instant::now();
+    cx.run_until_parked();
+    while app.read_with(cx, |v, _| v.is_loading_stats()) {
+        assert!(start.elapsed() < Duration::from_secs(10), "the stats page did not finish");
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
