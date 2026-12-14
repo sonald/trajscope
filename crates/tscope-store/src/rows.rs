@@ -132,6 +132,8 @@ table! {
         // Tool calls.
         tool_name: Option<String> => StringArray,
         tool_cat: Option<String> => StringArray,
+        /// A shell command that runs tests (by its words: `cargo test`, `pytest`, …).
+        is_test: Option<bool> => BooleanArray,
         call_id: Option<String> => StringArray,
         path: Option<String> => StringArray,
         // Tool results: everything known about how the call went.
@@ -197,6 +199,8 @@ table! {
         pass_at: Option<f64> => Float64Array,
         resolved: Option<bool> => BooleanArray,
         exit_status: Option<String> => StringArray,
+        /// One character per step (02 §3.4), for sequence patterns: `URRSXE!XE!T✓`.
+        glyphs: String => StringArray,
         lines: u32 => UInt32Array,
         broken: u32 => UInt32Array,
         thinking_without_text: u32 => UInt32Array,
@@ -288,6 +292,7 @@ pub fn step_rows(doc: &Doc) -> Vec<StepRow> {
                     r.tool_cat = Some(format!("{:?}", c.kind).to_lowercase());
                     r.call_id = Some(c.id.clone());
                     r.path = c.path.clone();
+                    r.is_test = Some(c.command.as_deref().is_some_and(is_test_command));
                 }
                 EventKind::ToolResult { call_seq } => {
                     r.pair_seq = Some(*call_seq);
@@ -313,6 +318,59 @@ pub fn step_rows(doc: &Doc) -> Vec<StepRow> {
         .collect()
 }
 
+/// A shell command that runs tests, by its words.
+pub fn is_test_command(cmd: &str) -> bool {
+    const RUNNERS: [&str; 16] = [
+        "cargo test",
+        "cargo nextest",
+        "pytest",
+        "py.test",
+        "go test",
+        "npm test",
+        "npm run test",
+        "yarn test",
+        "pnpm test",
+        "jest",
+        "vitest",
+        "mvn test",
+        "gradle test",
+        "rspec",
+        "phpunit",
+        "unittest",
+    ];
+    let c = cmd.to_ascii_lowercase();
+    RUNNERS.iter().any(|r| c.contains(r)) || c.contains("make test") || c.contains("tox ") || c == "tox"
+}
+
+/// The glyph of one event (02 §3.4); a result adds `!` when it failed. Empty for events
+/// that are not steps (meta, unknown, …).
+fn glyph(t: &tscope_model::Trajectory, e: &tscope_model::Event) -> &'static str {
+    use tscope_model::ToolKind;
+    match &e.kind {
+        EventKind::Prompt { origin: TurnOrigin::Human, .. } => "U",
+        EventKind::AgentText { .. } => "A",
+        EventKind::Thinking { .. } => "K",
+        EventKind::Interrupt => "I",
+        EventKind::Compaction { .. } => "C",
+        EventKind::ToolCall(c) => match c.kind {
+            ToolKind::Read => "R",
+            ToolKind::Edit | ToolKind::Write => "E",
+            ToolKind::Search => "S",
+            ToolKind::Web => "W",
+            ToolKind::Subagent => "G",
+            ToolKind::Shell if c.command.as_deref().is_some_and(is_test_command) => "T",
+            ToolKind::Shell => "X",
+            _ if c.name.starts_with("mcp__") => "M",
+            _ => "?",
+        },
+        EventKind::ToolResult { call_seq } => match t.tool_call(*call_seq).and_then(|c| c.result.as_ref()) {
+            Some(r) if r.is_error => "!",
+            _ => "",
+        },
+        _ => "",
+    }
+}
+
 pub fn traj_row(doc: &Doc) -> TrajRow {
     let t = &doc.traj;
     let harness = t.harness.id();
@@ -335,6 +393,19 @@ pub fn traj_row(doc: &Doc) -> TrajRow {
         started: t.started,
         ended: t.ended,
         n_events: t.events.len() as u32,
+        glyphs: {
+            let mut g: String = t.events.iter().map(|e| glyph(t, e)).collect();
+            // A dataset sample ends with how it was judged.
+            if let Some(e) = &t.eval {
+                let passed = e.resolved.or_else(|| e.reward.map(|r| r >= e.pass_at.unwrap_or(f64::MIN_POSITIVE)));
+                match passed {
+                    Some(true) => g.push('✓'),
+                    Some(false) => g.push('✗'),
+                    None => {}
+                }
+            }
+            g
+        },
         n_turns: doc.numbering.iter().map(|n| n.0).max().unwrap_or(0),
         n_tool_calls: count(|k| matches!(k, EventKind::ToolCall(_))),
         // Counted where the result is, which may be a later part than the call.
@@ -381,6 +452,7 @@ pub fn traj_row(doc: &Doc) -> TrajRow {
 /// The row of a whole file from the row of its first part and the row of the next part.
 pub fn merge_traj(old: &TrajRow, d: &TrajRow) -> TrajRow {
     TrajRow {
+        glyphs: old.glyphs.clone() + &d.glyphs,
         n_events: old.n_events + d.n_events,
         n_turns: old.n_turns.max(d.n_turns),
         n_tool_calls: old.n_tool_calls + d.n_tool_calls,

@@ -6,6 +6,7 @@
 #   scripts/bench.sh reader_open      open the 6000-step session: core, then the desktop app's
 #                                     first frame (needs a desktop: DISPLAY or WAYLAND_DISPLAY)
 #   scripts/bench.sh tail_append      1 MB appended to a session: time until the index has it (< 50 ms)
+#   scripts/bench.sh filter_1m       TQL filters over a million synthetic trajectories (p95 ≤ 150 ms, 01 Q-6)
 #   scripts/bench.sh reader_scroll    desktop app scrolls one 6000-step turn for 20 s; run it at
 #                                     a lit monitor (≥ 60 fps, aim 120); the window draws at full
 #                                     rate even unfocused, and the report counts inactive_frames
@@ -52,6 +53,9 @@ case "$what" in
         fi ;;
     tail_append)
         out=$(cargo bench -q -p tscope-store --bench tail_append | tee /dev/stderr | tail -2 | tr '\n' ' ')
+        log "$out" ;;
+    filter_1m)
+        out=$(cargo bench -q -p tscope-query --bench filter_1m | tee /dev/stderr | tail -1)
         log "$out" ;;
     reader_scroll)
         gen

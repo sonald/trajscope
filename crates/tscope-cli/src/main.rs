@@ -113,10 +113,15 @@ enum Cmd {
         #[arg(long)]
         data: Option<PathBuf>,
     },
-    /// SQL over the index: views trajectories, steps, tool_calls, turns (DuckDB).
+    /// A TQL query (`| where … | group … | agg …`), or SQL with --sql, over the index: views
+    /// trajectories, steps, tool_calls, turns (DuckDB).
     Query {
+        tql: Option<String>,
         #[arg(long)]
-        sql: String,
+        sql: Option<String>,
+        /// Print the SQL a TQL query compiles to, without running it.
+        #[arg(long)]
+        explain: bool,
         /// Tab-separated, with a header line, for scripts.
         #[arg(long)]
         tsv: bool,
@@ -446,7 +451,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
             print!("{}", tscope_service::stats::dump(&tscope_service::stats::stats(&q, now)?));
             Ok(ExitCode::SUCCESS)
         }
-        Cmd::Query { sql, tsv, data } => {
+        Cmd::Query { tql, sql, explain, tsv, data } => {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
+            let sql = match (tql, sql) {
+                (Some(t), None) => tscope_query::tql::compile(&t, now)?,
+                (None, Some(s)) => s,
+                _ => anyhow::bail!("给一个 TQL 查询，或者 --sql 加 SQL，二选一"),
+            };
+            if explain {
+                println!("{sql}");
+                return Ok(ExitCode::SUCCESS);
+            }
             let data = data.or_else(tscope_service::index::default_root).context("找不到索引的目录，用 --data 指定")?;
             let store = tscope_service::index::open_store_reader(&data)
                 .with_context(|| format!("{} 里没有能用的索引，先运行 tscope index", data.display()))?;

@@ -11,7 +11,10 @@
 //! DuckDB never reaches the network: parquet is built in and extensions are not installed or
 //! loaded on demand.
 
+pub mod tql;
+
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result};
 use arrow::datatypes::{DataType, Schema};
@@ -21,6 +24,15 @@ use tscope_store::{StepRow, Store, TrajRow};
 
 pub struct Query {
     db: Connection,
+    results: AtomicUsize,
+}
+
+/// A query's result kept in DuckDB (02 §6.1): read it a window at a time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Handle {
+    table: String,
+    pub rows: usize,
+    pub columns: Vec<String>,
 }
 
 /// A query's result as text, for printing.
@@ -62,6 +74,11 @@ impl Query {
         Query::build(&store.segment_paths("traj")?, &store.segment_paths("steps")?, true)
     }
 
+    /// Like [`Query::over`], read into memory once.
+    pub fn over_loaded(traj: &[PathBuf], steps: &[PathBuf]) -> Result<Query> {
+        Query::build(traj, steps, true)
+    }
+
     /// Views over these segment files.
     pub fn over(traj: &[PathBuf], steps: &[PathBuf]) -> Result<Query> {
         Query::build(traj, steps, false)
@@ -74,7 +91,7 @@ impl Query {
         db.execute_batch(&source("steps", steps, &StepRow::schema(), load))?;
         db.execute_batch(TOOL_CALLS)?;
         db.execute_batch(TURNS)?;
-        Ok(Query { db })
+        Ok(Query { db, results: AtomicUsize::new(0) })
     }
 
     /// Run one statement and return its rows as text.
@@ -98,6 +115,31 @@ impl Query {
             columns = st.column_names();
         }
         Ok(Table { columns, rows: out })
+    }
+
+    /// Run a statement and keep its result in a temporary table.
+    pub fn run(&self, sql: &str) -> Result<Handle> {
+        let table = format!("result_{}", self.results.fetch_add(1, Ordering::Relaxed));
+        self.db.execute_batch(&format!("CREATE TEMP TABLE {table} AS {sql}"))?;
+        let rows = self.number(&format!("SELECT count(*) FROM {table}"))? as usize;
+        let columns = self.table(&format!("SELECT * FROM {table} LIMIT 0"))?.columns;
+        Ok(Handle { table, rows, columns })
+    }
+
+    /// Rows `offset..offset + limit` of a result, in its order.
+    pub fn window(&self, h: &Handle, offset: usize, limit: usize) -> Result<Table> {
+        self.table(&format!("SELECT * FROM {} LIMIT {limit} OFFSET {offset}", h.table))
+    }
+
+    /// Forget a result.
+    pub fn drop_result(&self, h: Handle) -> Result<()> {
+        self.db.execute_batch(&format!("DROP TABLE IF EXISTS {}", h.table))?;
+        Ok(())
+    }
+
+    /// A TQL query's rows, times relative to `now` (milliseconds since the epoch).
+    pub fn tql(&self, src: &str, now: i64) -> Result<Table> {
+        self.table(&tql::compile(src, now)?)
     }
 
     /// One number (`select count(*) …`).

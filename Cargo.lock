@@ -2414,8 +2414,10 @@ checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
 name = "fixtures-gen"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "serde_json",
  "sha2 0.10.9",
+ "tscope-store",
 ]
 
 [[package]]
@@ -8831,8 +8833,9 @@ dependencies = [
  "anyhow",
  "arrow",
  "duckdb",
+ "fixtures-gen",
+ "insta",
  "tempfile",
- "tscope-model",
  "tscope-store",
 ]
 

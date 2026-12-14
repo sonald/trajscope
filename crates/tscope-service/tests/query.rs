@@ -55,6 +55,15 @@ fn views_match_the_catalog() {
         .table("select round(cost_usd - coalesce(cost_inherited_usd, 0), 6) from trajectories where harness = 'pi' order by started, native_id")
         .unwrap();
     assert_eq!(own.rows.len(), 2);
+    // 05 M3-6: one glyph per step (02 §3.4), worked out by hand for basic: prompt, thinking,
+    // text, read, grep, edit, failing test, read, shell, edit, passing test, text, …
+    let g = q.table("select glyphs from trajectories where native_id = 'basic'").unwrap();
+    assert_eq!(g.rows[0][0].as_deref(), Some("UKARSET!RXETAUREAUXXA"));
+    let seq = q.tql("| where glyphs ~ /E!?T!/ | select native_id", 0).unwrap();
+    let found: Vec<String> = seq.rows.into_iter().filter_map(|mut r| r.swap_remove(0)).collect();
+    // basic and both pi files edit and then fail a test; messy runs no tests.
+    assert!(found.contains(&"basic".to_string()) && !found.contains(&"messy".to_string()), "{found:?}");
+    assert_eq!(found.len(), 3);
     // A bad statement is an error, not a panic.
     assert!(q.table("select nope from trajectories").is_err());
 }

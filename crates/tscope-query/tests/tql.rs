@@ -1,0 +1,153 @@
+//! 05 M3-6: TQL compiles to SQL (snapshots), and gives the same rows as SQL written by hand,
+//! on a small synthetic index written straight as segments.
+
+use tscope_query::{Query, tql};
+use tscope_store::{StepRow, TrajRow, write_segment};
+
+const NOW: i64 = 1_800_000_000_000;
+const DAY: i64 = 86_400_000;
+
+#[allow(clippy::too_many_arguments)]
+fn traj(
+    id: u64,
+    harness: &str,
+    days_ago: i64,
+    model: &str,
+    cost: Option<f64>,
+    calls: u32,
+    errors: u32,
+    glyphs: &str,
+) -> TrajRow {
+    TrajRow {
+        traj_id: id,
+        native_id: format!("t{id}"),
+        harness: harness.into(),
+        path: format!("/x/t{id}.jsonl"),
+        model: Some(model.into()),
+        started: Some(NOW - days_ago * DAY),
+        n_tool_calls: calls,
+        n_tool_errors: errors,
+        cost_usd: cost,
+        glyphs: glyphs.into(),
+        ..Default::default()
+    }
+}
+
+fn call(traj_id: u64, seq: u32, tool: &str, err: bool) -> [StepRow; 2] {
+    [
+        StepRow { traj_id, seq, kind: "tool_call".into(), tool_name: Some(tool.into()), ..Default::default() },
+        StepRow {
+            traj_id,
+            seq: seq + 1,
+            kind: "tool_result".into(),
+            pair_seq: Some(seq),
+            is_error: Some(err),
+            ..Default::default()
+        },
+    ]
+}
+
+fn query(dir: &std::path::Path) -> Query {
+    let trajs = vec![
+        traj(1, "claude_code", 1, "opus", Some(1.0), 4, 2, "URE!E!E!T"),
+        traj(2, "claude_code", 3, "opus", Some(3.0), 2, 0, "URET"),
+        traj(3, "codex", 2, "gpt", None, 3, 1, "UXE!T"),
+        traj(4, "codex", 20, "gpt", Some(0.5), 1, 0, "UX"),
+        traj(5, "pi", 1, "sonnet", Some(2.0), 0, 0, "UA"),
+        traj(6, "claude_code", 40, "opus", Some(4.0), 2, 1, "UIX!"),
+    ];
+    let mut steps = Vec::new();
+    steps.extend(call(1, 1, "Bash", true));
+    steps.extend(call(1, 3, "Edit", true));
+    steps.extend(call(2, 1, "Edit", false));
+    steps.extend(call(3, 1, "exec", true));
+    steps.extend(call(6, 1, "Bash", false));
+    let (t, s) = (dir.join("traj.parquet"), dir.join("steps.parquet"));
+    write_segment(&t, &TrajRow::to_batch(&trajs)).unwrap();
+    write_segment(&s, &StepRow::to_batch(&steps)).unwrap();
+    Query::over(&[t], &[s]).unwrap()
+}
+
+/// (TQL, the same by hand in SQL)
+const CASES: [(&str, &str); 9] = [
+    (
+        "trajectories | where harness in [claude_code, codex] and started_at > -7d | select traj_id",
+        "select traj_id from trajectories where harness in ('claude_code', 'codex') and started > 1800000000000 - 7*86400000 order by traj_id",
+    ),
+    (
+        "| where glyphs ~ /E!(E!){2,}/ | select traj_id",
+        "select traj_id from trajectories where regexp_matches(glyphs, 'E!(E!){2,}')",
+    ),
+    (
+        "| where steps.any(tool == \"Bash\" and is_error) | select traj_id",
+        "select distinct traj_id from tool_calls where tool_name = 'Bash' and is_error",
+    ),
+    (
+        "| where steps.all(not is_error) and n_steps > 0 | select traj_id",
+        "select traj_id from trajectories t where n_tool_calls > 0 and not exists (select 1 from tool_calls s where s.traj_id = t.traj_id and is_error) order by traj_id",
+    ),
+    (
+        "| derive per_call = cost / n_steps | where per_call > 0.6 | select traj_id",
+        "select traj_id from trajectories where cost_usd / nullif(n_tool_calls, 0) > 0.6 order by traj_id",
+    ),
+    (
+        "| group model | agg n = count(), failed = mean(n_tool_errors > 0), cost = sum(cost_usd) | sort -n, model",
+        "select model, count(*) n, avg(cast(n_tool_errors > 0 as double)) failed, sum(cost_usd) cost from trajectories group by model order by n desc, model",
+    ),
+    (
+        "| agg p90 = quantile(cost_usd, 0.9), m = median(n_tool_calls)",
+        "select quantile_cont(cost_usd, 0.9) p90, median(n_tool_calls) m from trajectories",
+    ),
+    (
+        "| sort -cost | take 2 | select traj_id",
+        "select traj_id from trajectories order by cost_usd desc nulls last limit 2",
+    ),
+    (
+        "tool_calls | where tool ~ \"bash\" | group traj_id | agg n = count() | sort traj_id",
+        "select traj_id, count(*) n from tool_calls where lower(tool_name) like '%bash%' group by traj_id order by traj_id",
+    ),
+];
+
+#[test]
+fn tql_gives_the_rows_sql_gives() {
+    let dir = tempfile::tempdir().unwrap();
+    let q = query(dir.path());
+    for (tql, sql) in CASES {
+        let mut a = q.tql(tql, NOW).unwrap().rows;
+        let mut b = q.table(sql).unwrap().rows;
+        // Without a sort in the query the order is DuckDB's; compare as sets then.
+        if !tql.contains("sort") {
+            a.sort();
+            b.sort();
+        }
+        assert_eq!(a, b, "{tql}");
+        assert!(!a.is_empty(), "a case that finds nothing proves little: {tql}");
+    }
+}
+
+#[test]
+fn compiled_sql() {
+    let out: String = CASES.iter().map(|(t, _)| format!("{t}\n  {}\n\n", tql::compile(t, NOW).unwrap())).collect();
+    insta::assert_snapshot!(out);
+}
+
+#[test]
+fn mistakes_say_what_is_wrong() {
+    let err = |s: &str| format!("{:#}", tql::compile(s, NOW).unwrap_err());
+    assert!(err("| where nope > 1").contains("没有 nope 这一列"));
+    assert!(err("| frobnicate").contains("没有 frobnicate 这一步"));
+    assert!(err("| group model | sort model").contains("group 后面要接 agg"));
+    assert!(err("| where glyphs ~ /E!").contains("正则没有结束"));
+    assert!(err("hello").contains("TQL 要从"));
+}
+
+#[test]
+fn a_result_is_read_a_window_at_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let q = query(dir.path());
+    let h = q.run(&tql::compile("| sort traj_id | select traj_id", NOW).unwrap()).unwrap();
+    assert_eq!((h.rows, h.columns.clone()), (6, vec!["traj_id".to_string()]));
+    let w = q.window(&h, 2, 3).unwrap();
+    assert_eq!(w.rows.iter().map(|r| r[0].clone().unwrap()).collect::<Vec<_>>(), ["3", "4", "5"]);
+    q.drop_result(h).unwrap();
+}

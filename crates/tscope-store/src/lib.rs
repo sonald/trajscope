@@ -45,7 +45,7 @@ use sha2::{Digest, Sha256};
 pub use rows::{Doc, StepRow, TrajRow, traj_id};
 
 /// Bump when the catalog or a segment's columns change: the index is then rebuilt.
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 /// Delta parts a generation may collect before they are merged into a new one.
 pub const MAX_PARTS: i64 = 8;
 /// Bytes before the checkpoint whose hash tells an append from a rewrite.
@@ -847,6 +847,12 @@ fn read_from(path: &Path, from: u64) -> io::Result<Vec<u8>> {
 
 fn read_dirs(p: &Path) -> Vec<PathBuf> {
     fs::read_dir(p).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect()).unwrap_or_default()
+}
+
+/// Write rows as a segment file the way the store does (zstd, synced, then renamed into place):
+/// for tests and generated corpora.
+pub fn write_segment(path: &Path, batch: &arrow::record_batch::RecordBatch) -> Result<()> {
+    write_parquet(path, batch)
 }
 
 fn write_parquet(path: &Path, batch: &arrow::record_batch::RecordBatch) -> Result<()> {

@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+pub mod big;
+
 /// splitmix64: small, fast, the same everywhere.
 #[derive(Clone, Debug)]
 pub struct Rng(u64);

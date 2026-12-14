@@ -1,0 +1,30 @@
+---
+source: crates/tscope-query/tests/tql.rs
+expression: out
+---
+trajectories | where harness in [claude_code, codex] and started_at > -7d | select traj_id
+  WITH s0 AS (SELECT * FROM trajectories), s1 AS (SELECT * FROM s0 t WHERE (("harness" IN ('claude_code', 'codex')) AND ("started" > 1799395200000))), s2 AS (SELECT "traj_id" FROM s1 t) SELECT * FROM s2
+
+| where glyphs ~ /E!(E!){2,}/ | select traj_id
+  WITH s0 AS (SELECT * FROM trajectories), s1 AS (SELECT * FROM s0 t WHERE regexp_matches("glyphs", 'E!(E!){2,}')), s2 AS (SELECT "traj_id" FROM s1 t) SELECT * FROM s2
+
+| where steps.any(tool == "Bash" and is_error) | select traj_id
+  WITH s0 AS (SELECT * FROM trajectories), s1 AS (SELECT * FROM s0 t WHERE EXISTS (SELECT 1 FROM tool_calls s WHERE s.traj_id = t.traj_id AND (("tool_name" = 'Bash') AND "is_error"))), s2 AS (SELECT "traj_id" FROM s1 t) SELECT * FROM s2
+
+| where steps.all(not is_error) and n_steps > 0 | select traj_id
+  WITH s0 AS (SELECT * FROM trajectories), s1 AS (SELECT * FROM s0 t WHERE (NOT EXISTS (SELECT 1 FROM tool_calls s WHERE s.traj_id = t.traj_id AND NOT ((NOT "is_error"))) AND ("n_tool_calls" > 0))), s2 AS (SELECT "traj_id" FROM s1 t) SELECT * FROM s2
+
+| derive per_call = cost / n_steps | where per_call > 0.6 | select traj_id
+  WITH s0 AS (SELECT * FROM trajectories), s1 AS (SELECT *, ("cost_usd" / NULLIF("n_tool_calls", 0)) AS "per_call" FROM s0 t), s2 AS (SELECT * FROM s1 t WHERE ("per_call" > 0.6)), s3 AS (SELECT "traj_id" FROM s2 t) SELECT * FROM s3
+
+| group model | agg n = count(), failed = mean(n_tool_errors > 0), cost = sum(cost_usd) | sort -n, model
+  WITH s0 AS (SELECT * FROM trajectories), s1 AS (SELECT "model", count(*) AS "n", avg(CAST(("n_tool_errors" > 0) AS DOUBLE)) AS "failed", sum(CAST("cost_usd" AS DOUBLE)) AS "cost" FROM s0 t GROUP BY "model") SELECT * FROM s1 ORDER BY "n" DESC NULLS LAST, "model" ASC NULLS LAST
+
+| agg p90 = quantile(cost_usd, 0.9), m = median(n_tool_calls)
+  WITH s0 AS (SELECT * FROM trajectories), s1 AS (SELECT quantile_cont("cost_usd", 0.9) AS "p90", median("n_tool_calls") AS "m" FROM s0 t) SELECT * FROM s1
+
+| sort -cost | take 2 | select traj_id
+  WITH s0 AS (SELECT * FROM (SELECT * FROM trajectories ORDER BY "cost_usd" DESC NULLS LAST LIMIT 2)), s1 AS (SELECT "traj_id" FROM s0 t) SELECT * FROM s1
+
+tool_calls | where tool ~ "bash" | group traj_id | agg n = count() | sort traj_id
+  WITH s0 AS (SELECT * FROM tool_calls), s1 AS (SELECT * FROM s0 t WHERE contains(lower(CAST("tool_name" AS VARCHAR)), 'bash')), s2 AS (SELECT "traj_id", count(*) AS "n" FROM s1 t GROUP BY "traj_id") SELECT * FROM s2 ORDER BY "traj_id" ASC NULLS LAST
