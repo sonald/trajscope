@@ -267,3 +267,56 @@ test("settings: on, the next model, the send box; the key is not typed here", as
   await a.press("escape")
   assert.equal(a.ui.vm.screen, "home")
 })
+
+test("judge columns: the page, and a trial refused without enough labels (nothing sent)", async () => {
+  const empty = await start()
+  await empty.press("p")
+  assert.equal(empty.ui.vm.screen, "judges")
+  assert.match(empty.screen(), /还没有判定列/)
+  const data = mkdtempSync(join(tmpdir(), "tscope-tui-judge-"))
+  execFileSync("cp", ["-r", index, join(data, "index")])
+  const bodies: string[] = []
+  const server = createServer((req, res) => {
+    req.on("data", (c) => bodies.push(String(c)))
+    req.on("end", () => res.end("{}"))
+  })
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r))
+  const port = (server.address() as AddressInfo).port
+  const config = join(dir, "config-judge")
+  mkdirSync(config, { recursive: true })
+  writeFileSync(
+    join(config, "llm.toml"),
+    `enabled = true\n\n[provider]\nkind = "anthropic"\nbase_url = "http://127.0.0.1:${port}"\nmodel = "claude-opus-5-5"\ncontext_tokens = 1000000\nmax_output = 16000\nprice_in = 4.0\nprice_out = 20.0\n`,
+  )
+  const env = { ...process.env, TSCOPE_LLM_KEY: "fake-key", TSCOPE_DATA_DIR: join(data, "index"), TSCOPE_CONFIG_DIR: config }
+  execFileSync(bin, ["judge", "new", "改测试", "这条轨迹改过测试文件吗？", "--yes-code", "fail", "--no-code", "pass"], { env })
+  try {
+    const core = new Rpc(bin, ["--data", join(data, "index"), "--utc-offset", "+00:00", "--config", config], env)
+    const made = createApp(core, () => {})
+    const t = createTestApp({ ...made.app, columns: 120, rows: 40 })
+    open.push({ core: { close: () => (made.stop(), core.close()) } as Rpc, t, idle: made.idle })
+    await made.idle()
+    const press = async (k: string) => {
+      t.press(k)
+      await made.idle()
+      t.frame.redraw()
+      t.settle()
+    }
+    await press("p")
+    const screen = () => t.screen().join("\n")
+    assert.match(screen(), /判定列：改测试/)
+    assert.match(screen(), /改测试 · 没试跑/)
+    assert.match(screen(), /这条轨迹改过测试文件吗/)
+    assert.match(screen(), /还没试跑/)
+    assert.match(screen(), /Enter 试跑/)
+    await press("enter")
+    assert.match(screen(), /各要至少 5 条才能试跑/, screen())
+    assert.equal(bodies.length, 0)
+    await press("tab")
+    assert.equal(made.ui.vm.page.tab, "disagree")
+    await press("escape")
+    assert.equal(made.ui.vm.screen, "home")
+  } finally {
+    server.close()
+  }
+})

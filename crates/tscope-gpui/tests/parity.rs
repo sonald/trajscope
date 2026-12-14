@@ -79,6 +79,65 @@ fn prepare() -> PathBuf {
     let mut store = tscope_service::index::open_store(&index).unwrap();
     let ds = tscope_service::datasets::source(&index);
     tscope_service::index::index_scan(&mut store, &tscope_service::index::scan(&ds), &mut |_| {}).unwrap();
+    drop(store);
+    // 05 M5-7: a judge column whose trial passed with the parity model, answers for the two
+    // sessions kept (made up here: nothing is sent).
+    use tscope_store::judges::{Calibrated, Judge, Judges, Verdict};
+    let j = Judges::open(&index).unwrap();
+    j.add(&Judge {
+        name: "改测试".into(),
+        question: "这条轨迹改过测试文件吗？".into(),
+        yes_code: "fail".into(),
+        no_code: "pass".into(),
+        at: 1,
+        calibration: None,
+    })
+    .unwrap();
+    let pairs: Vec<(bool, tscope_analysis::judge::Verdict)> = (0..10)
+        .map(|i| {
+            (i < 5, if i < 5 { tscope_analysis::judge::Verdict::Yes } else { tscope_analysis::judge::Verdict::No })
+        })
+        .collect();
+    let c = tscope_analysis::judge::calibrate(
+        &pairs,
+        &Default::default(),
+        "claude-opus-5-5",
+        tscope_analysis::judge::PROMPT_VERSION,
+    );
+    j.set_calibration(
+        "改测试",
+        &Calibrated {
+            model: c.model.clone(),
+            prompt_version: c.prompt_version.clone(),
+            passed: c.passed,
+            detail: serde_json::to_string(&c).unwrap(),
+            at: 2,
+        },
+    )
+    .unwrap();
+    let store = tscope_service::index::open_store_reader(&index).unwrap();
+    for (i, t) in store
+        .all_trajectories()
+        .unwrap()
+        .iter()
+        .filter(|t| t.path.ends_with(".jsonl") && t.path.contains("projects"))
+        .enumerate()
+    {
+        j.put(&Verdict {
+            judge: "改测试".into(),
+            traj: t.traj_id,
+            path: t.path.clone(),
+            verdict: if i == 0 { "yes".into() } else { "no".into() },
+            seqs: if i == 0 { vec![2] } else { vec![] },
+            why: String::new(),
+            model: "claude-opus-5-5".into(),
+            prompt_version: tscope_analysis::judge::PROMPT_VERSION.into(),
+            cost: None,
+            at: 3,
+        })
+        .unwrap();
+    }
+    j.snapshot().unwrap();
     dir
 }
 
@@ -93,6 +152,7 @@ fn screen_name(s: Screen) -> &'static str {
         Screen::Stats => "stats",
         Screen::Compare => "compare",
         Screen::Settings => "settings",
+        Screen::Judges => "judges",
     }
 }
 
@@ -146,6 +206,9 @@ fn shell_state(s: &Shell) -> Value {
             v["cursor"] = json!(s.cursor);
             v["settings"] = settings_state(&s.llm.as_ref().unwrap().config);
         }
+        tscope_service::shell::Screen::Judges => {
+            v["judges"] = s.judges.as_ref().map_or(Value::Null, |p| serde_json::to_value(p.vm()).unwrap());
+        }
         _ => {}
     }
     v
@@ -181,6 +244,11 @@ fn gpui_state(app: &Entity<AppView>, cx: &mut VisualTestContext) -> Value {
             out["cursor"] = json!(cursor);
             out["settings"] = settings_state(&root().join("target/parity/data/config"));
         }
+        // 05 M5-7: the whole page (both draw the service's view model).
+        Screen::Judges => {
+            out["judges"] = app
+                .read_with(cx, |v, _| v.judges.as_ref().map_or(Value::Null, |p| serde_json::to_value(p.vm()).unwrap()));
+        }
         _ => {}
     }
     out
@@ -190,8 +258,9 @@ fn settle(app: &Entity<AppView>, cx: &mut VisualTestContext) {
     let start = Instant::now();
     loop {
         cx.run_until_parked();
-        let busy = app
-            .read_with(cx, |v, _| v.is_searching() || v.is_loading_tasks() || v.is_loading_stats() || v.is_filtering());
+        let busy = app.read_with(cx, |v, _| {
+            v.is_searching() || v.is_loading_tasks() || v.is_loading_stats() || v.is_filtering() || v.is_judging()
+        });
         if !busy {
             break;
         }

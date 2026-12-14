@@ -2,6 +2,7 @@
 //! with the home page (board Home, 05 M2-7) and searching every session (board Sessions,
 //! 05 M2-6), and the reader. Started without a file.
 
+mod judges;
 mod settings;
 pub use settings::SettingsUi;
 use std::path::{Path, PathBuf};
@@ -47,6 +48,8 @@ pub enum Screen {
     Compare,
     /// 设置 (05 M5-6).
     Settings,
+    /// 判定列 (05 M5-7, board Data-judge).
+    Judges,
 }
 
 /// The 打开 HuggingFace 数据集 dialog (board Data-open).
@@ -176,6 +179,10 @@ pub struct AppView {
     open_when_indexed: Option<String>,
     /// The 设置 page's boxes and notes, made the first time it is shown.
     pub settings: Option<SettingsUi>,
+    /// 判定列: the page, and its plan or run going off the main thread.
+    pub judges: Option<tscope_service::judge::JudgePage>,
+    judge_work: Option<Task<()>>,
+    judge_tick: Option<Task<()>>,
 }
 
 const POLL: Duration = Duration::from_millis(100);
@@ -273,6 +280,9 @@ impl AppView {
             get_progress: Default::default(),
             open_when_indexed: None,
             settings: None,
+            judges: None,
+            judge_work: None,
+            judge_tick: None,
             found_every: Vec::new(),
             cursor: 0,
             keyed: false,
@@ -872,9 +882,18 @@ impl AppView {
             return false;
         }
         use tscope_service::tasks::Verdict;
+        if self.screen == Screen::Judges && self.judge_key(key, cx) {
+            return true;
+        }
         let no_box = matches!(
             self.screen,
-            Screen::Home | Screen::Datasets | Screen::Tasks | Screen::Group | Screen::Stats | Screen::Settings
+            Screen::Home
+                | Screen::Datasets
+                | Screen::Tasks
+                | Screen::Group
+                | Screen::Stats
+                | Screen::Settings
+                | Screen::Judges
         );
         let lists =
             matches!(self.screen, Screen::Datasets | Screen::Tasks | Screen::Group | Screen::Stats | Screen::Settings);
@@ -893,6 +912,8 @@ impl AppView {
             (_, "d") if no_box => self.enter_datasets(window, cx),
             (s, "t") if no_box && s != Screen::Stats => self.enter_stats(window, cx),
             (_, ",") if no_box => self.enter_settings(window, cx),
+            (_, "p") if no_box => self.enter_judges(window, cx),
+            (Screen::Judges, "escape" | "backspace") => self.enter_home(window, cx),
             (Screen::Settings, "enter" | "space" | " ") => {
                 self.settings_keyed();
                 self.toggle_setting(self.cursor, window, cx);
@@ -1251,6 +1272,10 @@ impl AppView {
             .child(
                 item("nav-stats", IconName::ChartPie, "统计", self.screen == Screen::Stats, true)
                     .on_click(cx.listener(|this, _, window, cx| this.enter_stats(window, cx))),
+            )
+            .child(
+                item("nav-judges", IconName::CircleCheck, "判定列", self.screen == Screen::Judges, true)
+                    .on_click(cx.listener(|this, _, window, cx| this.enter_judges(window, cx))),
             )
             .child(div().flex_1())
             .child(
@@ -2420,6 +2445,7 @@ impl Render for AppView {
             Screen::Stats => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.stats_page(p, cx)),
             Screen::Compare => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.compare_page(p)),
             Screen::Settings => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.settings_page(p, cx)),
+            Screen::Judges => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.judges_page(p, cx)),
             _ => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.home(p, cx)),
         };
         let body = match self.opening.clone() {
@@ -2439,6 +2465,12 @@ impl Render for AppView {
             }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if this.settings_typing(window, cx) {
+                    return;
+                }
+                // A letter typed into a search or query box is the box's, not a page key.
+                let in_box =
+                    [&this.query, &this.stats_query].iter().any(|b| b.read(cx).focus_handle(cx).is_focused(window));
+                if in_box && key_name(&ev.keystroke).is_some_and(|k| k.chars().count() == 1) {
                     return;
                 }
                 if let Some(k) = key_name(&ev.keystroke)

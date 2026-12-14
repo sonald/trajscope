@@ -51,6 +51,9 @@ function state(vm: any, rows: any[]): any {
       s.settings = { enabled: m.enabled, kind: m.kind, model: m.model, confirm_first: m.confirm_first, key: m.key }
       break
     }
+    case "judges":
+      s.judges = p
+      break
     case "compare": {
       const parts = [`${p.same} 步一样`]
       if (p.changed) parts.push(`${p.changed} 步不同`)

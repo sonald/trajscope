@@ -261,3 +261,80 @@ fn a_column_below_the_line_sends_nothing_more() {
     let q = tscope_query::Query::open(&store).unwrap();
     assert!(q.tql("judged | select traj_id", judge::now()).unwrap().rows.is_empty());
 }
+
+/// The 判定列 page in the terminal app's core: Enter plans, the send box shows what goes,
+/// Esc there sends nothing, Enter sends; the trial's numbers and rows come back.
+#[test]
+fn the_judges_page_in_the_shell() {
+    use tscope_service::shell::{LlmEnv, Screen, Shell};
+    let dir = tempfile::tempdir().unwrap();
+    let (data, ids) = setup(dir.path());
+    for i in 0..5 {
+        label(&data, &ids, &format!("EDIT_TESTS {i}"), "fail");
+        label(&data, &ids, &format!("plain {i}"), "pass");
+    }
+    judge::new(&data, "改测试", "这条轨迹有没有改动测试文件？", "fail", "pass").unwrap();
+    let config = dir.path().join("config");
+    let keys = std::sync::Arc::new(MemoryKeys::default());
+    let s = settings(&keys);
+    s.save(&config).unwrap();
+    let stub = std::sync::Arc::new(Stub::default());
+    let mut sh = Shell::new(&data, 0);
+    // Without the LLM features: the page is there to look at, Enter says why nothing goes.
+    sh.key("p");
+    assert_eq!(sh.screen, Screen::Judges);
+    let vm = sh.vm();
+    assert_eq!(vm["page"]["judges"][0]["state"], "没试跑");
+    assert_eq!(vm["page"]["llm"], false);
+    sh.key("enter");
+    assert!(sh.vm()["page"]["failed"].as_str().unwrap().contains("LLM 功能没有打开"));
+    sh.llm = Some(LlmEnv { config, keys, http: stub.clone() });
+    sh.key("escape");
+    sh.key("p");
+    assert_eq!(sh.vm()["page"]["next"], "试跑");
+    sh.key("enter");
+    sh.settle();
+    let vm = sh.vm();
+    assert_eq!(vm["page"]["stage"], "confirm");
+    assert_eq!(vm["page"]["send"]["what"], "在人工标过的 10 条上试跑");
+    assert!(vm["page"]["send"]["size"].as_str().unwrap().contains("10 次请求"), "{vm}");
+    assert_eq!(vm["page"]["send"]["to"], "api.anthropic.com · claude-opus-5-5");
+    // The send box is modal: page keys do nothing; Esc closes it and nothing went.
+    assert!(sh.key("h"));
+    assert_eq!(sh.screen, Screen::Judges);
+    sh.key("escape");
+    assert_eq!(sh.vm()["page"]["stage"], "idle");
+    assert_eq!(stub.n(), 0);
+    // Again, and send.
+    sh.key("enter");
+    sh.settle();
+    sh.key("enter");
+    sh.settle();
+    assert_eq!(stub.n(), 10);
+    let vm = sh.vm();
+    let p = &vm["page"];
+    assert_eq!(p["stage"], "idle");
+    assert_eq!(p["trial"]["agree"], "10 / 10");
+    assert_eq!(p["trial"]["passed"], true);
+    assert_eq!(p["judges"][0]["state"], "已过线");
+    assert_eq!(p["next"], "对全部运行");
+    assert_eq!(p["tabs"][1][0], "试跑的 10 条");
+    assert_eq!(p["rows"].as_array().unwrap().len(), 10);
+    assert!(
+        p["rows"].as_array().unwrap().iter().any(|r| r["answer"] == "是" && r["steps"] == "#2" && r["agree"] == "一致")
+    );
+    assert!(p["last"].as_str().unwrap().contains("这次发了 10 条"), "{p}");
+    // 对全部运行: planned and shown; 10 kept, 6 to send.
+    sh.key("enter");
+    sh.settle();
+    let vm = sh.vm();
+    assert_eq!(vm["page"]["send"]["what"], "对全部 16 条运行");
+    assert!(vm["page"]["send"]["note"].as_str().unwrap().contains("10 条已经有回答"));
+    sh.key("escape");
+    sh.key("tab");
+    assert_eq!(sh.vm()["page"]["tab"], "disagree");
+    assert!(sh.vm()["page"]["rows"].as_array().unwrap().is_empty());
+    sh.key("tab");
+    assert_eq!(sh.vm()["page"]["tab"], "all");
+    assert_eq!(stub.n(), 10);
+}

@@ -47,6 +47,7 @@ const SCREENS: [string, string, string][] = [
   ["sessions", "会话", "s"],
   ["datasets", "数据集", "d"],
   ["stats", "统计", "t"],
+  ["judges", "判定列", "p"],
   ["settings", "设置", ","],
 ]
 
@@ -95,6 +96,9 @@ export function draw(frame: Frame, ui: Ui) {
     case "settings":
       settings(frame, inner, vm, st)
       break
+    case "judges":
+      judges(frame, inner, vm, st)
+      break
     case "reader":
       reader(frame, { x: body.x, y: top.y, columns: body.columns, rows: body.rows + 1 }, ui, st)
       break
@@ -118,6 +122,14 @@ function hints(vm: Json): string {
       return "←/→ 或 j/k 选采样 · Enter 打开 · Backspace 回题目表"
     case "settings":
       return "j/k 移动 · Enter 改 · Esc 回主页"
+    case "judges": {
+      const p = vm.page
+      if (p?.stage === "confirm") return "Enter 发送 · Esc 取消"
+      if (p?.stage === "running") return "正在运行 · Esc 停下（已有的回答会留着，再运行会接着做）"
+      if (p?.stage === "planning") return "正在算要发多少 · Esc 不做了"
+      const next = p?.next ? ` · Enter ${p.next}` : ""
+      return `j/k 换判定列 · Tab 换页签${next} · Esc 回主页`
+    }
     case "stats":
       return vm.editing ? "改查询 · Enter 运行 · Esc 不改了" : "/ 改查询 · w 周 · m 月 · j/k 移动 · Enter 打开"
     case "reader": {
@@ -189,6 +201,103 @@ function settings(frame: Frame, r: Rect, vm: Json, st: Styles) {
   if (m.confirmed) put(frame, r.x, y++, `  ${m.confirmed} 个项目勾了“以后不用再问”`, r.columns, st.muted)
   y++
   put(frame, r.x, y, m.ready ? "阅读器里按 a 问这条会话，s 让模型写回合摘要。" : "打开并给了 key 之后，阅读器里才有问这条会话。", r.columns, st.muted)
+}
+
+/** 判定列 (05 M5-7, board Data-judge): the answers beside people's labels, and the three steps. */
+function judges(frame: Frame, r: Rect, vm: Json, st: Styles) {
+  const p = vm.page
+  let y = r.y
+  if (!p || p.judges.length === 0) {
+    title(frame, r, y++, "判定列", st)
+    y++
+    put(frame, r.x, y++, "还没有判定列。一列是一个是非问题，先在人工标过的轨迹上试跑，过线才能对全部运行。", r.columns, st.muted)
+    put(frame, r.x, y++, "加一列：tscope judge new 名字 问题 --yes-code 标注 --no-code 标注", r.columns, st.muted)
+    return
+  }
+  title(frame, r, y++, `判定列：${p.name}`, st)
+  let x = r.x
+  p.judges.forEach((j: Json, i: number) => {
+    const label = `${j.name} · ${j.state}`
+    put(frame, x, y, label, r.columns - (x - r.x), i === p.at ? st.sel : st.muted)
+    x += widthOf(label) + 3
+  })
+  y += 2
+  const side = Math.min(44, Math.floor(r.columns * 0.4))
+  const left: Rect = { x: r.x, y, columns: r.columns - side - 3, rows: r.rows - (y - r.y) }
+  const right: Rect = { x: r.x + r.columns - side, y, columns: side, rows: left.rows }
+  // The table.
+  let ly = left.y
+  const names = ["all", "trial", "disagree"]
+  let tx = left.x
+  p.tabs.forEach((t: [string, number], i: number) => {
+    const label = names[i] === "trial" ? t[0] : `${t[0]} ${t[1]}`
+    put(frame, tx, ly, label, left.columns - (tx - left.x), p.tab === names[i] ? st.bold : st.muted)
+    tx += widthOf(label) + 3
+  })
+  ly += 2
+  const cw = Math.max(10, left.columns - 34)
+  const head = `${truncate("轨迹", cw).padEnd(cw)}  人工  模型写的          和人工比`
+  put(frame, left.x, ly++, head, left.columns, st.muted)
+  if (p.rows.length === 0) put(frame, left.x, ly++, p.tab === "all" ? "还没有回答" : "没有", left.columns, st.muted)
+  for (const row of p.rows) {
+    if (ly >= left.y + left.rows) break
+    const name = truncate(row.title, cw)
+    const ans = `${row.answer}${row.steps ? " " + row.steps : ""}`
+    const l = `${name}${" ".repeat(Math.max(0, cw - widthOf(name)))}  ${(row.human || "").padEnd(4)}  ${truncate(ans, 16)}${" ".repeat(Math.max(0, 16 - widthOf(truncate(ans, 16))))}  `
+    put(frame, left.x, ly, l, left.columns)
+    put(frame, left.x + widthOf(l), ly++, row.agree, left.columns - widthOf(l), row.agree === "不一致" ? st.bad : st.muted)
+  }
+  // The steps.
+  let ry = right.y
+  const head2 = (s: string) => put(frame, right.x, ry++, s, right.columns, st.bold)
+  const kv = (k: string, v: string, note = "") =>
+    line(frame, right, ry++, `  ${k}`, note ? `${v}（${note}）` : v, st, undefined, undefined)
+  head2("问题")
+  for (const l of wrap(p.question, right.columns - 2).slice(0, 4)) put(frame, right.x + 2, ry++, l, right.columns - 2)
+  put(frame, right.x + 2, ry++, p.codes, right.columns - 2, st.muted)
+  ry++
+  head2("在人工标过的轨迹上试跑")
+  if (p.trial) {
+    kv("一致", p.trial.agree)
+    kv("判“是”的准确率", p.trial.precision, p.trial.precision_bar)
+    kv("“是”的召回率", p.trial.recall, p.trial.recall_bar)
+    for (const l of wrap(`${p.trial.passed ? "✓ " : ""}${p.trial.why}`, right.columns - 2).slice(0, 2))
+      put(frame, right.x + 2, ry++, l, right.columns - 2, p.trial.passed ? undefined : st.bad)
+  } else put(frame, right.x + 2, ry++, "还没试跑", right.columns - 2, st.muted)
+  ry++
+  head2("对全部运行")
+  if (p.counts.some((c: [string, number]) => c[1] > 0))
+    put(frame, right.x + 2, ry++, p.counts.map((c: [string, number]) => `${c[0]} ${c[1]}`).join(" · "), right.columns - 2)
+  if (p.model) kv("模型", p.model)
+  if (p.progress) put(frame, right.x + 2, ry++, `正在运行 ${p.progress[0]} / ${p.progress[1]}`, right.columns - 2, st.accent)
+  else if (p.stage === "planning") put(frame, right.x + 2, ry++, "正在算要发多少……", right.columns - 2, st.muted)
+  else if (!p.llm) put(frame, right.x + 2, ry++, "LLM 功能没打开（, 去设置）：只能看", right.columns - 2, st.muted)
+  else if (p.next) put(frame, right.x + 2, ry++, `Enter ${p.next}`, right.columns - 2, st.bold)
+  for (const [m, style] of [[p.last, st.muted], [p.failed, st.bad]] as [string, any][])
+    if (m) for (const l of wrap(m, right.columns - 2).slice(0, 3)) put(frame, right.x + 2, ry++, l, right.columns - 2, style)
+  if (p.stage === "confirm" && p.send) judgeBox(frame, r, p.send, st)
+}
+
+function judgeBox(frame: Frame, area: Rect, s: Json, st: Styles) {
+  const w = Math.min(area.columns - 8, 76)
+  const inner = w - 4
+  const body: [string, any][] = []
+  body.push([s.what, undefined])
+  body.push(["", undefined])
+  body.push([`大小  ${s.size}`, undefined])
+  body.push([`发给  ${s.to}`, undefined])
+  if (s.note) for (const l of wrap(s.note, inner)) body.push([l, st.muted])
+  body.push(["", undefined])
+  body.push(["Enter 发送 · Esc 取消", st.bold])
+  const h = Math.min(area.rows - 2, body.length + 4)
+  const x = area.x + Math.floor((area.columns - w) / 2)
+  const y0 = area.y + Math.max(1, Math.floor((area.rows - h) / 2))
+  for (let i = 0; i < h; i++) {
+    const edge = i === 0 ? `┌${"─".repeat(w - 2)}┐` : i === h - 1 ? `└${"─".repeat(w - 2)}┘` : `│${" ".repeat(w - 2)}│`
+    text(frame, x, y0 + i, edge, st.muted)
+  }
+  put(frame, x + 2, y0 + 1, "发送给模型之前", inner, st.bold)
+  body.slice(0, h - 4).forEach(([l, style], i) => put(frame, x + 2, y0 + 3 + i, l, inner, style))
 }
 
 function title(frame: Frame, r: Rect, y: number, s: string, st: Styles) {

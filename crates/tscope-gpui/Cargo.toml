@@ -24,3 +24,4 @@ libc = "0.2"
 gpui = { package = "gpui-pre", version = "=0.3.16", features = ["test-support"] }
 fixtures-gen = { path = "../../fixtures/gen" }
 tempfile.workspace = true
+tscope-store.workspace = true

@@ -34,6 +34,8 @@ pub enum Screen {
     /// 设置 (05 M5-6): the model and when to show the send box. The key is given in the
     /// desktop app or with `tscope llm key`, never through here.
     Settings,
+    /// 判定列 (05 M5-7): judge columns, their trials and runs.
+    Judges,
 }
 
 pub use crate::llm::SETTING_ROWS;
@@ -76,9 +78,13 @@ pub struct Shell {
     /// The LLM features' surroundings (config folder, keychain, network), when the front end
     /// offers them; without it nothing LLM shows.
     pub llm: Option<LlmEnv>,
+    // 判定列
+    pub judges: Option<crate::judge::JudgePage>,
     /// Requests running off the key path, and where their answers arrive.
     done_tx: std::sync::mpsc::Sender<crate::ask::Done>,
     done_rx: std::sync::mpsc::Receiver<crate::ask::Done>,
+    judge_tx: std::sync::mpsc::Sender<crate::judge::JudgeDone>,
+    judge_rx: std::sync::mpsc::Receiver<crate::judge::JudgeDone>,
     running: usize,
 }
 
@@ -108,6 +114,7 @@ fn ms_now() -> i64 {
 impl Shell {
     pub fn new(data: &Path, tz_offset_min: i32) -> Shell {
         let (tx, rx) = std::sync::mpsc::channel();
+        let (judge_tx, judge_rx) = std::sync::mpsc::channel();
         let mut s = Shell {
             data: data.to_path_buf(),
             tz_offset_min,
@@ -136,8 +143,11 @@ impl Shell {
             stats: None,
             reader: None,
             llm: None,
+            judges: None,
             done_tx: tx,
             done_rx: rx,
+            judge_tx,
+            judge_rx,
             running: 0,
         };
         s.enter_home();
@@ -269,6 +279,21 @@ impl Shell {
         self.notice = crate::llm::toggle_setting(&config, row).err().map(|e| format!("{e:#}"));
     }
 
+    /// The 判定列 page; what can be sent depends on the LLM settings at the time.
+    pub fn enter_judges(&mut self) {
+        let settings = self
+            .llm
+            .as_ref()
+            .and_then(|e| crate::llm::Settings::load(&e.config).ok())
+            .filter(crate::llm::Settings::ready);
+        let at = self.judges.as_ref().map_or(0, |j| j.at);
+        let mut page = crate::judge::JudgePage::open(&self.data, settings);
+        page.at = at.min(page.judges.len().saturating_sub(1));
+        self.judges = Some(page);
+        self.screen = Screen::Judges;
+        self.notice = None;
+    }
+
     pub fn enter_stats(&mut self) {
         self.screen = Screen::Stats;
         self.cursor = 0;
@@ -369,15 +394,30 @@ impl Shell {
         used
     }
 
-    /// Start what the reader asked to run (an LLM request) on a thread.
+    /// Start what the reader or the 判定列 page asked to run (LLM requests) on a thread.
     fn pump(&mut self) {
-        let Some(env) = &self.llm else { return };
-        let Some(w) = self.reader.as_mut().and_then(ReaderNav::take_work) else { return };
-        let (env, tx) = (env.clone(), self.done_tx.clone());
-        self.running += 1;
-        std::thread::spawn(move || {
-            let _ = tx.send(w.run(env.http.as_ref(), env.keys.as_ref()));
-        });
+        let Some(env) = self.llm.clone() else { return };
+        if let Some(w) = self.reader.as_mut().and_then(ReaderNav::take_work) {
+            let (env, tx) = (env.clone(), self.done_tx.clone());
+            self.running += 1;
+            std::thread::spawn(move || {
+                let _ = tx.send(w.run(env.http.as_ref(), env.keys.as_ref()));
+            });
+        }
+        if let Some(w) = self.judges.as_mut().and_then(crate::judge::JudgePage::take_work) {
+            let tx = self.judge_tx.clone();
+            self.running += 1;
+            std::thread::spawn(move || {
+                let _ = tx.send(w.run(env.http.as_ref(), env.keys.as_ref()));
+            });
+        }
+    }
+
+    fn judge_done(&mut self, d: crate::judge::JudgeDone) {
+        self.running -= 1;
+        if let Some(p) = &mut self.judges {
+            p.work_done(d);
+        }
     }
 
     /// Hand the reader what came back. True when something did.
@@ -390,6 +430,12 @@ impl Shell {
             }
             got = true;
         }
+        while let Ok(d) = self.judge_rx.try_recv() {
+            self.judge_done(d);
+            got = true;
+        }
+        // A plan that came back may be followed by nothing; a send starts here.
+        self.pump();
         got
     }
 
@@ -400,14 +446,10 @@ impl Shell {
 
     /// Wait for every running request (tests).
     pub fn settle(&mut self) {
-        while self.running > 0 {
-            if let Ok(d) = self.done_rx.recv_timeout(std::time::Duration::from_secs(30)) {
-                self.running -= 1;
-                if let Some(r) = &mut self.reader {
-                    r.work_done(d);
-                }
-            } else {
-                break;
+        let start = std::time::Instant::now();
+        while self.running > 0 && start.elapsed() < std::time::Duration::from_secs(30) {
+            if !self.poll() {
+                std::thread::sleep(std::time::Duration::from_millis(2));
             }
         }
     }
@@ -415,6 +457,14 @@ impl Shell {
     fn key_inner(&mut self, k: &str) -> bool {
         if self.screen == Screen::Reader {
             return self.reader_key(k);
+        }
+        if self.screen == Screen::Judges
+            && let Some(p) = &mut self.judges
+        {
+            // The send box is modal; a run going on keeps its keys.
+            if p.key(k) || p.stage != crate::judge::Stage::Idle {
+                return true;
+            }
         }
         if self.screen == Screen::Stats && self.editing {
             match k {
@@ -454,6 +504,10 @@ impl Shell {
                     self.enter_settings();
                     return true;
                 }
+                "p" => {
+                    self.enter_judges();
+                    return true;
+                }
                 _ => {}
             }
         }
@@ -483,7 +537,7 @@ impl Shell {
                 self.toggle_setting(self.cursor);
                 true
             }
-            (Screen::Settings, "escape" | "backspace") => {
+            (Screen::Settings | Screen::Judges, "escape" | "backspace") => {
                 self.enter_home();
                 true
             }
@@ -585,7 +639,7 @@ impl Shell {
             Screen::Group => self.group.as_ref().map_or(0, |g| g.samples.len()),
             Screen::Stats => self.stats.as_ref().map_or(0, |p| p.top.len()),
             Screen::Settings => SETTING_ROWS.len(),
-            Screen::Reader | Screen::Compare => 0,
+            Screen::Reader | Screen::Compare | Screen::Judges => 0,
         }
     }
 
@@ -637,7 +691,7 @@ impl Shell {
                     self.open(&p);
                 }
             }
-            Screen::Reader | Screen::Compare | Screen::Settings => {}
+            Screen::Reader | Screen::Compare | Screen::Settings | Screen::Judges => {}
         }
     }
 
@@ -705,6 +759,9 @@ impl Shell {
                 }
                 None => Value::Null,
             },
+            Screen::Judges => {
+                self.judges.as_ref().map_or(Value::Null, |p| serde_json::to_value(p.vm()).unwrap_or(Value::Null))
+            }
         };
         json!({"screen": self.screen, "cursor": self.cursor, "keyed": self.keyed, "notice": self.notice, "editing": self.editing, "busy": self.busy(), "page": page})
     }

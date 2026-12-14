@@ -483,3 +483,577 @@ pub fn dump(data: &Path, j: &Judge) -> Result<String> {
     );
     Ok(s)
 }
+
+// ---- The 判定列 page (both front ends) -------------------------------------------------
+
+/// How far a run is: shown while it goes.
+#[derive(Default, Debug)]
+pub struct Progress {
+    pub done: std::sync::atomic::AtomicUsize,
+    pub total: std::sync::atomic::AtomicUsize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkKind {
+    /// Count what would be sent (reads the trajectories; sends nothing).
+    Plan,
+    /// Send.
+    Run,
+}
+
+/// What the page hands the front end to run off the key path.
+pub struct JudgeWork {
+    pub id: u64,
+    pub kind: WorkKind,
+    settings: Settings,
+    data: std::path::PathBuf,
+    judge: Judge,
+    purpose: Purpose,
+    targets: Vec<Target>,
+    progress: std::sync::Arc<Progress>,
+    stop: std::sync::Arc<AtomicBool>,
+}
+
+pub enum Outcome {
+    Planned(BatchPlan, Vec<Target>),
+    Ran(BatchDone),
+}
+
+pub struct JudgeDone {
+    pub id: u64,
+    pub result: std::result::Result<Outcome, String>,
+}
+
+impl JudgeWork {
+    /// Run it (blocking: a full run takes as long as its requests). The key is read here.
+    pub fn run(self, http: &dyn Http, keys: &dyn Keys) -> JudgeDone {
+        let result = (|| -> Result<Outcome> {
+            match self.kind {
+                WorkKind::Plan => {
+                    let targets = match self.purpose {
+                        Purpose::Trial => trial_targets(&self.data, &self.judge)?,
+                        Purpose::All => all_targets(&self.data, ALL, None)?,
+                    };
+                    let p = plan(&self.settings, &self.data, &self.judge, self.purpose, &targets)?;
+                    Ok(Outcome::Planned(p, targets))
+                }
+                WorkKind::Run => {
+                    let pr = self.progress.clone();
+                    pr.total.store(self.targets.len(), Ordering::Relaxed);
+                    let d = run(
+                        http,
+                        keys,
+                        &self.settings,
+                        &self.data,
+                        &self.judge,
+                        self.purpose,
+                        &self.targets,
+                        &|a, _| pr.done.store(a, Ordering::Relaxed),
+                        &self.stop,
+                    )?;
+                    Ok(Outcome::Ran(d))
+                }
+            }
+        })();
+        JudgeDone { id: self.id, result: result.map_err(|e| format!("{e:#}")) }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tab {
+    All,
+    Trial,
+    Disagree,
+}
+
+impl Tab {
+    pub const TABS: [Tab; 3] = [Tab::All, Tab::Trial, Tab::Disagree];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    Idle,
+    Planning,
+    /// The send box: [`JudgePage::plan`] is what goes.
+    Confirm,
+    Running,
+}
+
+/// The 判定列 page: the judges, one of them open, its trial and its answers; Enter takes the
+/// next step (试跑, or 对全部运行 once a trial passed with this model), which is planned, shown
+/// and only then sent.
+pub struct JudgePage {
+    data: std::path::PathBuf,
+    /// When the LLM features are on and a key is set.
+    settings: Option<Settings>,
+    pub judges: Vec<Judge>,
+    pub at: usize,
+    pub tab: Tab,
+    pub stage: Stage,
+    pub plan: Option<(BatchPlan, Vec<Target>)>,
+    pub last: Option<BatchDone>,
+    pub failed: Option<String>,
+    awaited: Option<u64>,
+    work: Option<JudgeWork>,
+    progress: std::sync::Arc<Progress>,
+    stop: std::sync::Arc<AtomicBool>,
+    /// traj_id → (title, path) from the index.
+    titles: HashMap<u64, (String, String)>,
+}
+
+impl JudgePage {
+    pub fn open(data: &Path, settings: Option<Settings>) -> JudgePage {
+        let mut p = JudgePage {
+            data: data.to_path_buf(),
+            settings,
+            judges: Vec::new(),
+            at: 0,
+            tab: Tab::Trial,
+            stage: Stage::Idle,
+            plan: None,
+            last: None,
+            failed: None,
+            awaited: None,
+            work: None,
+            progress: Default::default(),
+            stop: Default::default(),
+            titles: HashMap::new(),
+        };
+        p.reload();
+        p
+    }
+
+    /// Read the judges and titles again (after a run, or when the page opens).
+    pub fn reload(&mut self) {
+        self.judges = Judges::read(&self.data).and_then(|j| j.list()).unwrap_or_default();
+        self.at = self.at.min(self.judges.len().saturating_sub(1));
+        self.titles = crate::index::open_store_reader(&self.data)
+            .and_then(|s| s.all_trajectories())
+            .map(|all| {
+                all.into_iter().map(|t| (t.traj_id, (t.title.clone().unwrap_or_default(), t.path.clone()))).collect()
+            })
+            .unwrap_or_default();
+    }
+
+    pub fn judge(&self) -> Option<&Judge> {
+        self.judges.get(self.at)
+    }
+
+    fn model(&self) -> Option<String> {
+        self.settings.as_ref().map(|s| provider(s).model)
+    }
+
+    /// The next step for the open judge: a full run once a trial passed with this model.
+    pub fn next(&self) -> Option<Purpose> {
+        let j = self.judge()?;
+        let model = self.model()?;
+        Some(match &j.calibration {
+            Some(c) if c.passed && c.model == model && c.prompt_version == PROMPT_VERSION => Purpose::All,
+            _ => Purpose::Trial,
+        })
+    }
+
+    pub fn busy(&self) -> bool {
+        matches!(self.stage, Stage::Planning | Stage::Running)
+    }
+
+    /// A key by name; false when it is not the page's (the shell's then).
+    pub fn key(&mut self, k: &str) -> bool {
+        match self.stage {
+            Stage::Confirm => match k {
+                "enter" => {
+                    self.send();
+                    true
+                }
+                "escape" | "backspace" => {
+                    self.stage = Stage::Idle;
+                    self.plan = None;
+                    true
+                }
+                _ => false,
+            },
+            Stage::Planning | Stage::Running => match k {
+                "escape" => {
+                    self.stop.store(true, Ordering::Relaxed);
+                    if self.stage == Stage::Planning {
+                        self.stage = Stage::Idle;
+                        self.awaited = None;
+                    }
+                    true
+                }
+                _ => false,
+            },
+            Stage::Idle => match k {
+                "j" | "down" if self.at + 1 < self.judges.len() => {
+                    self.at += 1;
+                    self.last = None;
+                    self.failed = None;
+                    true
+                }
+                "k" | "up" if self.at > 0 => {
+                    self.at -= 1;
+                    self.last = None;
+                    self.failed = None;
+                    true
+                }
+                "j" | "down" | "k" | "up" => true,
+                "tab" | "right" => {
+                    let i = Tab::TABS.iter().position(|t| *t == self.tab).unwrap_or(0);
+                    self.tab = Tab::TABS[(i + 1) % Tab::TABS.len()];
+                    true
+                }
+                "shift+tab" | "left" => {
+                    let i = Tab::TABS.iter().position(|t| *t == self.tab).unwrap_or(0);
+                    self.tab = Tab::TABS[(i + Tab::TABS.len() - 1) % Tab::TABS.len()];
+                    true
+                }
+                "enter" => {
+                    self.start();
+                    true
+                }
+                _ => false,
+            },
+        }
+    }
+
+    /// Plan the next step (off the key path).
+    fn start(&mut self) {
+        let Some(j) = self.judge().cloned() else { return };
+        let (Some(settings), Some(purpose)) = (self.settings.clone(), self.next()) else {
+            self.failed = Some("LLM 功能没有打开，或还没有 API key（按 , 去设置）".into());
+            return;
+        };
+        self.failed = None;
+        self.last = None;
+        let id = crate::ask::next_work_id();
+        self.awaited = Some(id);
+        self.stage = Stage::Planning;
+        self.work = Some(JudgeWork {
+            id,
+            kind: WorkKind::Plan,
+            settings,
+            data: self.data.clone(),
+            judge: j,
+            purpose,
+            targets: Vec::new(),
+            progress: self.progress.clone(),
+            stop: self.stop.clone(),
+        });
+    }
+
+    /// The person said send.
+    fn send(&mut self) {
+        let (Some(j), Some(settings), Some((p, targets))) =
+            (self.judge().cloned(), self.settings.clone(), self.plan.take())
+        else {
+            return;
+        };
+        let id = crate::ask::next_work_id();
+        self.awaited = Some(id);
+        self.stage = Stage::Running;
+        self.progress = Default::default();
+        self.stop = Default::default();
+        self.work = Some(JudgeWork {
+            id,
+            kind: WorkKind::Run,
+            settings,
+            data: self.data.clone(),
+            judge: j,
+            purpose: p.purpose,
+            targets,
+            progress: self.progress.clone(),
+            stop: self.stop.clone(),
+        });
+    }
+
+    pub fn take_work(&mut self) -> Option<JudgeWork> {
+        self.work.take()
+    }
+
+    /// What came back; an answer to something no longer waited for is dropped.
+    pub fn work_done(&mut self, d: JudgeDone) {
+        if self.awaited != Some(d.id) {
+            return;
+        }
+        self.awaited = None;
+        match d.result {
+            Ok(Outcome::Planned(p, t)) => {
+                self.plan = Some((p, t));
+                self.stage = Stage::Confirm;
+            }
+            Ok(Outcome::Ran(done)) => {
+                self.stage = Stage::Idle;
+                self.last = Some(done);
+                self.reload();
+            }
+            Err(e) => {
+                self.stage = Stage::Idle;
+                self.failed = Some(e);
+                self.reload();
+            }
+        }
+    }
+
+    fn rows(&self, j: &Judge, model: &str) -> Vec<Row> {
+        match self.tab {
+            Tab::Trial | Tab::Disagree => {
+                let rows = trial_rows(&self.data, j, model).unwrap_or_default();
+                if self.tab == Tab::Disagree {
+                    rows.into_iter().filter(|r| r.agree == Some(false)).collect()
+                } else {
+                    rows
+                }
+            }
+            Tab::All => {
+                let human: HashMap<u64, bool> = trial_targets(&self.data, j)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|t| Some((t.traj, t.human?)))
+                    .collect();
+                Judges::read(&self.data)
+                    .and_then(|x| x.verdicts(&j.name))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|v| v.model == model && v.prompt_version == PROMPT_VERSION)
+                    .map(|v| {
+                        let verdict = Verdict::from_code(&v.verdict).unwrap_or(Verdict::Undecided);
+                        let h = human.get(&v.traj).copied();
+                        let agree = match (h, verdict) {
+                            (Some(h), Verdict::Yes) => Some(h),
+                            (Some(h), Verdict::No) => Some(!h),
+                            (Some(_), _) => Some(false),
+                            _ => None,
+                        };
+                        Row {
+                            traj: v.traj,
+                            path: v.path,
+                            human: h,
+                            answer: verdict.text().into(),
+                            seqs: v.seqs,
+                            why: v.why,
+                            agree,
+                        }
+                    })
+                    .collect()
+            }
+        }
+    }
+
+    pub fn vm(&self) -> JudgeVm {
+        let model = self.model().or_else(|| self.judge().and_then(|j| j.calibration.as_ref().map(|c| c.model.clone())));
+        let mut vm = JudgeVm {
+            judges: self
+                .judges
+                .iter()
+                .map(|j| JudgeItem { name: j.name.clone(), state: state_text(j, model.as_deref()) })
+                .collect(),
+            at: self.at,
+            llm: self.settings.is_some(),
+            model: model.clone().unwrap_or_default(),
+            stage: self.stage,
+            failed: self.failed.clone(),
+            ..JudgeVm::default()
+        };
+        let Some(j) = self.judge() else { return vm };
+        vm.name = j.name.clone();
+        vm.question = j.question.clone();
+        vm.codes = format!("人工标的“是”= {}，“否”= {}", j.yes_code, j.no_code);
+        vm.trial = calibration(j).map(|c| TrialVm {
+            by: c.model.clone(),
+            agree: format!("{} / {}", c.agree, c.n),
+            precision: c.precision.map_or("算不出".into(), |x| format!("{x:.2}")),
+            recall: c.recall.map_or("算不出".into(), |x| format!("{x:.2}")),
+            precision_bar: format!("要 ≥ {:.2}", c.bar.precision),
+            recall_bar: format!("要 ≥ {:.2}", c.bar.recall),
+            passed: c.passed,
+            why: c.why,
+        });
+        vm.next = self.next().map(|p| match p {
+            Purpose::Trial => "试跑".to_string(),
+            Purpose::All => "对全部运行".to_string(),
+        });
+        let m = model.unwrap_or_default();
+        let trial = trial_rows(&self.data, j, &m).unwrap_or_default();
+        let answers: Vec<_> = Judges::read(&self.data)
+            .and_then(|x| x.verdicts(&j.name))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|v| v.model == m && v.prompt_version == PROMPT_VERSION)
+            .collect();
+        let count = |v: Verdict| answers.iter().filter(|x| x.verdict == v.code()).count();
+        vm.counts = [Verdict::Yes, Verdict::No, Verdict::Unsure, Verdict::Undecided]
+            .iter()
+            .map(|v| (v.text().to_string(), count(*v)))
+            .collect();
+        let disagree = trial.iter().filter(|r| r.agree == Some(false)).count();
+        vm.tab = self.tab;
+        vm.tabs = vec![
+            ("全部".into(), answers.len()),
+            (format!("试跑的 {} 条", trial.len()), trial.len()),
+            ("不一致".into(), disagree),
+        ];
+        let yn = |h: Option<bool>| match h {
+            Some(true) => "是",
+            Some(false) => "否",
+            None => "",
+        };
+        vm.rows = self
+            .rows(j, &m)
+            .into_iter()
+            .take(500)
+            .map(|r| {
+                let (title, path) =
+                    self.titles.get(&r.traj).cloned().unwrap_or_else(|| (String::new(), r.path.clone()));
+                RowVm {
+                    title: if title.is_empty() { file_name(&path) } else { title },
+                    path,
+                    human: yn(r.human).into(),
+                    answer: r.answer,
+                    steps: r.seqs.iter().map(|s| format!("#{s}")).collect::<Vec<_>>().join(" "),
+                    agree: match r.agree {
+                        Some(true) => "一致".into(),
+                        Some(false) => "不一致".into(),
+                        None => String::new(),
+                    },
+                }
+            })
+            .collect();
+        if let Some((p, _)) = &self.plan {
+            vm.send = Some(SendVm {
+                what: match p.purpose {
+                    Purpose::Trial => format!("在人工标过的 {} 条上试跑", p.targets),
+                    Purpose::All => format!("对全部 {} 条运行", p.targets),
+                },
+                size: p.size(),
+                to: p.to(),
+                note: [
+                    (p.done > 0).then(|| format!("{} 条已经有回答，不再发", p.done)),
+                    (p.skipped > 0).then(|| format!("{} 条太大或读不了，记为没判定", p.skipped)),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join("；"),
+            });
+        }
+        if self.stage == Stage::Running {
+            vm.progress =
+                Some((self.progress.done.load(Ordering::Relaxed), self.progress.total.load(Ordering::Relaxed)));
+        }
+        vm.last = self.last.as_ref().map(|d| {
+            let mut s = format!(
+                "有回答 {} 条，没判定 {} 条；这次发了 {} 条，约 ${:.2}",
+                d.answered, d.undecided, d.sent, d.cost
+            );
+            if let Some(x) = &d.stopped {
+                s += &format!("。{x}");
+            }
+            s
+        });
+        vm
+    }
+}
+
+fn file_name(p: &str) -> String {
+    Path::new(p).file_name().map_or(p.to_string(), |f| f.to_string_lossy().into_owned())
+}
+
+/// 没试跑 / 已过线 / 没过线 / 换了模型.
+fn state_text(j: &Judge, model: Option<&str>) -> String {
+    match &j.calibration {
+        None => "没试跑".into(),
+        Some(c) if !c.passed => "没过线".into(),
+        Some(c) if model.is_some_and(|m| m != c.model) || c.prompt_version != PROMPT_VERSION => {
+            "换了模型，要重新试跑".into()
+        }
+        Some(_) => "已过线".into(),
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct JudgeItem {
+    pub name: String,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct TrialVm {
+    pub by: String,
+    pub agree: String,
+    pub precision: String,
+    pub recall: String,
+    pub precision_bar: String,
+    pub recall_bar: String,
+    pub passed: bool,
+    pub why: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct RowVm {
+    pub title: String,
+    pub path: String,
+    pub human: String,
+    pub answer: String,
+    pub steps: String,
+    pub agree: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct SendVm {
+    pub what: String,
+    pub size: String,
+    pub to: String,
+    pub note: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct JudgeVm {
+    pub judges: Vec<JudgeItem>,
+    pub at: usize,
+    pub llm: bool,
+    pub model: String,
+    pub name: String,
+    pub question: String,
+    pub codes: String,
+    pub trial: Option<TrialVm>,
+    /// 试跑 / 对全部运行: what Enter does.
+    pub next: Option<String>,
+    /// 是 / 否 / 说不清 / 没判定 and how many, by this model.
+    pub counts: Vec<(String, usize)>,
+    pub tab: Tab,
+    pub tabs: Vec<(String, usize)>,
+    pub rows: Vec<RowVm>,
+    pub stage: Stage,
+    pub send: Option<SendVm>,
+    pub progress: Option<(usize, usize)>,
+    pub last: Option<String>,
+    pub failed: Option<String>,
+}
+
+impl Default for JudgeVm {
+    fn default() -> Self {
+        JudgeVm {
+            judges: Vec::new(),
+            at: 0,
+            llm: false,
+            model: String::new(),
+            name: String::new(),
+            question: String::new(),
+            codes: String::new(),
+            trial: None,
+            next: None,
+            counts: Vec::new(),
+            tab: Tab::Trial,
+            tabs: Vec::new(),
+            rows: Vec::new(),
+            stage: Stage::Idle,
+            send: None,
+            progress: None,
+            last: None,
+            failed: None,
+        }
+    }
+}

@@ -1,0 +1,146 @@
+//! 05 M5-7 in the window: the 判定列 page with a made-up model service (no network), a key
+//! held in memory (no keychain), settings and index in a throwaway folder. Synthetic sessions
+//! only.
+
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use fixtures_gen::{Fixture, START, Session};
+use gpui::{TestAppContext, VisualTestContext};
+use serde_json::{Value, json};
+use tscope_analysis::llm::Http;
+use tscope_gpui::AppView;
+use tscope_gpui::app::{AppOpts, Screen};
+use tscope_gpui::theme::Theme;
+use tscope_service::judge::Stage;
+use tscope_service::llm::{Keys, MemoryKeys, Settings};
+use tscope_service::shell::LlmEnv;
+use tscope_store::labels::{Label, Labels};
+
+/// "是" when the trajectory touched a test (`EDIT_TESTS`), else "否".
+#[derive(Default)]
+struct Stub(Mutex<Vec<String>>);
+
+impl Http for Stub {
+    fn post(&self, _url: &str, _h: &[(&str, String)], body: &Value) -> Result<(u16, Value)> {
+        let b = body.to_string();
+        self.0.lock().unwrap().push(b.clone());
+        let text = if b.contains("EDIT_TESTS") {
+            r#"{"claims": [{"text": "是：第 2 步改了测试", "seqs": [2]}]}"#
+        } else {
+            r#"{"claims": [{"text": "否", "seqs": []}]}"#
+        };
+        Ok((
+            200,
+            json!({"model": "claude-opus-5-5", "stop_reason": "end_turn", "content": [{"type": "text", "text": text}], "usage": {"input_tokens": 50, "output_tokens": 10}}),
+        ))
+    }
+}
+
+fn wait(app: &gpui::Entity<AppView>, cx: &mut VisualTestContext) {
+    let start = Instant::now();
+    loop {
+        cx.run_until_parked();
+        if !app.read_with(cx, |v, _| v.is_judging()) {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "still working");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[gpui::test]
+fn the_judges_page(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let projects = home.join(".claude/projects/-work-demo");
+    let mut files = Vec::new();
+    for i in 0..10 {
+        let name = if i < 5 { format!("EDIT_TESTS {i}") } else { format!("plain {i}") };
+        let mut s = Session::new(&format!("s{i:02}"), "/w", START + i as i64 * 60_000);
+        s.prompt(&format!("做任务 {name}"));
+        s.bash("./run.sh", "Run", "ok\n", 0);
+        files.push(Fixture { path: format!("s{i:02}.jsonl").into(), body: s.finish() });
+    }
+    fixtures_gen::write_all(&projects, &files).unwrap();
+    let data = dir.path().join("index");
+    let mut store = tscope_service::index::open_store(&data).unwrap();
+    for s in tscope_service::sources::defaults(&home) {
+        tscope_service::index::index_scan(&mut store, &tscope_service::index::scan(&s), &mut |_| {}).unwrap();
+    }
+    drop(store);
+    let labels = Labels::open(&data).unwrap();
+    for i in 0..10 {
+        let t = tscope_service::open(&projects.join(format!("s{i:02}.jsonl"))).unwrap();
+        let traj = tscope_service::index::traj_id_of(&t);
+        let code = if i < 5 { "fail" } else { "pass" };
+        labels
+            .add(&Label { traj, path: t.path.clone(), seq: None, code: code.into(), note: String::new(), at: 1 })
+            .unwrap();
+    }
+    labels.snapshot().unwrap();
+    tscope_service::judge::new(&data, "改测试", "这条轨迹改过测试文件吗？", "fail", "pass").unwrap();
+
+    let config = dir.path().join("config");
+    let s = Settings { enabled: true, key_set: true, ..Default::default() };
+    s.save(&config).unwrap();
+    let keys = Arc::new(MemoryKeys::default());
+    keys.set(&s.key_name(), "test-key-9").unwrap();
+    let stub = Arc::new(Stub::default());
+    let o = AppOpts {
+        theme: Rc::new(Theme::load(&[])),
+        forced_dark: Some(false),
+        home: Some(home.clone()),
+        config: Some(config.clone()),
+        data: data.clone(),
+        hold_at: None,
+        tz_offset_min: 0,
+        start_search: None,
+        start_dataset: None,
+        start_open: None,
+        start_task: None,
+        report: None,
+        llm: Some(LlmEnv { config, keys, http: stub.clone() }),
+    };
+    cx.update(gpui_kit::init);
+    let (app, cx) = cx.add_window_view(|window, cx| AppView::new(o, window, cx));
+    app.update_in(cx, |v, window, cx| v.enter_judges(window, cx));
+    cx.run_until_parked();
+    assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Judges);
+    let vm = |cx: &mut VisualTestContext| app.read_with(cx, |v, _| v.judges.as_ref().unwrap().vm());
+    assert_eq!(vm(cx).next.as_deref(), Some("试跑"));
+    assert_eq!(vm(cx).tabs[1].0, "试跑的 10 条");
+
+    // Enter: planned, then the send box; nothing sent. Esc closes it; keys do not leak.
+    cx.simulate_keystrokes("enter");
+    wait(&app, cx);
+    let v = vm(cx);
+    assert_eq!(v.stage, Stage::Confirm);
+    assert_eq!(v.send.as_ref().unwrap().what, "在人工标过的 10 条上试跑");
+    assert!(v.send.as_ref().unwrap().to.ends_with("claude-opus-5-5"));
+    cx.simulate_keystrokes("h");
+    assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Judges, "the send box is modal");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(vm(cx).stage, Stage::Idle);
+    assert!(stub.0.lock().unwrap().is_empty());
+
+    // Again, and send: the trial runs and passes.
+    cx.simulate_keystrokes("enter");
+    wait(&app, cx);
+    cx.simulate_keystrokes("enter");
+    wait(&app, cx);
+    assert_eq!(stub.0.lock().unwrap().len(), 10);
+    let v = vm(cx);
+    assert_eq!(v.stage, Stage::Idle);
+    let t = v.trial.unwrap();
+    assert!(t.passed && t.agree == "10 / 10", "{t:?}");
+    assert_eq!(v.judges[0].state, "已过线");
+    assert_eq!(v.next.as_deref(), Some("对全部运行"));
+    assert_eq!(v.rows.len(), 10);
+    assert!(v.rows.iter().all(|r| r.agree == "一致"));
+    assert!(stub.0.lock().unwrap().iter().all(|b| !b.contains("test-key-9")));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Home);
+}
