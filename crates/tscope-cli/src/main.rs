@@ -148,6 +148,23 @@ enum DatasetCmd {
         #[arg(long)]
         data: Option<PathBuf>,
     },
+    /// Download a dataset from the Hugging Face Hub (`org/name`), import and index it. Asks
+    /// before downloading; a broken download goes on where it stopped when run again.
+    Get {
+        dataset: String,
+        #[arg(long, default_value = "main")]
+        revision: String,
+        #[arg(long)]
+        preset: Option<String>,
+        /// Do not ask before downloading.
+        #[arg(long)]
+        yes: bool,
+        /// Only list the data files and their sizes.
+        #[arg(long)]
+        list: bool,
+        #[arg(long)]
+        data: Option<PathBuf>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -279,6 +296,69 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let scan = tscope_service::index::scan(&tscope_service::datasets::source(&data));
             let r = tscope_service::index::index_scan(&mut store, &scan, &mut |_| {})?;
             print_report(&r);
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Dataset { cmd: DatasetCmd::Get { dataset, revision, preset, yes, list, data } } => {
+            use tscope_service::remote::{Got, Hub, size_text};
+            let data =
+                data.or_else(tscope_service::index::default_root).context("找不到放索引的目录，用 --data 指定")?;
+            let hub = Hub::from_env();
+            if list {
+                let m = hub.manifest(&dataset, &revision)?;
+                for f in &m.files {
+                    println!("{:>10}  {}", size_text(f.size), f.path);
+                }
+                println!("{} 个数据文件，共 {}", m.files.len(), size_text(m.bytes()));
+                return Ok(ExitCode::SUCCESS);
+            }
+            let mut agree = |m: &tscope_service::remote::Manifest, missing: u64| {
+                println!(
+                    "{}：{} 个数据文件，共 {}，还要下载 {}",
+                    m.dataset,
+                    m.files.len(),
+                    size_text(m.bytes()),
+                    size_text(missing)
+                );
+                if yes {
+                    return true;
+                }
+                print!("下载吗？[y/N] ");
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line).is_ok() && matches!(line.trim(), "y" | "Y" | "yes")
+            };
+            let mut last = std::time::Instant::now();
+            let mut progress = |path: &str, have: u64, size: u64| {
+                if last.elapsed() > std::time::Duration::from_millis(500) || have == size {
+                    eprint!("\r{path}：{} / {}    ", size_text(have), size_text(size));
+                    last = std::time::Instant::now();
+                }
+            };
+            match tscope_service::remote::get(
+                &data,
+                &hub,
+                &dataset,
+                &revision,
+                preset.as_deref(),
+                &mut agree,
+                &mut progress,
+            )? {
+                Got::Declined => {
+                    println!("没有下载");
+                    return Ok(ExitCode::FAILURE);
+                }
+                Got::Ready { files, bytes, offline, imported, .. } => {
+                    eprintln!();
+                    let how = if offline { "（连不上 Hub，用的是已下载的文件）" } else { "" };
+                    println!("{files} 个文件，共 {} 都在本地{how}", size_text(bytes));
+                    if let Some(d) = imported {
+                        println!("导入：{} 行，{} 条轨迹（预设 {}）", d.rows, d.trajectories, d.preset);
+                    }
+                }
+            }
+            let mut store = tscope_service::index::open_store(&data)?;
+            let scan = tscope_service::index::scan(&tscope_service::datasets::source(&data));
+            print_report(&tscope_service::index::index_scan(&mut store, &scan, &mut |_| {})?);
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Dataset { cmd: DatasetCmd::List { data } } => {

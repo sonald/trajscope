@@ -91,6 +91,11 @@ pub struct Imported {
     pub dir: PathBuf,
 }
 
+/// Whether a dataset of this name is imported.
+pub fn is_imported(data: &Path, name: &str) -> bool {
+    root(data).join(slug(name)).join("dataset.toml").is_file()
+}
+
 /// A folder name for a dataset (`org/name` → `org__name`).
 pub fn slug(name: &str) -> String {
     name.chars()
@@ -105,7 +110,17 @@ pub fn slug(name: &str) -> String {
 /// Turn a file of rows into trajectory files under `<data>/datasets/<name>/`. The preset is the
 /// one named, else the one whose columns the first row has. Importing again replaces it.
 pub fn import(data: &Path, file: &Path, preset: Option<&str>, name: Option<&str>) -> Result<Imported> {
-    let rows = read_rows(file)?;
+    import_files(data, &[file.to_path_buf()], preset, name)
+}
+
+/// Like [`import`], for a dataset in several files (shards): their rows in file order, counted
+/// on from one file to the next.
+pub fn import_files(data: &Path, files: &[PathBuf], preset: Option<&str>, name: Option<&str>) -> Result<Imported> {
+    let mut rows = Vec::new();
+    for f in files {
+        rows.extend(read_rows(f)?);
+    }
+    let file = files.first().context("没有文件")?;
     let Some(first) = rows.first() else { bail!("{} 里没有行", file.display()) };
     let mapping: Mapping = match preset {
         Some(p) => hf::presets()
@@ -132,11 +147,12 @@ pub fn import(data: &Path, file: &Path, preset: Option<&str>, name: Option<&str>
             n += 1;
         }
     }
+    let sources: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
     let about = format!(
-        "# Imported by tscope.\nname = {:?}\npreset = {:?}\nsource = {:?}\nrows = {}\ntrajectories = {}\n",
+        "# Imported by tscope.\nname = {:?}\npreset = {:?}\nsources = {:?}\nrows = {}\ntrajectories = {}\n",
         name,
         mapping.name,
-        file.display().to_string(),
+        sources,
         rows.len(),
         n
     );

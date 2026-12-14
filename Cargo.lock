@@ -8855,6 +8855,7 @@ dependencies = [
  "tscope-payload",
  "tscope-query",
  "tscope-store",
+ "ureq",
 ]
 
 [[package]]
