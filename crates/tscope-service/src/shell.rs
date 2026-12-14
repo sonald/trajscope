@@ -1,0 +1,571 @@
+//! The app shell's state for a front end that only draws (05 M4-1, the terminal): which page,
+//! the cursors, the filters, the search, the datasets, the stats and the reader, worked out
+//! synchronously with the same service functions the desktop app calls. Its view models are
+//! JSON (`tscope serve --stdio` sends them as they are).
+//!
+//! Keys outside the reader (03 §7 is the reader's): `h` 主页, `s` 会话, `d` 数据集, `t` 统计
+//! from pages without a text box; j/k or ↑/↓ move, Enter opens, Esc / Backspace go back. On
+//! the search page typed text is the query. In the reader every key is the reader's, and
+//! Backspace with nothing to go back to returns to the page it was opened from.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+use crate::filter::Filter;
+use crate::find::SessionHits;
+use crate::home::{HomeVm, RecentRow};
+use crate::nav::{Page, ReaderNav};
+use crate::stats::Span;
+use crate::tasks::Verdict;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Screen {
+    Home,
+    Sessions,
+    Reader,
+    Datasets,
+    Tasks,
+    Group,
+    Stats,
+}
+
+pub struct Shell {
+    pub data: PathBuf,
+    pub tz_offset_min: i32,
+    /// Milliseconds since the epoch, for "today" and "-7d"; the clock unless a test fixes it.
+    pub now: Option<i64>,
+    pub screen: Screen,
+    back_to: Screen,
+    pub notice: Option<String>,
+    // 主页
+    pub home: HomeVm,
+    pub cursor: usize,
+    // 会话
+    every: Vec<RecentRow>,
+    pub filter: Filter,
+    pub all: Vec<RecentRow>,
+    pub query: String,
+    pub found: Vec<SessionHits>,
+    pub found_total: usize,
+    // 数据集
+    pub datasets: Vec<crate::datasets::Listed>,
+    pub dataset: Option<String>,
+    pub task_tab: Verdict,
+    pub tasks: Option<crate::tasks::TaskTable>,
+    pub group: Option<crate::group::Group>,
+    // 统计
+    pub stats_span: Span,
+    pub stats_query: String,
+    pub stats: Option<crate::stats::Page>,
+    // 阅读器
+    pub reader: Option<ReaderNav>,
+}
+
+fn ms_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
+impl Shell {
+    pub fn new(data: &Path, tz_offset_min: i32) -> Shell {
+        let mut s = Shell {
+            data: data.to_path_buf(),
+            tz_offset_min,
+            now: None,
+            screen: Screen::Home,
+            back_to: Screen::Home,
+            notice: None,
+            home: HomeVm::default(),
+            cursor: 0,
+            every: Vec::new(),
+            filter: Filter::default(),
+            all: Vec::new(),
+            query: String::new(),
+            found: Vec::new(),
+            found_total: 0,
+            datasets: Vec::new(),
+            dataset: None,
+            task_tab: Verdict::All,
+            tasks: None,
+            group: None,
+            stats_span: Span::Week,
+            stats_query: Span::Week.tql(),
+            stats: None,
+            reader: None,
+        };
+        s.enter_home();
+        s
+    }
+
+    fn now(&self) -> i64 {
+        self.now.unwrap_or_else(ms_now)
+    }
+
+    fn fail(&mut self, e: anyhow::Error) {
+        self.notice = Some(format!("{e:#}"));
+    }
+
+    pub fn enter_home(&mut self) {
+        self.screen = Screen::Home;
+        self.home = crate::home::home(&self.data, self.now(), 8, self.tz_offset_min).unwrap_or_default();
+        self.datasets = crate::datasets::listed(&self.data);
+        self.cursor = self.cursor.min(self.home.recent.len().saturating_sub(1));
+    }
+
+    pub fn enter_sessions(&mut self) {
+        self.screen = Screen::Sessions;
+        self.every = crate::home::recent(&self.data, 500, self.tz_offset_min).unwrap_or_default();
+        self.refilter();
+        self.cursor = 0;
+    }
+
+    /// Ask the index which sessions the filter keeps.
+    pub fn set_filter(&mut self, f: Filter) {
+        self.filter = f;
+        self.refilter();
+    }
+
+    fn refilter(&mut self) {
+        let kept = crate::filter::apply(&self.data, &self.filter, self.now()).ok().map(|(_, k)| k);
+        let keep = |p: &str| kept.as_ref().is_none_or(|k| k.contains(p));
+        self.all = self.every.iter().filter(|r| keep(&r.path)).cloned().collect();
+        self.found.retain(|s| keep(&s.session.path));
+    }
+
+    /// The search page's query: search every session for it (empty: list them all).
+    pub fn set_query(&mut self, q: &str) {
+        self.query = q.to_string();
+        self.cursor = 0;
+        self.found.clear();
+        self.found_total = 0;
+        if q.trim().is_empty() {
+            return;
+        }
+        let r = crate::index::open_store_reader(&self.data)
+            .and_then(|mut store| crate::find::search(&mut store, q.trim(), self.now(), self.tz_offset_min));
+        match r {
+            Ok(f) => {
+                self.found = f.sessions;
+                self.found_total = f.total;
+                self.refilter();
+                self.notice = None;
+            }
+            Err(e) => self.fail(e),
+        }
+    }
+
+    pub fn enter_datasets(&mut self) {
+        self.screen = Screen::Datasets;
+        self.datasets = crate::datasets::listed(&self.data);
+        self.cursor = 0;
+    }
+
+    pub fn show_tasks(&mut self, name: &str) {
+        if self.dataset.as_deref() != Some(name) {
+            self.task_tab = Verdict::All;
+        }
+        self.dataset = Some(name.to_string());
+        self.screen = Screen::Tasks;
+        self.cursor = 0;
+        match crate::tasks::tasks_at(&self.data, name, self.task_tab) {
+            Ok(t) => self.tasks = Some(t),
+            Err(e) => self.fail(e),
+        }
+    }
+
+    pub fn set_task_tab(&mut self, tab: Verdict) {
+        self.task_tab = tab;
+        if let Some(name) = self.dataset.clone() {
+            self.show_tasks(&name);
+        }
+    }
+
+    pub fn show_group(&mut self, task: &str) {
+        let Some(name) = self.dataset.clone() else { return };
+        match crate::group::group_at(&self.data, &name, task) {
+            Ok(g) => {
+                self.group = Some(g);
+                self.screen = Screen::Group;
+                self.cursor = 0;
+            }
+            Err(e) => self.fail(e),
+        }
+    }
+
+    pub fn enter_stats(&mut self) {
+        self.screen = Screen::Stats;
+        self.cursor = 0;
+        self.run_stats();
+    }
+
+    pub fn set_stats_span(&mut self, span: Span) {
+        self.stats_span = span;
+        self.stats_query = span.tql();
+        self.run_stats();
+    }
+
+    pub fn run_stats(&mut self) {
+        let q = Some(self.stats_query.as_str()).filter(|q| !q.trim().is_empty());
+        match crate::stats::page_at(&self.data, self.now(), self.stats_span, q, self.tz_offset_min) {
+            Ok(p) => {
+                self.stats = Some(p);
+                self.notice = None;
+            }
+            Err(e) => self.fail(e),
+        }
+    }
+
+    /// Open a session (or a dataset sample) in the reader; Backspace at its start comes back.
+    pub fn open(&mut self, path: &Path) {
+        match crate::open(path) {
+            Ok(t) => {
+                let mut nav = ReaderNav::new(t, crate::is_subagent_path(path), self.tz_offset_min);
+                // A finished session opens on its 概览, as in the desktop app.
+                nav.show_page(Page::Overview);
+                self.reader = Some(nav);
+                if self.screen != Screen::Reader {
+                    self.back_to = self.screen;
+                }
+                self.screen = Screen::Reader;
+                self.notice = None;
+            }
+            Err(e) => self.notice = Some(format!("读不了 {}：{e}", path.display())),
+        }
+    }
+
+    fn back_from_reader(&mut self) {
+        self.reader = None;
+        match self.back_to {
+            Screen::Home | Screen::Reader => self.enter_home(),
+            Screen::Sessions => self.screen = Screen::Sessions,
+            s => self.screen = s,
+        }
+    }
+
+    /// Typed text: the search page's query, the reader's search box, the stats query.
+    pub fn type_text(&mut self, text: &str) {
+        match self.screen {
+            Screen::Sessions => {
+                let q = self.query.clone() + text;
+                self.set_query(&q);
+            }
+            Screen::Stats => self.stats_query.push_str(text),
+            Screen::Reader => {
+                if let Some(r) = &mut self.reader
+                    && r.searching
+                {
+                    let q = r.query.clone() + text;
+                    r.set_query(&q);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A key by name (`j`, `enter`, `backspace`, `escape`, `down`…). False when nothing used it.
+    pub fn key(&mut self, k: &str) -> bool {
+        if self.screen == Screen::Reader {
+            return self.reader_key(k);
+        }
+        // Page switches, on pages without a text box.
+        let typing = self.screen == Screen::Sessions;
+        if !typing {
+            match k {
+                "h" => {
+                    self.enter_home();
+                    return true;
+                }
+                "s" => {
+                    self.enter_sessions();
+                    return true;
+                }
+                "d" => {
+                    self.enter_datasets();
+                    return true;
+                }
+                "t" if self.screen != Screen::Stats => {
+                    self.enter_stats();
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        let down = matches!(k, "j" | "down") && !typing || k == "down";
+        let up = matches!(k, "k" | "up") && !typing || k == "up";
+        let len = self.list_len();
+        if down {
+            self.cursor = (self.cursor + 1).min(len.saturating_sub(1));
+            return true;
+        }
+        if up {
+            self.cursor = self.cursor.saturating_sub(1);
+            return true;
+        }
+        match (self.screen, k) {
+            (Screen::Home, "/") => {
+                self.enter_sessions();
+                true
+            }
+            (_, "enter") => {
+                self.enter();
+                true
+            }
+            (Screen::Sessions, "backspace") => {
+                let mut q = self.query.clone();
+                q.pop();
+                self.set_query(&q);
+                true
+            }
+            (Screen::Sessions, "escape") => {
+                if self.query.is_empty() {
+                    self.enter_home();
+                } else {
+                    self.set_query("");
+                }
+                true
+            }
+            (Screen::Tasks, "tab" | "right") => {
+                let i = Verdict::TABS.iter().position(|v| *v == self.task_tab).unwrap_or(0);
+                self.set_task_tab(Verdict::TABS[(i + 1) % Verdict::TABS.len()]);
+                true
+            }
+            (Screen::Tasks, "shift+tab" | "left") => {
+                let i = Verdict::TABS.iter().position(|v| *v == self.task_tab).unwrap_or(0);
+                self.set_task_tab(Verdict::TABS[(i + Verdict::TABS.len() - 1) % Verdict::TABS.len()]);
+                true
+            }
+            (Screen::Tasks, "backspace" | "escape") => {
+                self.enter_datasets();
+                true
+            }
+            (Screen::Group, "backspace" | "escape") => {
+                self.screen = Screen::Tasks;
+                true
+            }
+            (Screen::Datasets | Screen::Stats, "escape") => {
+                self.enter_home();
+                true
+            }
+            (Screen::Stats, "w") => {
+                self.set_stats_span(Span::Week);
+                true
+            }
+            (Screen::Stats, "m") => {
+                self.set_stats_span(Span::Month);
+                true
+            }
+            (Screen::Stats, "backspace") => {
+                self.stats_query.pop();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn reader_key(&mut self, k: &str) -> bool {
+        let Some(r) = &mut self.reader else { return false };
+        if r.searching {
+            match k {
+                "backspace" => {
+                    let mut q = r.query.clone();
+                    q.pop();
+                    r.set_query(&q);
+                    return true;
+                }
+                "escape" | "enter" => return r.key(k),
+                _ => return false,
+            }
+        }
+        if r.is_back_key(k) && !r.can_go_back() && r.depth() == 0 {
+            self.back_from_reader();
+            return true;
+        }
+        r.key(k)
+    }
+
+    fn list_len(&self) -> usize {
+        match self.screen {
+            Screen::Home => self.home.recent.len(),
+            Screen::Sessions if self.query.trim().is_empty() => self.all.len(),
+            Screen::Sessions => self.found.iter().map(|s| s.hits.len()).sum(),
+            Screen::Datasets => self.datasets.len(),
+            Screen::Tasks => self.tasks.as_ref().map_or(0, |t| t.rows.len()),
+            Screen::Group => self.group.as_ref().map_or(0, |g| g.samples.len()),
+            Screen::Stats => self.stats.as_ref().map_or(0, |p| p.top.len()),
+            Screen::Reader => 0,
+        }
+    }
+
+    fn enter(&mut self) {
+        let i = self.cursor;
+        match self.screen {
+            Screen::Home => {
+                if let Some(r) = self.home.recent.get(i) {
+                    let p = PathBuf::from(&r.path);
+                    self.open(&p);
+                }
+            }
+            Screen::Sessions if self.query.trim().is_empty() => {
+                if let Some(r) = self.all.get(i) {
+                    let p = PathBuf::from(&r.path);
+                    self.open(&p);
+                }
+            }
+            Screen::Sessions => {
+                let hit = self.found.iter().flat_map(|s| s.hits.iter()).nth(i).cloned();
+                if let Some(h) = hit {
+                    let q = self.query.clone();
+                    self.open(Path::new(&h.path));
+                    if let Some(r) = &mut self.reader {
+                        // Into the conversation, at the hit, the words marked.
+                        r.show_page(Page::Convo);
+                        r.set_query(&q);
+                        r.go_to_seq(h.seq);
+                    }
+                }
+            }
+            Screen::Datasets => {
+                if let Some(d) = self.datasets.get(i).map(|d| d.name.clone()) {
+                    self.show_tasks(&d);
+                }
+            }
+            Screen::Tasks => {
+                if let Some(t) = self.tasks.as_ref().and_then(|t| t.rows.get(i)).map(|r| r.task_id.clone()) {
+                    self.show_group(&t);
+                }
+            }
+            Screen::Group => {
+                if let Some(p) = self.group.as_ref().and_then(|g| g.samples.get(i)).map(|s| s.path.clone()) {
+                    self.open(&p);
+                }
+            }
+            Screen::Stats => {
+                if self.cursor == 0 && self.stats.as_ref().is_none_or(|p| p.top.is_empty()) {
+                    self.run_stats();
+                } else if let Some(p) = self.stats.as_ref().and_then(|p| p.top.get(i)).map(|t| PathBuf::from(&t.0)) {
+                    self.open(&p);
+                }
+            }
+            Screen::Reader => {}
+        }
+    }
+
+    /// The page as JSON for a front end to draw. The reader's rows are not in it: ask for a
+    /// window of them with [`Shell::rows`].
+    pub fn vm(&self) -> Value {
+        let page = match self.screen {
+            Screen::Home => json!({
+                "resume": self.home.resume.as_ref().map(|(p, t)| json!({"path": p.path, "title": p.title, "place": t})),
+                "recent": self.home.recent.iter().map(|r| json!({"path": r.path, "title": r.title, "sub": r.sub, "when": r.when, "live": r.live, "errors": r.errors > 0})).collect::<Vec<_>>(),
+                "week": crate::home::week_text(&self.home.week),
+                "datasets": self.datasets.iter().map(|d| json!({"name": d.name, "trajectories": d.trajectories})).collect::<Vec<_>>(),
+            }),
+            Screen::Sessions => json!({
+                "query": self.query,
+                "filter": {"project": self.filter.project, "days": self.filter.days, "harness": self.filter.harness, "outcome": self.filter.outcome.text()},
+                "all": if self.query.trim().is_empty() {
+                    self.all.iter().map(|r| json!({"path": r.path, "title": r.title, "harness": r.harness, "project": r.project, "when": r.when, "turns": r.turns, "steps": r.steps, "errors": r.errors > 0})).collect::<Vec<_>>()
+                } else { Vec::new() },
+                "found": self.found.iter().map(|s| json!({
+                    "title": s.session.title, "project": s.session.project, "when": s.session.when, "more": s.more,
+                    "hits": s.hits.iter().map(|h| json!({"label": h.label, "excerpt": h.excerpt, "mark": h.mark})).collect::<Vec<_>>(),
+                })).collect::<Vec<_>>(),
+                "total": self.found_total,
+            }),
+            Screen::Datasets => json!({
+                "datasets": self.datasets.iter().map(|d| json!({"name": d.name, "preset": d.preset, "rows": d.rows, "trajectories": d.trajectories})).collect::<Vec<_>>(),
+            }),
+            Screen::Tasks => match &self.tasks {
+                Some(t) => json!({
+                    "dataset": t.dataset, "tasks": t.tasks, "trajectories": t.trajectories, "per_task": t.per_task,
+                    "tab": self.task_tab.text(),
+                    "tabs": Verdict::TABS.iter().zip(t.counts).map(|(v, n)| json!({"name": v.text(), "count": n})).collect::<Vec<_>>(),
+                    "rows": t.rows.iter().map(|r| json!({"task": r.task_id, "passed": r.passed_text(), "steps": (r.avg_steps).round() as i64, "ending": r.ending_text()})).collect::<Vec<_>>(),
+                }),
+                None => Value::Null,
+            },
+            Screen::Group => match &self.group {
+                Some(g) => json!({
+                    "dataset": g.dataset, "task": g.task_id, "summary": g.summary(), "prompt": g.prompt, "split_at": g.split_at,
+                    "samples": g.samples.iter().map(|s| json!({
+                        "label": s.label, "passed": s.passed, "reward": s.reward, "steps": s.steps, "ending": s.ending,
+                        "at_split": s.at_split, "parts": s.reward_parts,
+                    })).collect::<Vec<_>>(),
+                }),
+                None => Value::Null,
+            },
+            Screen::Stats => match &self.stats {
+                Some(p) => json!({
+                    "title": p.span.title(), "range": p.range, "query": self.stats_query,
+                    "cost": p.cost_usd, "active": crate::reader::duration_text(p.active_ms), "sessions": p.sessions, "without_cost": p.without_cost,
+                    "by_project": p.by_project, "by_day": p.by_day,
+                    "top": p.top.iter().map(|t| json!({"title": t.1, "project": t.2, "cost": t.3, "active": crate::reader::duration_text(t.4)})).collect::<Vec<_>>(),
+                }),
+                None => json!({"query": self.stats_query}),
+            },
+            Screen::Reader => self.reader.as_ref().map_or(Value::Null, reader_vm),
+        };
+        json!({"screen": self.screen, "cursor": self.cursor, "notice": self.notice, "page": page})
+    }
+
+    /// Rows `from..from + count` of the reader's conversation (at most 100, 02 §7.2).
+    pub fn rows(&self, from: usize, count: usize) -> Value {
+        let Some(r) = &self.reader else { return json!({"total": 0, "rows": []}) };
+        let rows = r.rows();
+        let to = (from + count.min(100)).min(rows.len());
+        json!({"total": rows.len(), "from": from, "rows": rows.get(from.min(to)..to).unwrap_or_default()})
+    }
+}
+
+/// The reader's page without its rows: header, tabs, outline, what is selected, and the page's
+/// own content (the 概览, 改动 and 原文 pages are small).
+fn reader_vm(r: &ReaderNav) -> Value {
+    let m = &r.model;
+    let page = match r.page {
+        Page::Overview => "overview",
+        Page::Convo => "convo",
+        Page::Changes => "changes",
+        Page::Raw => "raw",
+    };
+    let rows = r.rows();
+    let focus = r.focus_key().and_then(|k| rows.iter().position(|x| x.key == k));
+    let flag = |o: &crate::nav::OutlineItem| o.flagged;
+    let detail = r.detail().and_then(|d| d.ok()).map(|d| {
+        json!({
+            "name": d.name, "command": d.command, "input": cut(&d.input, 256 * 1024),
+            "output_head": cut(&d.output_head, 256 * 1024), "output_tail": cut(&d.output_tail, 64 * 1024),
+            "hidden_lines": d.output_hidden_lines, "is_error": d.is_error, "exit_code": d.exit_code,
+        })
+    });
+    let content = match r.page {
+        Page::Overview => serde_json::to_value(r.overview()).unwrap_or(Value::Null),
+        Page::Changes => crate::changes::dump(&r.changes()).into(),
+        Page::Raw => r.raw().and_then(|x| x.ok()).map_or(Value::Null, |v| {
+            json!({"status": v.status, "rows": v.rows.iter().map(|x| json!({"depth": x.depth, "label": x.label, "kind": x.kind, "preview": x.preview})).collect::<Vec<_>>()})
+        }),
+        Page::Convo => Value::Null,
+    };
+    let (hits, at) = r.hits();
+    json!({
+        "title": m.title, "harness": m.harness, "project": m.project, "page": page, "trail": r.trail(),
+        "turn": r.current().map(|t| t.index), "turns": m.turns.iter().filter(|t| t.prompt_seq.is_some()).count(),
+        "outline": r.outline().iter().map(|o| json!({"lead": o.lead, "title": o.title, "sub": o.sub, "tag": o.tag, "flagged": flag(o), "on": o.on, "row": o.row})).collect::<Vec<_>>(),
+        "rows": rows.len(), "focus": focus, "selected": r.selected(),
+        "detail": detail, "content": content,
+        "card": r.card().map(|c| json!({"head": c.head, "verdict": c.verdict, "passed": c.passed, "detail": c.detail})),
+        "search": {"on": r.searching, "query": r.query, "hits": hits, "at": at},
+        "highlights": m.highlights.len(), "help": r.help,
+    })
+}
+
+fn cut(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
+}

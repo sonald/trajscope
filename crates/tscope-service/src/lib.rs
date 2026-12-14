@@ -17,6 +17,7 @@ pub mod reader;
 pub mod remote;
 pub mod sample;
 pub mod search;
+pub mod shell;
 pub mod sources;
 pub mod stats;
 pub mod tasks;

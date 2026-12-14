@@ -8787,6 +8787,7 @@ dependencies = [
  "tscope-model",
  "tscope-payload",
  "tscope-query",
+ "tscope-rpc",
  "tscope-service",
  "tscope-store",
 ]
@@ -8837,6 +8838,17 @@ dependencies = [
  "insta",
  "tempfile",
  "tscope-store",
+]
+
+[[package]]
+name = "tscope-rpc"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "fixtures-gen",
+ "serde_json",
+ "tempfile",
+ "tscope-service",
 ]
 
 [[package]]

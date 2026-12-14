@@ -7,6 +7,7 @@ members = [
     "crates/tscope-store",
     "crates/tscope-query",
     "crates/tscope-service",
+    "crates/tscope-rpc",
     "crates/tscope-cli",
     "fixtures/gen",
     "crates/tscope-gpui",
@@ -20,6 +21,7 @@ default-members = [
     "crates/tscope-store",
     "crates/tscope-query",
     "crates/tscope-service",
+    "crates/tscope-rpc",
     "crates/tscope-cli",
     "fixtures/gen",
 ]
@@ -48,6 +50,7 @@ tscope-adapters = { path = "crates/tscope-adapters" }
 tscope-store = { path = "crates/tscope-store" }
 tscope-query = { path = "crates/tscope-query" }
 tscope-service = { path = "crates/tscope-service" }
+tscope-rpc = { path = "crates/tscope-rpc" }
 
 [profile.release]
 debug = 1

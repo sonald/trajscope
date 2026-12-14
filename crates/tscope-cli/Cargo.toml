@@ -17,6 +17,7 @@ tscope-adapters.workspace = true
 tscope-store.workspace = true
 tscope-service.workspace = true
 tscope-query.workspace = true
+tscope-rpc.workspace = true
 tscope-payload.workspace = true
 anyhow.workspace = true
 clap.workspace = true

@@ -108,6 +108,15 @@ enum Cmd {
         #[command(subcommand)]
         cmd: DatasetCmd,
     },
+    /// Serve the terminal app: JSON-RPC 2.0, one message per line, on stdin and stdout.
+    Serve {
+        #[arg(long)]
+        stdio: bool,
+        #[arg(long)]
+        utc_offset: Option<String>,
+        #[arg(long)]
+        data: Option<PathBuf>,
+    },
     /// Counts over the whole index (sessions, turns, tools, tokens, cost, this week).
     Stats {
         /// The 统计 page instead: week or month, by project and day, costliest sessions.
@@ -473,6 +482,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let q = tscope_query::Query::open_loaded(&store)?;
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
             print!("{}", tscope_service::stats::dump(&tscope_service::stats::stats(&q, now)?));
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Serve { stdio, utc_offset, data } => {
+            anyhow::ensure!(stdio, "现在只有 --stdio");
+            let data = data.or_else(tscope_service::index::default_root).context("找不到索引的目录，用 --data 指定")?;
+            let tz = match utc_offset.or_else(|| std::env::var("TSCOPE_UTC_OFFSET").ok()) {
+                Some(o) => parse_offset(&o).with_context(|| format!("看不懂时区偏移 {o}"))?,
+                None => 0,
+            };
+            let mut shell = tscope_service::shell::Shell::new(&data, tz);
+            tscope_rpc::serve(&mut shell, std::io::stdin().lock(), std::io::stdout().lock())?;
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Query { tql, sql, explain, tsv, data } => {

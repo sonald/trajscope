@@ -263,6 +263,11 @@ impl ReaderNav {
         nav
     }
 
+    /// The key of the focused conversation row (`t3.n7`), if any.
+    pub fn focus_key(&self) -> Option<&str> {
+        self.focus.as_deref()
+    }
+
     /// A dataset sample's card (05 M3-5); None for a session.
     pub fn card(&self) -> Option<crate::sample::Card> {
         crate::sample::card(&self.traj, &self.siblings)
