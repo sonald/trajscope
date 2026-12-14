@@ -41,6 +41,14 @@ function state(vm: any): any {
       s.cursor = vm.cursor
       s.task = p.task
       break
+    case "compare": {
+      const parts = [`${p.same} 步一样`]
+      if (p.changed) parts.push(`${p.changed} 步不同`)
+      if (p.only_left) parts.push(`左边多 ${p.only_left} 步`)
+      if (p.only_right) parts.push(`右边多 ${p.only_right} 步`)
+      s.compare = parts.join("，")
+      break
+    }
   }
   return s
 }

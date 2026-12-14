@@ -191,3 +191,38 @@ fn a_failed_parallel_call_keeps_its_mark() {
     let g = q.table("select glyphs from trajectories").unwrap();
     assert_eq!(g.rows[0][0].as_deref(), Some("UR!RSA"));
 }
+
+/// 05 M5-3: 查找类似步骤 finds the same tool on the same path in other sessions.
+#[test]
+fn similar_steps_across_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let home_dir = dir.path().join("home");
+    for p in ["-work-a", "-work-b"] {
+        let projects = home_dir.join(".claude/projects").join(p);
+        fs::create_dir_all(&projects).unwrap();
+        fixtures_gen::write_all(&projects, &fixtures_gen::basic()).unwrap();
+    }
+    // A session is known by its file's name (its id): give the copy its own.
+    let b = home_dir.join(".claude/projects/-work-b/basic.jsonl");
+    fs::rename(&b, home_dir.join(".claude/projects/-work-b/basic-copy.jsonl")).unwrap();
+    let data = dir.path().join("index");
+    let mut store = open_store(&data).unwrap();
+    for s in sources::defaults(&home_dir) {
+        index_scan(&mut store, &scan(&s), &mut |_| {}).unwrap();
+    }
+    drop(store);
+    let a = home_dir.join(".claude/projects/-work-a/basic.jsonl");
+    let t = tscope_service::open(&a).unwrap();
+    // The first edit of src/parser.rs (turn 1, step 3).
+    let seq = t
+        .events
+        .iter()
+        .find(|e| matches!(&e.kind, tscope_model::EventKind::ToolCall(c) if c.name == "Edit"))
+        .unwrap()
+        .seq;
+    let s = tscope_service::similar::similar(&data, &t, seq, 10).unwrap();
+    assert_eq!(s.what, "Edit · /work/demo/src/parser.rs");
+    assert_eq!(s.total, 2, "both edits of parser.rs in the other copy");
+    assert!(s.found.iter().all(|f| f.0.ends_with("-work-b/basic-copy.jsonl")));
+    assert_eq!(s.found[0].2, "第 1 回合 · 第 3 步");
+}

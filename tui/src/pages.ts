@@ -88,6 +88,9 @@ export function draw(frame: Frame, ui: Ui) {
     case "stats":
       stats(frame, inner, vm, st)
       break
+    case "compare":
+      compare(frame, inner, vm, st)
+      break
     case "reader":
       reader(frame, { x: body.x, y: top.y, columns: body.columns, rows: body.rows + 1 }, ui, st)
       break
@@ -261,6 +264,32 @@ function group(frame: Frame, r: Rect, vm: Json, st: Styles) {
   row("步数", g.samples.map((s: Json) => [String(s.steps)]))
   row("结束方式", g.samples.map((s: Json) => [s.ending]))
   if (g.split_at) row(`第 ${g.split_at} 步`, g.samples.map((s: Json) => [s.at_split ?? "（没有这一步）"]))
+}
+
+function compare(frame: Frame, r: Rect, vm: Json, st: Styles) {
+  const c = vm.page
+  if (!c) return
+  let y = r.y
+  put(frame, r.x, y++, "‹ 回到这道题的采样（Backspace）", r.columns, st.muted)
+  title(frame, r, y++, "两条对比", st)
+  const parts = [`${c.same} 步一样`]
+  if (c.changed) parts.push(`${c.changed} 步不同`)
+  if (c.only_left) parts.push(`左边多 ${c.only_left} 步`)
+  if (c.only_right) parts.push(`右边多 ${c.only_right} 步`)
+  put(frame, r.x, y++, parts.join("，"), r.columns, st.muted)
+  y++
+  const half = Math.floor((r.columns - 4) / 2)
+  put(frame, r.x, y, c.left, half, st.muted)
+  put(frame, r.x + half + 4, y++, c.right, half, st.muted)
+  const mark: Record<string, string> = { same: "=", changed: "≠", only_left: "‹", only_right: "›" }
+  for (const row of c.rows) {
+    if (y >= r.y + r.rows) break
+    const cell = (s: Json) => (s ? `${String(s.step).padStart(3)}  ${s.title}` : "—")
+    const style = (s: Json) => (s?.failed ? st.bad : row.mark === "same" ? st.muted : undefined)
+    put(frame, r.x, y, cell(row.left), half, style(row.left))
+    put(frame, r.x + half + 1, y, mark[row.mark], 2, st.muted)
+    put(frame, r.x + half + 4, y++, cell(row.right), half, style(row.right))
+  }
 }
 
 const BARS = "▁▂▃▄▅▆▇█"

@@ -214,7 +214,9 @@ fn a_group_and_where_it_parts() {
         ["采样 1", "采样 2", "采样 3", "采样 4"]
     );
     assert_eq!((g.same, g.split_at), (0, Some(1)));
-    assert!(g.samples.iter().all(|s| s.at_split.is_some() && s.passed == Some(false) && s.reward.is_some()));
+    assert!(g.samples.iter().all(|s| s.passed == Some(false) && s.reward.is_some()));
+    // Aligned, a sample can have no step in the column where they part (it inserted none).
+    assert!(g.samples.iter().any(|s| s.at_split.is_some()));
     assert!(g.summary().ends_with("第 1 步就不一样"), "{}", g.summary());
 
     // Synthetic: three SWE-agent samples share two actions, then part.
@@ -317,4 +319,36 @@ fn reimport_and_delete_keep_the_index_clean() {
         .unwrap();
     index(&data);
     assert_eq!((count(&data), hits(&data)), (0, 0));
+}
+
+/// 05 M5-3: two samples side by side, aligned.
+#[test]
+fn two_samples_compared() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("index");
+    let act = |cmds: &[&str]| {
+        let mut traj = vec![
+            serde_json::json!({"role": "system", "text": "s"}),
+            serde_json::json!({"role": "user", "text": "Fix it."}),
+        ];
+        for c in cmds {
+            traj.push(serde_json::json!({"role": "ai", "text": format!("Next.\n```\n{c}\n```")}));
+            traj.push(serde_json::json!({"role": "user", "text": "ok"}));
+        }
+        serde_json::json!({"instance_id": "t", "model_name": "m", "target": true, "exit_status": "submitted", "generated_patch": "", "eval_logs": "", "trajectory": traj})
+    };
+    let rows = [
+        act(&["ls", "grep x src", "edit 1", "pytest", "submit"]),
+        act(&["ls", "cat setup.py", "grep x src", "edit 2", "submit"]),
+    ];
+    let d = import(&data, &jsonl(dir.path(), "c", &rows), None, Some("c")).unwrap();
+    let c =
+        tscope_service::compare::compare_files(&d.dir.join("rows/00000000.jsonl"), &d.dir.join("rows/00000001.jsonl"))
+            .unwrap();
+    use tscope_service::compare::Mark::*;
+    let marks: Vec<_> = c.rows.iter().map(|r| r.mark).collect();
+    assert_eq!(marks, [Same, OnlyRight, Same, Changed, OnlyLeft, Same]);
+    assert_eq!(c.summary(), "3 步一样，1 步不同，左边多 1 步，右边多 1 步");
+    assert_eq!(c.rows[3].left.as_ref().unwrap().title, "edit 1");
+    assert_eq!(c.rows[3].right.as_ref().unwrap().step, 4);
 }

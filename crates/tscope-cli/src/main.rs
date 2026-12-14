@@ -117,6 +117,16 @@ enum Cmd {
         #[arg(long)]
         data: Option<PathBuf>,
     },
+    /// Other steps in the index that used the same tool on the same path as step TURN.STEP.
+    Similar {
+        file: PathBuf,
+        /// `2.5`: turn 2, step 5.
+        step: String,
+        #[arg(long)]
+        data: Option<PathBuf>,
+    },
+    /// Two sessions or samples side by side, their steps aligned.
+    Compare { left: PathBuf, right: PathBuf },
     /// Run the detector rules on a session or a dataset sample (`hf:<dataset>#<row>`).
     Detect {
         file: PathBuf,
@@ -498,6 +508,39 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let q = tscope_query::Query::open_loaded(&store)?;
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
             print!("{}", tscope_service::stats::dump(&tscope_service::stats::stats(&q, now)?));
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Similar { file, step, data } => {
+            let data = data.or_else(tscope_service::index::default_root).context("找不到索引的目录，用 --data 指定")?;
+            let t = open(&file).with_context(|| format!("读不了 {}", file.display()))?;
+            let m = build(&t, &Rules::builtin(), &ReaderOpts::default());
+            let (turn, n) = step.split_once('.').context("步要写成 回合.步，比如 2.5")?;
+            let (turn, n): (usize, usize) = (turn.parse()?, n.parse()?);
+            let seq = m
+                .turns
+                .iter()
+                .find(|tv| tv.index == turn)
+                .and_then(|tv| tscope_service::reader::steps_in(tv).into_iter().find(|s| s.n == n).map(|s| s.seq))
+                .context("没有这一步")?;
+            let s = tscope_service::similar::similar(&data, &t, seq, 20)?;
+            println!("{}：别处有 {} 步", s.what, s.total);
+            for (path, title, at) in &s.found {
+                println!("  {title} · {at}\n    {path}");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Compare { left, right } => {
+            let at = |f: PathBuf| -> Result<PathBuf> {
+                match f.to_str().filter(|x| x.starts_with("hf:")) {
+                    Some(loc) => {
+                        let data = tscope_service::index::default_root().context("找不到索引的目录")?;
+                        tscope_service::datasets::locate(&data, loc).with_context(|| format!("索引里没有 {loc}"))
+                    }
+                    None => Ok(f),
+                }
+            };
+            let c = tscope_service::compare::compare_files(&at(left)?, &at(right)?)?;
+            print!("{}", tscope_service::compare::dump(&c));
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Detect { file, count } => {

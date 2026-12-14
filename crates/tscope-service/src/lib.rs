@@ -2,6 +2,7 @@
 
 pub mod activity;
 pub mod changes;
+pub mod compare;
 pub mod datasets;
 pub mod detail;
 pub mod dump;
@@ -20,6 +21,7 @@ pub mod remote;
 pub mod sample;
 pub mod search;
 pub mod shell;
+pub mod similar;
 pub mod sources;
 pub mod stats;
 pub mod tasks;

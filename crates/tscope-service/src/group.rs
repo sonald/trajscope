@@ -1,10 +1,10 @@
 //! One task's samples side by side (05 M3-4, board Data-group): result, reward, steps, how each
 //! ended, and where they start to differ.
 //!
-//! "Where they differ" is the simple version the plan asks for: each step's signature is its
-//! kind and command (or path), and the samples agree up to the longest common prefix of their
-//! signature sequences; the step after it is where they part. M5-3 replaces this with an
-//! alignment.
+//! "Where they differ": each step's signature is its kind and command (or path); the samples
+//! are aligned to their center (center star, `tscope_analysis::align`, 05 M5-3) and the first
+//! column where they do not all take the same step is where they part. (M3-4 used the longest
+//! common prefix; an alignment also sees past a step one sample inserted.)
 
 use std::path::{Path, PathBuf};
 
@@ -67,12 +67,6 @@ impl Group {
     }
 }
 
-/// A step's signature: what it did, not how it was worded around it.
-fn signature(c: &ToolCall) -> String {
-    let what = c.command.as_deref().or(c.path.as_deref()).or(c.pattern.as_deref()).unwrap_or_default();
-    format!("{:?}:{}", c.kind, what.split_whitespace().collect::<Vec<_>>().join(" "))
-}
-
 fn calls(t: &Trajectory) -> Vec<&ToolCall> {
     t.events
         .iter()
@@ -94,16 +88,6 @@ fn title(c: &ToolCall) -> String {
     s
 }
 
-/// The longest prefix all sequences share, and where they part (from 1).
-pub fn split(seqs: &[Vec<String>]) -> (usize, Option<usize>) {
-    let mut same = 0;
-    while seqs.iter().all(|s| s.len() > same) && seqs.iter().all(|s| s[same] == seqs[0][same]) {
-        same += 1;
-    }
-    let parts = seqs.iter().any(|s| s.len() > same) && seqs.len() > 1;
-    (same, parts.then_some(same + 1))
-}
-
 fn passed(t: &Trajectory) -> Option<bool> {
     let e = t.eval.as_ref()?;
     e.resolved.or_else(|| {
@@ -119,8 +103,14 @@ fn passed(t: &Trajectory) -> Option<bool> {
 pub fn group_of(dataset: &str, task_id: &str, files: &[PathBuf]) -> Result<Group> {
     let mut trajs: Vec<Trajectory> = files.iter().map(|f| crate::open(f)).collect::<std::io::Result<_>>()?;
     trajs.sort_by_key(|t| (t.eval.as_ref().and_then(|e| e.sample), t.path.clone()));
-    let seqs: Vec<Vec<String>> = trajs.iter().map(|t| calls(t).iter().map(|c| signature(c)).collect()).collect();
-    let (same, split_at) = split(&seqs);
+    let seqs: Vec<Vec<String>> =
+        trajs.iter().map(|t| calls(t).iter().map(|c| tscope_analysis::align::signature(c)).collect()).collect();
+    let star = tscope_analysis::align::star(&seqs);
+    let split_at = if seqs.len() > 1 { star.split_at(&seqs) } else { None };
+    let same = split_at.map_or_else(|| seqs.iter().map(Vec::len).max().unwrap_or(0), |k| k - 1);
+    // Each sample's step in the column where they part (None: a gap there).
+    let at_column: Vec<Option<usize>> =
+        split_at.and_then(|k| star.columns.get(k - 1)).cloned().unwrap_or_else(|| vec![None; seqs.len()]);
     let prompt = trajs
         .first()
         .and_then(|t| {
@@ -146,7 +136,7 @@ pub fn group_of(dataset: &str, task_id: &str, files: &[PathBuf]) -> Result<Group
                 reward_parts: e.reward_parts.clone(),
                 steps: cs.len(),
                 ending: e.exit_status.as_deref().map(ending).unwrap_or_default(),
-                at_split: split_at.and_then(|k| cs.get(k - 1)).map(|c| title(c)),
+                at_split: at_column.get(i).copied().flatten().and_then(|j| cs.get(j)).map(|c| title(c)),
             }
         })
         .collect();
@@ -187,18 +177,4 @@ pub fn dump(g: &Group) -> String {
         s.push('\n');
     }
     s
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn where_they_part() {
-        let v = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(split(&[v(&["a", "b", "c"]), v(&["a", "b", "d"])]), (2, Some(3)));
-        assert_eq!(split(&[v(&["a", "b"]), v(&["a", "b"])]), (2, None));
-        assert_eq!(split(&[v(&["a"]), v(&["a", "b"])]), (1, Some(2)));
-        assert_eq!(split(&[v(&["x"]), v(&["y"])]), (0, Some(1)));
-    }
 }

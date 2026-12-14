@@ -67,6 +67,7 @@ fn screen_name(s: Screen) -> &'static str {
         Screen::Tasks => "tasks",
         Screen::Group => "group",
         Screen::Stats => "stats",
+        Screen::Compare => "compare",
     }
 }
 
@@ -100,13 +101,14 @@ fn shell_state(s: &Shell) -> Value {
             v["cursor"] = json!(s.cursor);
             v["task"] = json!(s.group.as_ref().map(|g| g.task_id.clone()));
         }
+        tscope_service::shell::Screen::Compare => v["compare"] = json!(s.compare.as_ref().map(|c| c.summary())),
         _ => {}
     }
     v
 }
 
 fn gpui_state(app: &Entity<AppView>, cx: &mut VisualTestContext) -> Value {
-    let (screen, cursor, keyed, tab, task, reader) = app.read_with(cx, |v, _| {
+    let (screen, cursor, keyed, tab, task, reader, compare) = app.read_with(cx, |v, _| {
         (
             v.screen,
             v.cursor,
@@ -114,6 +116,7 @@ fn gpui_state(app: &Entity<AppView>, cx: &mut VisualTestContext) -> Value {
             v.task_tab.text(),
             v.group.as_ref().map(|g| g.task_id.clone()),
             v.reader().cloned(),
+            v.compare.as_ref().map(|c| c.summary()),
         )
     });
     let mut out = json!({"screen": screen_name(screen)});
@@ -129,6 +132,7 @@ fn gpui_state(app: &Entity<AppView>, cx: &mut VisualTestContext) -> Value {
             out["cursor"] = json!(cursor);
             out["task"] = json!(task);
         }
+        Screen::Compare => out["compare"] = json!(compare),
         _ => {}
     }
     out

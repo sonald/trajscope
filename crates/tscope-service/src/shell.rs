@@ -29,6 +29,8 @@ pub enum Screen {
     Tasks,
     Group,
     Stats,
+    /// Two samples side by side (05 M5-3).
+    Compare,
 }
 
 pub struct Shell {
@@ -57,6 +59,7 @@ pub struct Shell {
     pub task_tab: Verdict,
     pub tasks: Option<crate::tasks::TaskTable>,
     pub group: Option<crate::group::Group>,
+    pub compare: Option<crate::compare::Compare>,
     // 统计
     pub stats_span: Span,
     pub stats_query: String,
@@ -94,6 +97,7 @@ impl Shell {
             task_tab: Verdict::All,
             tasks: None,
             group: None,
+            compare: None,
             stats_span: Span::Week,
             stats_query: Span::Week.tql(),
             editing: false,
@@ -194,6 +198,23 @@ impl Shell {
                 self.group = Some(g);
                 self.screen = Screen::Group;
                 self.cursor = 0;
+            }
+            Err(e) => self.fail(e),
+        }
+    }
+
+    /// The cursor's sample beside the first (the second, when the cursor is on the first).
+    pub fn compare_samples(&mut self) {
+        let Some(g) = &self.group else { return };
+        if g.samples.len() < 2 {
+            return;
+        }
+        let other = if self.cursor == 0 { 1 } else { 0 };
+        let (a, b) = (g.samples[other].path.clone(), g.samples[self.cursor].path.clone());
+        match crate::compare::compare_files(&a, &b) {
+            Ok(c) => {
+                self.compare = Some(c);
+                self.screen = Screen::Compare;
             }
             Err(e) => self.fail(e),
         }
@@ -379,6 +400,14 @@ impl Shell {
                 self.screen = Screen::Tasks;
                 true
             }
+            (Screen::Group, "c") => {
+                self.compare_samples();
+                true
+            }
+            (Screen::Compare, "backspace" | "escape") => {
+                self.screen = Screen::Group;
+                true
+            }
             (Screen::Datasets | Screen::Stats, "escape") => {
                 self.enter_home();
                 true
@@ -429,7 +458,7 @@ impl Shell {
             Screen::Tasks => self.tasks.as_ref().map_or(0, |t| t.rows.len()),
             Screen::Group => self.group.as_ref().map_or(0, |g| g.samples.len()),
             Screen::Stats => self.stats.as_ref().map_or(0, |p| p.top.len()),
-            Screen::Reader => 0,
+            Screen::Reader | Screen::Compare => 0,
         }
     }
 
@@ -481,7 +510,7 @@ impl Shell {
                     self.open(&p);
                 }
             }
-            Screen::Reader => {}
+            Screen::Reader | Screen::Compare => {}
         }
     }
 
@@ -539,6 +568,9 @@ impl Shell {
                 None => json!({"query": self.stats_query}),
             },
             Screen::Reader => self.reader.as_ref().map_or(Value::Null, reader_vm),
+            Screen::Compare => {
+                self.compare.as_ref().map_or(Value::Null, |c| serde_json::to_value(c).unwrap_or(Value::Null))
+            }
         };
         json!({"screen": self.screen, "cursor": self.cursor, "keyed": self.keyed, "notice": self.notice, "editing": self.editing, "page": page})
     }

@@ -8780,6 +8780,7 @@ name = "tscope-analysis"
 version = "0.1.0"
 dependencies = [
  "fixtures-gen",
+ "proptest",
  "regex",
  "serde",
  "serde_json",

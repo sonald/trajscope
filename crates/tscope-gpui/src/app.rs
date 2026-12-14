@@ -41,6 +41,8 @@ pub enum Screen {
     Group,
     /// Spend and time by project and day (board Stats).
     Stats,
+    /// Two samples side by side (05 M5-3).
+    Compare,
 }
 
 /// The 打开 HuggingFace 数据集 dialog (board Data-open).
@@ -156,6 +158,7 @@ pub struct AppView {
     loading_stats: Option<Task<()>>,
     /// The task whose samples are shown.
     pub group: Option<tscope_service::group::Group>,
+    pub compare: Option<tscope_service::compare::Compare>,
     /// The dialog, while it is open.
     pub opening: Option<Opening>,
     ds_input: Entity<InputState>,
@@ -254,6 +257,7 @@ impl AppView {
             stats: None,
             loading_stats: None,
             group: None,
+            compare: None,
             opening: None,
             ds_input,
             getting: None,
@@ -905,6 +909,20 @@ impl AppView {
             (Screen::Stats, "/") => self.stats_query.update(cx, |s, cx| s.focus(window, cx)),
             (Screen::Stats, "escape") => self.enter_home(window, cx),
             (Screen::Tasks, "backspace" | "escape") => self.enter_datasets(window, cx),
+            (Screen::Group, "c") => {
+                // The cursor's sample beside the first (the second, when on the first).
+                if let Some(g) = self.group.as_ref().filter(|g| g.samples.len() >= 2) {
+                    let other = if self.cursor == 0 { 1 } else { 0 };
+                    match tscope_service::compare::compare_files(&g.samples[other].path, &g.samples[self.cursor].path) {
+                        Ok(c) => {
+                            self.compare = Some(c);
+                            self.screen = Screen::Compare;
+                        }
+                        Err(e) => self.notice = Some(format!("{e:#}")),
+                    }
+                }
+            }
+            (Screen::Compare, "backspace" | "escape") => self.screen = Screen::Group,
             (Screen::Group, "backspace" | "escape") => {
                 self.screen = Screen::Tasks;
                 cx.notify();
@@ -1194,7 +1212,7 @@ impl AppView {
                     "nav-data",
                     IconName::Folder,
                     "数据集",
-                    matches!(self.screen, Screen::Datasets | Screen::Tasks | Screen::Group),
+                    matches!(self.screen, Screen::Datasets | Screen::Tasks | Screen::Group | Screen::Compare),
                     true,
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.enter_datasets(window, cx))),
@@ -1766,6 +1784,70 @@ impl AppView {
         div().flex_1().min_h_0().flex().justify_center().child(col)
     }
 
+    /// Two samples side by side, their steps aligned (05 M5-3): the same in faint, different
+    /// in ink, a step only one has against an empty cell.
+    fn compare_page(&self, p: Palette) -> Div {
+        use tscope_service::compare::Mark;
+        let Some(c) = self.compare.clone() else { return div() };
+        let cell = |s: &Option<tscope_service::compare::Side>, faint: bool| {
+            let d = div().flex_1().min_w_0().px(px(14.)).truncate();
+            match s {
+                Some(s) => d
+                    .text_color(if s.failed {
+                        p.bad
+                    } else if faint {
+                        p.faint
+                    } else {
+                        p.ink
+                    })
+                    .child(format!("{:>3}  {}", s.step, s.title)),
+                None => d.text_color(p.faint).child("—"),
+            }
+        };
+        let rows = c.rows.iter().map(|r| {
+            let faint = r.mark == Mark::Same;
+            div()
+                .flex()
+                .items_center()
+                .min_h(px(40.))
+                .border_b_1()
+                .border_color(p.line)
+                .font_family(self.o.theme.mono.clone())
+                .text_size(px(13.5))
+                .child(cell(&r.left, faint))
+                .child(div().flex_none().w(px(28.)).text_color(p.faint).child(match r.mark {
+                    Mark::Same => "=",
+                    Mark::Changed => "≠",
+                    Mark::OnlyLeft => "‹",
+                    Mark::OnlyRight => "›",
+                }))
+                .child(cell(&r.right, faint))
+        });
+        let head =
+            |t: String| div().flex_1().min_w_0().px(px(14.)).truncate().text_size(px(13.)).text_color(p.faint).child(t);
+        div().flex_1().min_h_0().flex().justify_center().child(
+            Self::column(1180.)
+                .gap(px(20.))
+                .child(div().text_size(px(14.)).text_color(p.muted).child("‹ 回到这道题的采样（Backspace）"))
+                .child(div().text_size(px(24.)).font_weight(FontWeight::SEMIBOLD).child("两条对比"))
+                .child(div().text_color(p.muted).child(c.summary()))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .flex()
+                                .py(px(8.))
+                                .child(head(c.left.clone()))
+                                .child(div().w(px(28.)))
+                                .child(head(c.right.clone())),
+                        )
+                        .children(rows),
+                ),
+        )
+    }
+
     /// One task's samples side by side (board Data-group): a column per sample.
     fn group_page(&self, p: Palette, cx: &mut Context<Self>) -> Div {
         let Some(g) = self.group.clone() else { return div() };
@@ -2302,6 +2384,7 @@ impl Render for AppView {
             Screen::Tasks => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.tasks_page(p, cx)),
             Screen::Group => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.group_page(p, cx)),
             Screen::Stats => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.stats_page(p, cx)),
+            Screen::Compare => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.compare_page(p)),
             _ => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.home(p, cx)),
         };
         let body = match self.opening.clone() {
