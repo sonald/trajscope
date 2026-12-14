@@ -14,6 +14,7 @@ pub mod follow;
 pub mod group;
 pub mod home;
 pub mod index;
+pub mod judge;
 pub mod labels;
 pub mod lanes;
 pub mod llm;

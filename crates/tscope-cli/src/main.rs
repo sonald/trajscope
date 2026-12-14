@@ -115,6 +115,14 @@ enum Cmd {
         #[arg(long)]
         data: Option<PathBuf>,
     },
+    /// Judge columns (判定列): a yes-or-no question for many trajectories, tried on labelled
+    /// ones first, then run on all.
+    Judge {
+        #[command(subcommand)]
+        cmd: Option<JudgeCmd>,
+        #[arg(long)]
+        data: Option<PathBuf>,
+    },
     /// Labels (标注): list them, add one, the codebook, export and import, the review queue.
     Labels {
         #[command(subcommand)]
@@ -255,6 +263,43 @@ enum LabelsCmd {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
+}
+
+#[derive(Subcommand)]
+enum JudgeCmd {
+    /// A new judge: its name, its question, and the whole-trajectory label codes that mean
+    /// 是 and 否 (the trial runs on the trajectories labelled with them).
+    New {
+        name: String,
+        question: String,
+        #[arg(long)]
+        yes_code: String,
+        #[arg(long)]
+        no_code: String,
+    },
+    /// The judges and how their trials went.
+    List,
+    /// One judge: its trial, and its trial set side by side with people's labels.
+    Show { name: String },
+    /// Run it on the labelled trajectories and compare (sends; asks first).
+    Try {
+        name: String,
+        /// Send without asking.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Run it on every trajectory a query picks (it must give traj_id and path); only after a
+    /// trial passed with this model. Sends; asks first.
+    Run {
+        name: String,
+        tql: Option<String>,
+        #[arg(long)]
+        limit: Option<usize>,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Delete a judge and its answers.
+    Remove { name: String },
 }
 
 #[derive(Subcommand)]
@@ -733,6 +778,111 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 Some(LlmCmd::ClearCache) => {
                     tscope_analysis::llm::Cache::open(&tscope_service::llm::cache_path(&data))?.clear()?;
                     println!("清掉了");
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Judge { cmd, data } => {
+            use tscope_service::judge::{self, Purpose};
+            use tscope_service::llm::{Settings, SystemKeys};
+            let data = data.or_else(tscope_service::index::default_root).context("找不到索引的目录，用 --data 指定")?;
+            let config = tscope_service::sources::config_root().context("找不到配置目录")?;
+            let batch =
+                |name: &str, purpose: Purpose, tql: Option<String>, limit: Option<usize>, yes: bool| -> Result<()> {
+                    let st = Settings::load(&config)?;
+                    if !st.enabled {
+                        anyhow::bail!("LLM 功能没有打开（tscope llm on）");
+                    }
+                    let j = judge::get(&data, name)?;
+                    let targets = match purpose {
+                        Purpose::Trial => judge::trial_targets(&data, &j)?,
+                        Purpose::All => judge::all_targets(&data, tql.as_deref().unwrap_or(judge::ALL), limit)?,
+                    };
+                    let p = judge::plan(&st, &data, &j, purpose, &targets)?;
+                    println!("{}", p.summary());
+                    if p.requests == 0 && p.done + p.skipped == p.targets {
+                        println!("没有要发送的");
+                    } else if !yes {
+                        // A batch is always shown first, whatever 发送前先给我看 says.
+                        print!("发送？[y/N] ");
+                        std::io::stdout().flush()?;
+                        let mut a = String::new();
+                        std::io::stdin().read_line(&mut a)?;
+                        if !a.trim().eq_ignore_ascii_case("y") {
+                            println!("没有发送");
+                            return Ok(());
+                        }
+                    }
+                    let http = tscope_analysis::llm::UreqHttp::default();
+                    let stop = std::sync::atomic::AtomicBool::new(false);
+                    let d = judge::run(
+                        &http,
+                        &SystemKeys,
+                        &st,
+                        &data,
+                        &j,
+                        purpose,
+                        &targets,
+                        &|a, b| eprint!("\r{a} / {b}"),
+                        &stop,
+                    )?;
+                    eprintln!();
+                    println!(
+                        "有回答 {} 条，没判定 {} 条；这次发了 {} 条，花了约 ${:.2}",
+                        d.answered, d.undecided, d.sent, d.cost
+                    );
+                    if let Some(s) = &d.stopped {
+                        println!("{s}");
+                    }
+                    print!("{}", judge::dump(&data, &judge::get(&data, name)?)?);
+                    Ok(())
+                };
+            match cmd {
+                None | Some(JudgeCmd::List) => {
+                    let all = tscope_store::judges::Judges::read(&data)?.list()?;
+                    for j in &all {
+                        print!("{}", judge::dump(&data, j)?);
+                    }
+                    println!("共 {} 列", all.len());
+                }
+                Some(JudgeCmd::New { name, question, yes_code, no_code }) => {
+                    judge::new(&data, &name, &question, &yes_code, &no_code)?;
+                    println!("加好了；先试跑：tscope judge try {name}");
+                }
+                Some(JudgeCmd::Show { name }) => {
+                    let j = judge::get(&data, &name)?;
+                    print!("{}", judge::dump(&data, &j)?);
+                    let model = judge::calibration(&j).map_or_else(
+                        || Settings::load(&config).map(|s| s.provider.model).unwrap_or_default(),
+                        |c| c.model,
+                    );
+                    let yn = |h: Option<bool>| match h {
+                        Some(true) => "是",
+                        Some(false) => "否",
+                        None => "",
+                    };
+                    for r in judge::trial_rows(&data, &j, &model)? {
+                        let agree = match r.agree {
+                            Some(true) => "一致",
+                            Some(false) => "不一致",
+                            None => "",
+                        };
+                        let seqs = if r.seqs.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" #{}", r.seqs.iter().map(u32::to_string).collect::<Vec<_>>().join(" #"))
+                        };
+                        println!("  人工 {}  模型 {}{seqs}  {agree}  {}", yn(r.human), r.answer, r.path);
+                    }
+                }
+                Some(JudgeCmd::Try { name, yes }) => batch(&name, Purpose::Trial, None, None, yes)?,
+                Some(JudgeCmd::Run { name, tql, limit, yes }) => batch(&name, Purpose::All, tql, limit, yes)?,
+                Some(JudgeCmd::Remove { name }) => {
+                    if tscope_store::judges::Judges::open(&data)?.remove(&name)? {
+                        println!("删掉了");
+                    } else {
+                        anyhow::bail!("没有叫 {name} 的判定列");
+                    }
                 }
             }
             Ok(ExitCode::SUCCESS)
