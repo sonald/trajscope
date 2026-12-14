@@ -1,0 +1,81 @@
+// 05 M4-4: the key scripts of tests/parity/scripts.json on the terminal app (createTestApp),
+// against what the desktop app ended in (target/parity/gpui/, written by the GPUI side of
+// scripts/parity.sh on the same synthetic index). Run by scripts/parity.sh.
+import assert from "node:assert/strict"
+import { readFileSync, writeFileSync, mkdirSync } from "node:fs"
+import { join } from "node:path"
+import { createTestApp } from "tui"
+import { createApp } from "../src/app.ts"
+import { Rpc } from "../src/rpc.ts"
+
+const root = join(import.meta.dirname, "..", "..")
+const bin = join(root, "target", "debug", "tscope")
+const index = join(root, "target", "parity", "data", "index")
+const scripts = JSON.parse(readFileSync(join(root, "tests", "parity", "scripts.json"), "utf8"))
+const out = join(root, "target", "parity", "tui")
+mkdirSync(out, { recursive: true })
+
+/** What both front ends show, from the terminal app's last state. */
+function state(vm: any): any {
+  const s: any = { screen: vm.screen }
+  const p = vm.page
+  switch (vm.screen) {
+    case "reader":
+      s.reader = {
+        title: p.title, page: p.page, turn: p.turn, selected: p.selected ?? null,
+        focus: p.focus_key ?? null, query: p.search.query, card: p.card?.head ?? null,
+      }
+      break
+    case "home":
+      if (vm.keyed) s.cursor = vm.cursor
+      break
+    case "datasets":
+    case "stats":
+      s.cursor = vm.cursor
+      break
+    case "tasks":
+      s.cursor = vm.cursor
+      s.tab = p.tab
+      break
+    case "group":
+      s.cursor = vm.cursor
+      s.task = p.task
+      break
+  }
+  return s
+}
+
+let failed = 0
+for (const script of scripts) {
+  const core = new Rpc(bin, ["--data", index, "--utc-offset", "+00:00"])
+  let t: ReturnType<typeof createTestApp>
+  const made = createApp(core, () => {
+    t?.frame.redraw()
+    t?.settle()
+  })
+  t = createTestApp({ ...made.app, columns: 120, rows: 40 })
+  await made.idle()
+  await core.call("filter", { everything: true })
+  for (const step of script.steps) {
+    for (const k of step.keys ?? []) {
+      t.press(k)
+      await made.idle()
+    }
+    if (step.type) {
+      t.type(step.type)
+      await made.idle()
+    }
+  }
+  const got = state(made.ui.vm)
+  writeFileSync(join(out, `${script.name}.json`), JSON.stringify(got, null, 2))
+  const want = JSON.parse(readFileSync(join(root, "target", "parity", "gpui", `${script.name}.json`), "utf8"))
+  try {
+    assert.deepEqual(got, want)
+    console.log(`ok   ${script.name}`)
+  } catch {
+    failed++
+    console.log(`差异 ${script.name}\n  终端：${JSON.stringify(got)}\n  桌面：${JSON.stringify(want)}`)
+  }
+  core.close()
+}
+process.exit(failed ? 1 : 0)

@@ -32,6 +32,8 @@ cargo test -p tscope-gpui --locked
 step "terminal app: key scripts on createTestApp against tscope serve (synthetic index)"
 if [ -d tui/node_modules ]; then
     (cd tui && npm test --silent)
+    step "both front ends: the same key scripts end in the same state"
+    scripts/parity.sh
 else
     echo "tui/node_modules 不在：先 cd tui && npm install && npm install-scripts approve scriptc；这次跳过"
 fi

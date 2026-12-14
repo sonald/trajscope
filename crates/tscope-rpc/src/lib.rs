@@ -9,6 +9,7 @@
 //! - `open {path}` → `{state}`: a session or a dataset sample in the reader
 //! - `rows {from, count}` → `{total, from, rows}`: the reader's conversation rows, at most 100
 //! - `goto {screen}` → `{state}`: `home`, `sessions`, `datasets`, `stats`
+//! - `filter {everything}` → `{state}`: the session list's filter; `everything: true` keeps all
 //!
 //! Every response is at most 1 MiB encoded (02 §7.2); long texts in the state are cut at 256
 //! KiB and a rows window shrinks until it fits.
@@ -60,6 +61,12 @@ pub fn handle(shell: &mut Shell, req: &Value) -> Value {
                 Some("datasets") => shell.enter_datasets(),
                 Some("stats") => shell.enter_stats(),
                 other => return error(&id, -32602, &format!("没有 {other:?} 这一页")),
+            }
+            json!({"state": shell.vm()})
+        }
+        "filter" => {
+            if p.get("everything").and_then(Value::as_bool) == Some(true) {
+                shell.set_filter(tscope_service::filter::Filter::everything());
             }
             json!({"state": shell.vm()})
         }

@@ -42,6 +42,8 @@ pub struct Shell {
     // 主页
     pub home: HomeVm,
     pub cursor: usize,
+    /// The cursor shows once a key has moved it; the first j/k only shows it where it is.
+    pub keyed: bool,
     // 会话
     every: Vec<RecentRow>,
     pub filter: Filter,
@@ -80,6 +82,7 @@ impl Shell {
             notice: None,
             home: HomeVm::default(),
             cursor: 0,
+            keyed: false,
             every: Vec::new(),
             filter: Filter::default(),
             all: Vec::new(),
@@ -224,8 +227,18 @@ impl Shell {
         match crate::open(path) {
             Ok(t) => {
                 let mut nav = ReaderNav::new(t, crate::is_subagent_path(path), self.tz_offset_min);
-                // A finished session opens on its 概览, as in the desktop app.
-                nav.show_page(Page::Overview);
+                // As in the desktop app: a session written in the last two minutes is followed
+                // (its latest turn, in the conversation); a finished one opens on its 概览.
+                let live = std::fs::metadata(path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|m| m.elapsed().ok())
+                    .is_some_and(|d| d < crate::follow::LIVE_FOR);
+                if live {
+                    nav.key("end");
+                } else {
+                    nav.show_page(Page::Overview);
+                }
                 self.reader = Some(nav);
                 if self.screen != Screen::Reader {
                     self.back_to = self.screen;
@@ -311,12 +324,18 @@ impl Shell {
         let down = matches!(k, "j" | "down") && !typing || k == "down";
         let up = matches!(k, "k" | "up") && !typing || k == "up";
         let len = self.list_len();
-        if down {
-            self.cursor = (self.cursor + 1).min(len.saturating_sub(1));
-            return true;
-        }
-        if up {
-            self.cursor = self.cursor.saturating_sub(1);
+        if down || up {
+            // As the desktop app: the first key shows the cursor where it is.
+            if !self.keyed && self.screen == Screen::Home {
+                self.cursor = 0;
+            } else if down {
+                self.cursor = (self.cursor + 1).min(len.saturating_sub(1));
+            } else {
+                self.cursor = self.cursor.saturating_sub(1);
+            }
+            if self.screen == Screen::Home {
+                self.keyed = true;
+            }
             return true;
         }
         match (self.screen, k) {
@@ -521,7 +540,7 @@ impl Shell {
             },
             Screen::Reader => self.reader.as_ref().map_or(Value::Null, reader_vm),
         };
-        json!({"screen": self.screen, "cursor": self.cursor, "notice": self.notice, "editing": self.editing, "page": page})
+        json!({"screen": self.screen, "cursor": self.cursor, "keyed": self.keyed, "notice": self.notice, "editing": self.editing, "page": page})
     }
 
     /// Rows `from..from + count` of the reader's conversation (at most 100, 02 §7.2).
@@ -566,7 +585,7 @@ fn reader_vm(r: &ReaderNav) -> Value {
         "title": m.title, "harness": m.harness, "project": m.project, "page": page, "trail": r.trail(),
         "turn": r.current().map(|t| t.index), "turns": m.turns.iter().filter(|t| t.prompt_seq.is_some()).count(),
         "outline": r.outline().iter().map(|o| json!({"lead": o.lead, "title": o.title, "sub": o.sub, "tag": o.tag, "flagged": flag(o), "on": o.on, "row": o.row})).collect::<Vec<_>>(),
-        "rows": rows.len(), "focus": focus, "selected": r.selected(),
+        "rows": rows.len(), "focus": focus, "focus_key": r.focus_key(), "selected": r.selected(),
         "detail": detail, "content": content,
         "card": r.card().map(|c| json!({"head": c.head, "verdict": c.verdict, "passed": c.passed, "detail": c.detail})),
         "search": {"on": r.searching, "query": r.query, "hits": hits, "at": at},

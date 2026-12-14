@@ -477,6 +477,7 @@ impl AppView {
     /// The 统计 page.
     pub fn enter_stats(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.screen = Screen::Stats;
+        self.cursor = 0;
         window.focus(&self.focus, cx);
         self.run_stats(cx);
     }
@@ -527,6 +528,7 @@ impl AppView {
     /// The datasets page.
     pub fn enter_datasets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.screen = Screen::Datasets;
+        self.cursor = 0;
         self.datasets = tscope_service::tasks::datasets_at(&self.o.data).unwrap_or_default();
         window.focus(&self.focus, cx);
         cx.notify();
@@ -540,6 +542,7 @@ impl AppView {
         }
         self.dataset = Some(name.to_string());
         self.screen = Screen::Tasks;
+        self.cursor = 0;
         let (data, name, tab) = (self.o.data.clone(), name.to_string(), self.task_tab);
         let work = cx.background_spawn(async move { tscope_service::tasks::tasks_at(&data, &name, tab) });
         self.loading_tasks = Some(cx.spawn(async move |this, cx| {
@@ -563,10 +566,16 @@ impl AppView {
             Ok(g) => {
                 self.group = Some(g);
                 self.screen = Screen::Group;
+                self.cursor = 0;
             }
             Err(e) => self.notice = Some(format!("读不了这道题的采样：{e:#}")),
         }
         cx.notify();
+    }
+
+    /// Whether a key has moved the home page's cursor (it shows from then on).
+    pub fn keyed(&self) -> bool {
+        self.keyed
     }
 
     /// Whether the task table is still being worked out (tests wait for it).
@@ -843,7 +852,58 @@ impl AppView {
             }
             return false;
         }
+        use tscope_service::tasks::Verdict;
+        let no_box =
+            matches!(self.screen, Screen::Home | Screen::Datasets | Screen::Tasks | Screen::Group | Screen::Stats);
+        let lists = matches!(self.screen, Screen::Datasets | Screen::Tasks | Screen::Group | Screen::Stats);
+        let len = match self.screen {
+            Screen::Datasets => tscope_service::datasets::listed(&self.o.data).len(),
+            Screen::Tasks => self.task_table.as_ref().map_or(0, |t| t.rows.len()),
+            Screen::Group => self.group.as_ref().map_or(0, |g| g.samples.len()),
+            Screen::Stats => self.stats.as_ref().map_or(0, |p| p.top.len()),
+            _ => 0,
+        };
         match (self.screen, key) {
+            // Pages by letter, where no box takes the keys (as the terminal app).
+            (_, "h") if no_box => self.enter_home(window, cx),
+            (_, "s") if no_box => self.enter_sessions(window, cx),
+            (_, "d") if no_box => self.enter_datasets(window, cx),
+            (s, "t") if no_box && s != Screen::Stats => self.enter_stats(window, cx),
+            (_, "j" | "down") if lists => self.cursor = (self.cursor + 1).min(len.saturating_sub(1)),
+            (_, "k" | "up") if lists => self.cursor = self.cursor.saturating_sub(1),
+            (Screen::Datasets, "enter") => {
+                if let Some(d) = tscope_service::datasets::listed(&self.o.data).get(self.cursor) {
+                    let name = d.name.clone();
+                    self.show_tasks(&name, cx);
+                }
+            }
+            (Screen::Tasks, "enter") => {
+                if let Some(t) =
+                    self.task_table.as_ref().and_then(|t| t.rows.get(self.cursor)).map(|r| r.task_id.clone())
+                {
+                    self.show_group(&t, cx);
+                }
+            }
+            (Screen::Tasks, "tab" | "right" | "shift+tab" | "left") => {
+                let i = Verdict::TABS.iter().position(|v| *v == self.task_tab).unwrap_or(0);
+                let n = Verdict::TABS.len();
+                let next = if matches!(key, "tab" | "right") { (i + 1) % n } else { (i + n - 1) % n };
+                self.set_task_tab(Verdict::TABS[next], cx);
+            }
+            (Screen::Group, "enter") => {
+                if let Some(p) = self.group.as_ref().and_then(|g| g.samples.get(self.cursor)).map(|s| s.path.clone()) {
+                    self.open_session(&p, window, cx);
+                }
+            }
+            (Screen::Stats, "enter") => {
+                if let Some(p) = self.stats.as_ref().and_then(|s| s.top.get(self.cursor)).map(|t| PathBuf::from(&t.0)) {
+                    self.open_session(&p, window, cx);
+                }
+            }
+            (Screen::Stats, "w") => self.set_stats_span(tscope_service::stats::Span::Week, window, cx),
+            (Screen::Stats, "m") => self.set_stats_span(tscope_service::stats::Span::Month, window, cx),
+            (Screen::Stats, "/") => self.stats_query.update(cx, |s, cx| s.focus(window, cx)),
+            (Screen::Stats, "escape") => self.enter_home(window, cx),
             (Screen::Tasks, "backspace" | "escape") => self.enter_datasets(window, cx),
             (Screen::Group, "backspace" | "escape") => {
                 self.screen = Screen::Tasks;
@@ -1609,7 +1669,7 @@ impl AppView {
             div().flex().flex_col().children(listed.into_iter().enumerate().map(|(i, d)| {
                 let name = d.name.clone();
                 let sub = format!("{} 行 · {} 条轨迹 · 预设 {}", d.rows, d.trajectories, d.preset);
-                list_row(("ds", i), None, &d.name, &sub, "", false, false, p, &self.o.theme)
+                list_row(("ds", i), None, &d.name, &sub, "", false, i == self.cursor, p, &self.o.theme)
                     .on_click(cx.listener(move |this, _, _, cx| this.show_tasks(&name, cx)))
             }))
         };
@@ -1686,6 +1746,7 @@ impl AppView {
                 .border_b_1()
                 .border_color(p.line)
                 .text_size(px(14.5))
+                .when(i == self.cursor, |d| d.bg(p.sel))
                 .hover(|s| s.bg(p.sel))
                 .on_click(cx.listener(move |this, _, _, cx| this.show_group(&task, cx)))
                 .child(cell(0.52, false).child(div().truncate().child(r.task_id.clone())))
@@ -1739,9 +1800,14 @@ impl AppView {
             .font_weight(FontWeight::MEDIUM)
             .text_color(p.faint)
             .child(div().flex_none().w(relative(label_w)))
-            .children(
-                g.samples.iter().map(|s| div().flex_none().w(relative(col_w)).px(px(14.)).child(s.label.clone())),
-            );
+            .children(g.samples.iter().enumerate().map(|(i, s)| {
+                div()
+                    .flex_none()
+                    .w(relative(col_w))
+                    .px(px(14.))
+                    .when(i == self.cursor, |d| d.text_color(p.ink).bg(p.sel).rounded(px(6.)))
+                    .child(s.label.clone())
+            }));
         let result = g
             .samples
             .iter()
@@ -1989,6 +2055,7 @@ impl AppView {
                 .py(px(13.))
                 .border_b_1()
                 .border_color(p.line)
+                .when(i == self.cursor, |d| d.bg(p.sel))
                 .hover(|s| s.bg(p.sel))
                 .on_click(cx.listener(move |this, _, window, cx| this.open_session(&path, window, cx)))
                 .child(div().flex_none().w(relative(0.5)).pr(px(14.)).truncate().text_size(px(14.5)).child(title))

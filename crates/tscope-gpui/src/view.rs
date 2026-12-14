@@ -126,6 +126,9 @@ pub fn key_name(k: &Keystroke) -> Option<String> {
     if m.control || m.alt || m.platform || m.function {
         return None;
     }
+    if k.key == "tab" && m.shift {
+        return Some("shift+tab".into());
+    }
     if k.key.chars().count() == 1 {
         Some(k.key_char.clone().unwrap_or_else(|| k.key.clone()))
     } else {

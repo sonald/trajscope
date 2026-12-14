@@ -1,0 +1,8 @@
+[
+  {"name": "open-and-read", "steps": [{"keys": ["j", "enter", "2", "j", "enter", "j", "enter"]}]},
+  {"name": "reader-turns", "steps": [{"keys": ["j", "enter", "2", "]", "n", "p", "o", "backspace", "3", "2"]}]},
+  {"name": "search-hit", "steps": [{"keys": ["/"]}, {"type": "parse_line"}, {"keys": ["enter"]}]},
+  {"name": "datasets", "steps": [{"keys": ["d", "enter", "tab", "enter", "j", "enter", "]"]}]},
+  {"name": "back-from-group", "steps": [{"keys": ["d", "enter", "enter", "j", "enter", "backspace", "backspace"]}]},
+  {"name": "stats", "steps": [{"keys": ["t", "j", "escape"]}]}
+]

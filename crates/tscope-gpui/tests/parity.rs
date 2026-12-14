@@ -1,0 +1,212 @@
+//! 05 M4-4: the same key scripts (tests/parity/scripts.json) on the desktop app (GPUI's test
+//! window) and on the core the terminal app talks to (`service::shell::Shell`); the state each
+//! ends in, reduced to what both show, must be the same. The desktop's results are written to
+//! target/parity/gpui/ for the terminal app's run to compare with (scripts/parity.sh).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use serde_json::{Value, json};
+use tscope_gpui::AppView;
+use tscope_gpui::app::{AppOpts, Screen};
+use tscope_gpui::theme::Theme;
+use tscope_service::shell::Shell;
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// The synthetic home and index both sides read (also the terminal app's, in target/parity).
+fn prepare() -> PathBuf {
+    let dir = root().join("target/parity/data");
+    let _ = fs::remove_dir_all(&dir);
+    let projects = dir.join("home/.claude/projects/-work-demo");
+    fs::create_dir_all(&projects).unwrap();
+    for f in ["basic.jsonl", "messy.jsonl"] {
+        fs::copy(root().join("fixtures/claude_code").join(f), projects.join(f)).unwrap();
+    }
+    let index = dir.join("index");
+    let mut store = tscope_service::index::open_store(&index).unwrap();
+    for s in tscope_service::sources::defaults(&dir.join("home")) {
+        tscope_service::index::index_scan(&mut store, &tscope_service::index::scan(&s), &mut |_| {}).unwrap();
+    }
+    drop(store);
+    let row = |task: &str, ok: bool, cmds: &[&str]| {
+        let mut traj =
+            vec![json!({"role": "system", "text": "s"}), json!({"role": "user", "text": format!("Fix {task}.")})];
+        for c in cmds {
+            traj.push(json!({"role": "ai", "text": format!("Next.\n```\n{c}\n```")}));
+            traj.push(json!({"role": "user", "text": "ok"}));
+        }
+        json!({"instance_id": task, "model_name": "m", "target": ok, "exit_status": "submitted", "generated_patch": "", "eval_logs": "", "trajectory": traj})
+            .to_string()
+    };
+    let rows = [
+        row("demo__flag", true, &["grep -rn verbose src", "edit 40:40", "submit"]),
+        row("demo__flag", false, &["grep -rn verbose src", "python reproduce.py", "submit"]),
+        row("demo__sort", false, &["ls", "submit"]),
+        row("demo__sort", false, &["ls", "submit"]),
+    ];
+    fs::write(dir.join("rows.jsonl"), rows.join("\n") + "\n").unwrap();
+    tscope_service::datasets::import(&index, &dir.join("rows.jsonl"), None, Some("demo/flags")).unwrap();
+    let mut store = tscope_service::index::open_store(&index).unwrap();
+    let ds = tscope_service::datasets::source(&index);
+    tscope_service::index::index_scan(&mut store, &tscope_service::index::scan(&ds), &mut |_| {}).unwrap();
+    dir
+}
+
+fn screen_name(s: Screen) -> &'static str {
+    match s {
+        Screen::First | Screen::Home => "home",
+        Screen::Sessions => "sessions",
+        Screen::Reader => "reader",
+        Screen::Datasets => "datasets",
+        Screen::Tasks => "tasks",
+        Screen::Group => "group",
+        Screen::Stats => "stats",
+    }
+}
+
+/// What both front ends show, from a reader's state.
+fn reader_state(n: &tscope_service::nav::ReaderNav) -> Value {
+    let page = match n.page {
+        tscope_service::nav::Page::Overview => "overview",
+        tscope_service::nav::Page::Convo => "convo",
+        tscope_service::nav::Page::Changes => "changes",
+        tscope_service::nav::Page::Raw => "raw",
+    };
+    json!({
+        "title": n.model.title, "page": page, "turn": n.current().map(|t| t.index), "selected": n.selected(),
+        "focus": n.focus_key(), "query": n.query, "card": n.card().map(|c| c.head),
+    })
+}
+
+fn shell_state(s: &Shell) -> Value {
+    let screen = serde_json::to_value(s.screen).unwrap();
+    let mut v = json!({"screen": screen});
+    match s.screen {
+        tscope_service::shell::Screen::Reader => v["reader"] = s.reader.as_ref().map_or(Value::Null, reader_state),
+        tscope_service::shell::Screen::Home if s.keyed => v["cursor"] = json!(s.cursor),
+        tscope_service::shell::Screen::Datasets | tscope_service::shell::Screen::Stats => v["cursor"] = json!(s.cursor),
+        tscope_service::shell::Screen::Tasks => {
+            v["cursor"] = json!(s.cursor);
+            v["tab"] = json!(s.task_tab.text());
+        }
+        tscope_service::shell::Screen::Group => {
+            v["cursor"] = json!(s.cursor);
+            v["task"] = json!(s.group.as_ref().map(|g| g.task_id.clone()));
+        }
+        _ => {}
+    }
+    v
+}
+
+fn gpui_state(app: &Entity<AppView>, cx: &mut VisualTestContext) -> Value {
+    let (screen, cursor, keyed, tab, task, reader) = app.read_with(cx, |v, _| {
+        (
+            v.screen,
+            v.cursor,
+            v.keyed(),
+            v.task_tab.text(),
+            v.group.as_ref().map(|g| g.task_id.clone()),
+            v.reader().cloned(),
+        )
+    });
+    let mut out = json!({"screen": screen_name(screen)});
+    match screen {
+        Screen::Reader => out["reader"] = reader.map_or(Value::Null, |r| r.read_with(cx, |r, _| reader_state(&r.nav))),
+        Screen::Home if keyed => out["cursor"] = json!(cursor),
+        Screen::Datasets | Screen::Stats => out["cursor"] = json!(cursor),
+        Screen::Tasks => {
+            out["cursor"] = json!(cursor);
+            out["tab"] = json!(tab);
+        }
+        Screen::Group => {
+            out["cursor"] = json!(cursor);
+            out["task"] = json!(task);
+        }
+        _ => {}
+    }
+    out
+}
+
+fn settle(app: &Entity<AppView>, cx: &mut VisualTestContext) {
+    let start = Instant::now();
+    loop {
+        cx.run_until_parked();
+        let busy = app
+            .read_with(cx, |v, _| v.is_searching() || v.is_loading_tasks() || v.is_loading_stats() || v.is_filtering());
+        if !busy {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "still working");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn gpui_key(k: &str) -> String {
+    match k {
+        "shift+tab" => "shift-tab".into(),
+        k => k.into(),
+    }
+}
+
+#[gpui::test]
+fn the_desktop_app_and_the_core_agree(cx: &mut TestAppContext) {
+    let dir = prepare();
+    let scripts: Vec<Value> =
+        serde_json::from_slice(&fs::read(root().join("tests/parity/scripts.json")).unwrap()).unwrap();
+    let out = root().join("target/parity/gpui");
+    fs::create_dir_all(&out).unwrap();
+    cx.update(gpui_kit::init);
+    for script in &scripts {
+        let name = script["name"].as_str().unwrap();
+        // The desktop app.
+        let o = AppOpts {
+            theme: Rc::new(Theme::load(&[])),
+            forced_dark: Some(false),
+            home: Some(dir.join("home")),
+            config: Some(dir.join("config")),
+            data: dir.join("index"),
+            hold_at: None,
+            tz_offset_min: 0,
+            start_search: None,
+            start_dataset: None,
+            start_open: None,
+            start_task: None,
+            report: None,
+        };
+        let (app, vcx) = cx.add_window_view(|window, cx| AppView::new(o, window, cx));
+        // Its index is the one prepared: wait for its own pass over the same files.
+        let start = Instant::now();
+        while !app.update(vcx, |v, cx| v.look_at_job(cx)) {
+            assert!(start.elapsed() < Duration::from_secs(20), "indexing did not finish");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        app.update(vcx, |v, _| v.filter = tscope_service::filter::Filter::everything());
+        settle(&app, vcx);
+        // The core.
+        let mut sh = Shell::new(&dir.join("index"), 0);
+        sh.filter = tscope_service::filter::Filter::everything();
+        for step in script["steps"].as_array().unwrap() {
+            if let Some(keys) = step.get("keys").and_then(Value::as_array) {
+                for k in keys.iter().filter_map(Value::as_str) {
+                    vcx.simulate_keystrokes(&gpui_key(k));
+                    settle(&app, vcx);
+                    sh.key(k);
+                }
+            }
+            if let Some(t) = step.get("type").and_then(Value::as_str) {
+                vcx.simulate_input(t);
+                settle(&app, vcx);
+                sh.type_text(t);
+            }
+        }
+        let (g, s) = (gpui_state(&app, vcx), shell_state(&sh));
+        fs::write(out.join(format!("{name}.json")), serde_json::to_vec_pretty(&g).unwrap()).unwrap();
+        assert_eq!(g, s, "{name}: the desktop app (left) and the core (right) differ");
+    }
+}

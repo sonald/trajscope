@@ -2,7 +2,7 @@
 // driven by key scripts with no terminal (createTestApp). Synthetic sessions only.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { copyFileSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, before, test } from "node:test"
@@ -19,7 +19,12 @@ before(() => {
   dir = mkdtempSync(join(tmpdir(), "tscope-tui-"))
   const projects = join(dir, "home", ".claude", "projects", "-work-demo")
   mkdirSync(projects, { recursive: true })
-  for (const f of ["basic.jsonl", "messy.jsonl"]) copyFileSync(join(root, "fixtures", "claude_code", f), join(projects, f))
+  // Written a day ago: finished sessions, which open on their 概览.
+  const dayAgo = new Date(Date.now() - 86_400_000)
+  for (const f of ["basic.jsonl", "messy.jsonl"]) {
+    copyFileSync(join(root, "fixtures", "claude_code", f), join(projects, f))
+    utimesSync(join(projects, f), dayAgo, dayAgo)
+  }
   index = join(dir, "index")
   const none = join(dir, "none")
   execFileSync(bin, ["index", "--claude", join(dir, "home", ".claude", "projects"), "--codex", none, "--pi", none, "--data", index])
