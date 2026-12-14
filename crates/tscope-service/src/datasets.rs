@@ -29,16 +29,55 @@ pub fn source(data: &Path) -> Source {
     Source { harness: Harness::Dataset, root: root(data), added: false }
 }
 
-/// The trajectory files under a datasets folder, sorted.
+/// What the index reads for a datasets folder: one entry per dataset, its `dataset.toml`
+/// (re-importing rewrites it); its trajectories all go into one pair of segments.
 pub fn files(root: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let Ok(sets) = fs::read_dir(root) else { return out };
-    for set in sets.flatten() {
-        let Ok(rows) = fs::read_dir(set.path().join("rows")) else { continue };
-        out.extend(rows.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "jsonl")));
-    }
+    let mut out: Vec<PathBuf> = fs::read_dir(root)
+        .map(|rd| rd.flatten().map(|e| e.path().join("dataset.toml")).filter(|p| p.is_file()).collect())
+        .unwrap_or_default();
     out.sort();
     out
+}
+
+/// A dataset's trajectory files (beside its `dataset.toml`), sorted.
+pub fn row_files(toml: &Path) -> Vec<PathBuf> {
+    let Some(dir) = toml.parent() else { return Vec::new() };
+    let mut out: Vec<PathBuf> = fs::read_dir(dir.join("rows"))
+        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "jsonl")).collect())
+        .unwrap_or_default();
+    out.sort();
+    out
+}
+
+/// Each row of a file in turn, without holding them all: Parquet and JSON Lines are read a
+/// row at a time; a JSON document (a list, or a datasets-server answer) whole.
+pub fn for_each_row(path: &Path, f: &mut dyn FnMut(Value) -> Result<()>) -> Result<()> {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    if name.ends_with(".parquet") {
+        use parquet::file::reader::{FileReader, SerializedFileReader};
+        let reader = SerializedFileReader::new(fs::File::open(path)?)?;
+        for row in reader.get_row_iter(None)? {
+            f(row?.to_json_value())?;
+        }
+        return Ok(());
+    }
+    if name.ends_with(".jsonl") {
+        use std::io::BufRead;
+        let reader =
+            std::io::BufReader::new(fs::File::open(path).with_context(|| format!("读不了 {}", path.display()))?);
+        for (i, line) in reader.lines().enumerate() {
+            let line = line?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            f(serde_json::from_str(&line).with_context(|| format!("第 {} 行不是 JSON", i + 1))?)?;
+        }
+        return Ok(());
+    }
+    for row in read_rows(path)? {
+        f(row)?;
+    }
+    Ok(())
 }
 
 /// The rows of a file: Parquet (each row as JSON), JSON Lines, a JSON list, or a
@@ -116,51 +155,74 @@ pub fn import(data: &Path, file: &Path, preset: Option<&str>, name: Option<&str>
 /// Like [`import`], for a dataset in several files (shards): their rows in file order, counted
 /// on from one file to the next.
 pub fn import_files(data: &Path, files: &[PathBuf], preset: Option<&str>, name: Option<&str>) -> Result<Imported> {
-    let mut rows = Vec::new();
-    for f in files {
-        rows.extend(read_rows(f)?);
-    }
     let file = files.first().context("没有文件")?;
-    let Some(first) = rows.first() else { bail!("{} 里没有行", file.display()) };
-    let mapping: Mapping = match preset {
-        Some(p) => hf::presets()
-            .into_iter()
-            .find(|m| m.name == p || m.name.ends_with(&format!("/{p}")))
-            .with_context(|| format!("没有叫 {p} 的预设"))?,
-        None => hf::sniff(first).context("认不出这是哪种数据集：没有一个预设的列都在这些行里，用 --preset 指定")?,
+    let named: Option<Mapping> = match preset {
+        Some(p) => Some(
+            hf::presets()
+                .into_iter()
+                .find(|m| m.name == p || m.name.ends_with(&format!("/{p}")))
+                .with_context(|| format!("没有叫 {p} 的预设"))?,
+        ),
+        None => None,
     };
-    let name = name.map(str::to_string).unwrap_or_else(|| mapping.name.clone());
-    let dir = root(data).join(slug(&name));
-    let rows_dir = dir.join("rows");
-    // Write to a new folder, then swap it in: a stopped import leaves the old one.
-    let tmp = root(data).join(format!(".{}.new", slug(&name)));
+    // Write to a new folder, then swap it in: a stopped import leaves the old one. The folder's
+    // name needs the dataset's, which can need the first row's preset: known after it.
+    let tmp = root(data).join(format!(".import-{}.new", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(tmp.join("rows"))?;
-    let mut n = 0;
-    for (i, row) in rows.iter().enumerate() {
-        for t in hf::convert(row, &mapping, &name, i as u64) {
-            let file = match t.sample {
-                Some(s) => format!("{i:08}-{s}.jsonl"),
-                None => format!("{i:08}.jsonl"),
-            };
-            fs::write(tmp.join("rows").join(file), t.to_jsonl())?;
-            n += 1;
-        }
+    let mut mapping: Option<Mapping> = named;
+    let mut the_name: Option<String> = name.map(str::to_string);
+    let (mut rows, mut n) = (0u64, 0usize);
+    // task → its samples' files, in sample order (for `sample::siblings`).
+    let mut tasks: std::collections::BTreeMap<String, Vec<(u64, String)>> = Default::default();
+    for f in files {
+        for_each_row(f, &mut |row| {
+            if mapping.is_none() {
+                mapping = Some(
+                    hf::sniff(&row).context("认不出这是哪种数据集：没有一个预设的列都在这些行里，用 --preset 指定")?,
+                );
+            }
+            let m = mapping.as_ref().expect("set above");
+            let name = the_name.get_or_insert_with(|| m.name.clone()).clone();
+            for t in hf::convert(&row, m, &name, rows) {
+                let file = match t.sample {
+                    Some(s) => format!("{rows:08}-{s}.jsonl"),
+                    None => format!("{rows:08}.jsonl"),
+                };
+                let head = &t.records[0];
+                if let Some(task) = head.get("task_id").and_then(Value::as_str) {
+                    let order = head.get("sample").and_then(Value::as_u64).unwrap_or(rows);
+                    tasks.entry(task.to_string()).or_default().push((order, file.clone()));
+                }
+                fs::write(tmp.join("rows").join(&file), t.to_jsonl())?;
+                n += 1;
+            }
+            rows += 1;
+            Ok(())
+        })?;
     }
+    let (Some(mapping), Some(name)) = (mapping, the_name) else {
+        let _ = fs::remove_dir_all(&tmp);
+        bail!("{} 里没有行", file.display())
+    };
+    let index: serde_json::Map<String, Value> = tasks
+        .into_iter()
+        .map(|(k, mut v)| {
+            v.sort();
+            (k, Value::from(v.into_iter().map(|x| x.1).collect::<Vec<_>>()))
+        })
+        .collect();
+    fs::write(tmp.join("tasks.json"), serde_json::to_vec(&index)?)?;
     let sources: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
     let about = format!(
         "# Imported by tscope.\nname = {:?}\npreset = {:?}\nsources = {:?}\nrows = {}\ntrajectories = {}\n",
-        name,
-        mapping.name,
-        sources,
-        rows.len(),
-        n
+        name, mapping.name, sources, rows, n
     );
     fs::write(tmp.join("dataset.toml"), about)?;
+    let dir = root(data).join(slug(&name));
     let _ = fs::remove_dir_all(&dir);
     fs::rename(&tmp, &dir)?;
-    debug_assert!(rows_dir.is_dir());
-    Ok(Imported { name, preset: mapping.name, rows: rows.len(), trajectories: n, dir })
+    Ok(Imported { name, preset: mapping.name, rows: rows as usize, trajectories: n, dir })
 }
 
 /// The file of `hf:<dataset>#<row>[#<sample>]` in the index at `data`.

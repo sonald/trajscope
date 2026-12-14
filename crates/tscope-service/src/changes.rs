@@ -324,6 +324,20 @@ fn read_back(t: &Trajectory, c: &FileChange) -> io::Result<ReadBack> {
             let diff = codex_diff(&bytes, &call.id, &c.path, src.cwd.as_deref());
             Ok(ReadBack { hunks: cap(unified(&diff.unwrap_or_default())), before: None, after: None, applied: None })
         }
+        // A dataset's call is a record of its own: OpenHands' editor (`file_text`, `old_str` /
+        // `new_str`), or Claude Code style `old_string` / `new_string`, or `content`.
+        Harness::Dataset => {
+            let rec: Value = serde_json::from_slice(&read_at(path, ev.span.offset, ev.span.len)?)?;
+            let input = rec.get("input").cloned().unwrap_or(Value::Null);
+            let s = |k: &str| input.get(k).and_then(Value::as_str);
+            let hunks = match (s("command"), s("file_text"), s("old_str"), s("new_str")) {
+                (Some("create"), Some(text), _, _) => vec![whole(text)],
+                (_, _, Some(o), Some(n)) => vec![replaced(o, n)],
+                (Some("insert"), _, None, Some(n)) => vec![replaced("", n)],
+                _ => from_args(&input, "old_string", "new_string", "edits"),
+            };
+            Ok(ReadBack { hunks: cap(hunks), before: None, after: None, applied: None })
+        }
         Harness::Pi => {
             let rec: Value = serde_json::from_slice(&read_at(path, ev.span.offset, ev.span.len)?)?;
             let args = rec

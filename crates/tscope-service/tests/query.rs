@@ -160,3 +160,34 @@ fn the_stats_page_agrees_with_tscope_stats() {
     // A month: thirty days.
     assert_eq!(page(&q, now, Span::Month, None, 8 * 60).unwrap().by_day.len(), 30);
 }
+
+/// 02 §3.4: in parallel calls the `!` follows the call that failed, not the last call.
+#[test]
+fn a_failed_parallel_call_keeps_its_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    let home_dir = dir.path().join("home");
+    let projects = home_dir.join(".claude/projects/-work-demo");
+    fs::create_dir_all(&projects).unwrap();
+    let mut s = fixtures_gen::Session::new("0b0e0000-0000-4000-8000-00000000000a", "/work/demo", fixtures_gen::START);
+    s.prompt("look around");
+    let ids = s.calls(&[
+        ("Read", serde_json::json!({"file_path": "/work/demo/a.rs"})),
+        ("Read", serde_json::json!({"file_path": "/work/demo/b.rs"})),
+        ("Grep", serde_json::json!({"pattern": "x", "path": "/work/demo"})),
+    ]);
+    s.result(&ids[0], "File does not exist.", true, serde_json::Value::Null);
+    s.result(&ids[1], "fn b() {}", false, serde_json::Value::Null);
+    s.result(&ids[2], "a.rs", false, serde_json::Value::Null);
+    s.text("a.rs is missing.");
+    fs::write(projects.join("parallel.jsonl"), s.finish()).unwrap();
+    let data = dir.path().join("index");
+    let mut store = open_store(&data).unwrap();
+    for src in sources::defaults(&home_dir) {
+        index_scan(&mut store, &scan(&src), &mut |_| {}).unwrap();
+    }
+    drop(store);
+    let store = tscope_service::index::open_store_reader(&data).unwrap();
+    let q = Query::open(&store).unwrap();
+    let g = q.table("select glyphs from trajectories").unwrap();
+    assert_eq!(g.rows[0][0].as_deref(), Some("UR!RSA"));
+}

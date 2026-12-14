@@ -342,31 +342,43 @@ pub fn is_test_command(cmd: &str) -> bool {
     RUNNERS.iter().any(|r| c.contains(r)) || c.contains("make test") || c.contains("tox ") || c == "tox"
 }
 
-/// The glyph of one event (02 §3.4); a result adds `!` when it failed. Empty for events
-/// that are not steps (meta, unknown, …).
-fn glyph(t: &tscope_model::Trajectory, e: &tscope_model::Event) -> &'static str {
+/// The glyph of one event (02 §3.4), with `!` right after a call that failed (parallel calls
+/// keep their own marks). Empty for events that are not steps (meta, unknown, …). A result
+/// whose call was read in an earlier part marks the failure where the result is.
+fn glyph(t: &tscope_model::Trajectory, e: &tscope_model::Event) -> String {
+    let failed = |c: &tscope_model::ToolCall| c.result.as_ref().is_some_and(|r| r.is_error);
+    match &e.kind {
+        EventKind::ToolCall(c) => format!("{}{}", call_glyph(c), if failed(c) { "!" } else { "" }),
+        EventKind::ToolResult { call_seq } if *call_seq < t.first_seq => {
+            let earlier = t.earlier_calls.iter().find(|x| x.seq == *call_seq);
+            if earlier.is_some_and(|x| failed(&x.call)) { "!".into() } else { String::new() }
+        }
+        _ => event_glyph(e).into(),
+    }
+}
+
+fn call_glyph(c: &tscope_model::ToolCall) -> &'static str {
     use tscope_model::ToolKind;
+    match c.kind {
+        ToolKind::Read => "R",
+        ToolKind::Edit | ToolKind::Write => "E",
+        ToolKind::Search => "S",
+        ToolKind::Web => "W",
+        ToolKind::Subagent => "G",
+        ToolKind::Shell if c.command.as_deref().is_some_and(is_test_command) => "T",
+        ToolKind::Shell => "X",
+        _ if c.name.starts_with("mcp__") => "M",
+        _ => "?",
+    }
+}
+
+fn event_glyph(e: &tscope_model::Event) -> &'static str {
     match &e.kind {
         EventKind::Prompt { origin: TurnOrigin::Human, .. } => "U",
         EventKind::AgentText { .. } => "A",
         EventKind::Thinking { .. } => "K",
         EventKind::Interrupt => "I",
         EventKind::Compaction { .. } => "C",
-        EventKind::ToolCall(c) => match c.kind {
-            ToolKind::Read => "R",
-            ToolKind::Edit | ToolKind::Write => "E",
-            ToolKind::Search => "S",
-            ToolKind::Web => "W",
-            ToolKind::Subagent => "G",
-            ToolKind::Shell if c.command.as_deref().is_some_and(is_test_command) => "T",
-            ToolKind::Shell => "X",
-            _ if c.name.starts_with("mcp__") => "M",
-            _ => "?",
-        },
-        EventKind::ToolResult { call_seq } => match t.tool_call(*call_seq).and_then(|c| c.result.as_ref()) {
-            Some(r) if r.is_error => "!",
-            _ => "",
-        },
         _ => "",
     }
 }

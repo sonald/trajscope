@@ -309,6 +309,13 @@ impl Store {
     }
 
     /// Make a file's full-text documents these. Seen by searches after [`Store::fts_commit`].
+    /// Drop a path's full-text documents (a dataset's trajectory that is gone).
+    pub fn fts_remove(&mut self, path: &Path) -> Result<()> {
+        self.writing()?;
+        self.fts_mut()?.remove(&path.to_string_lossy())?;
+        Ok(())
+    }
+
     pub fn fts_replace(&mut self, path: &Path, docs: &[fts::FtsDoc]) -> Result<()> {
         self.writing()?;
         let key = path.to_string_lossy().into_owned();

@@ -228,14 +228,45 @@ pub fn sync_one(store: &mut Store, harness: Harness, path: &Path) -> Result<Chan
             }
             Input::Tail { .. } => anyhow::bail!("pi sessions are read whole"),
         }),
-        Harness::Dataset => store.sync_file(path, DATASET, || {
-            let bytes = std::fs::read(path)?;
-            let p = dataset_parse(path, &bytes);
-            if let Some(d) = p.docs.first() {
-                fts = Some(fts_docs(&d.traj, &d.numbering, &bytes));
+        // A dataset is one entry (its dataset.toml); its trajectories are its row files, each
+        // with its own full-text documents.
+        Harness::Dataset => {
+            let before: Vec<String> = store.trajectories(path)?.into_iter().map(|t| t.path).collect();
+            let mut docs_of: Vec<(PathBuf, Vec<FtsDoc>)> = Vec::new();
+            let change = store.sync_file(path, DATASET, || {
+                let mut all = Vec::new();
+                for f in crate::datasets::row_files(path) {
+                    let bytes = std::fs::read(&f)?;
+                    let p = dataset_parse(&f, &bytes);
+                    for d in &p.docs {
+                        docs_of.push((f.clone(), fts_docs(&d.traj, &d.numbering, &bytes)));
+                    }
+                    all.extend(p.docs);
+                }
+                Ok(Parsed { docs: all, resume: None })
+            })?;
+            if docs_of.is_empty() && change != Change::Removed && !store.fts_done(path)? {
+                // Unchanged, but its documents never committed (or the full-text index is new).
+                for f in crate::datasets::row_files(path) {
+                    let bytes = std::fs::read(&f)?;
+                    for d in &dataset_parse(&f, &bytes).docs {
+                        docs_of.push((f.clone(), fts_docs(&d.traj, &d.numbering, &bytes)));
+                    }
+                }
             }
-            Ok(p)
-        }),
+            if !docs_of.is_empty() || change == Change::Removed {
+                let now: HashSet<&Path> = docs_of.iter().map(|(p, _)| p.as_path()).collect();
+                for gone in before.iter().map(Path::new).filter(|p| !now.contains(p)) {
+                    store.fts_remove(gone)?;
+                }
+                for (f, docs) in &docs_of {
+                    store.fts_replace(f, docs)?;
+                }
+                // The entry itself: marks its documents done.
+                store.fts_replace(path, &[])?;
+            }
+            return Ok(change);
+        }
     }?;
     if fts.is_none() && change != Change::Removed && !store.fts_done(path)? {
         // Read on from the checkpoint (an output that came now can belong to a call indexed
@@ -252,7 +283,8 @@ pub fn sync_one(store: &mut Store, harness: Harness, path: &Path) -> Result<Chan
                 let end = source.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
                 pi_parse(path, &source[..end])
             }
-            Harness::Dataset => dataset_parse(path, &source),
+            // Never reached: a dataset returns above.
+            Harness::Dataset => return Ok(change),
         };
         if let Some(d) = p.docs.first() {
             fts = Some(fts_docs(&d.traj, &d.numbering, &source));
@@ -301,6 +333,12 @@ fn forget_missing(store: &mut Store, source: &str, root: &Path, files: &[PathBuf
         .filter(|p| p.starts_with(root) && !keep.contains(p))
         .collect();
     for p in &gone {
+        if source == DATASET {
+            // Its trajectories' documents are under their own paths.
+            for t in store.trajectories(p)? {
+                store.fts_remove(Path::new(&t.path))?;
+            }
+        }
         store.remove(p)?;
     }
     Ok(gone.len())

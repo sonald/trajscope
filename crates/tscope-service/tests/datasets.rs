@@ -108,6 +108,11 @@ fn a_dataset_trajectory_reads_like_a_session() {
     assert!(det.input.contains("cargo test dur"));
     assert!(det.output_text.contains("exit code 0"));
     assert_eq!(det.exit_code, Some(0));
+    // The 改动 page reads the editor's replacement back.
+    let m0 = tscope_service::build(&t, &tscope_service::Rules::builtin(), &Default::default());
+    let ch = tscope_service::changes::changes(&m0, &t);
+    assert_eq!((ch.files.len(), ch.unread), (1, 0));
+    assert_eq!((ch.added, ch.removed), (1, 1));
     // The reader dumps it like any session.
     let m = tscope_service::build(&t, &tscope_service::Rules::builtin(), &Default::default());
     insta::assert_snapshot!(tscope_service::dump::dump(
@@ -283,4 +288,33 @@ fn reading_a_sample() {
     assert_eq!(n.page, tscope_service::nav::Page::Overview);
     assert!(n.key("["));
     assert!(n.traj.path.ends_with("00000001.jsonl"));
+}
+
+/// A dataset is one index entry: importing it again with fewer rows drops the gone rows'
+/// trajectories and full-text documents; deleting it drops all of them.
+#[test]
+fn reimport_and_delete_keep_the_index_clean() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("index");
+    let (preset, rows) = fixtures_gen::dataset_rows().remove(0);
+    import(&data, &jsonl(dir.path(), "swe", &rows), Some(preset), Some("demo/swe")).unwrap();
+    index(&data);
+    let hits = |data: &Path| {
+        let mut store = open_store_reader(data).unwrap();
+        tscope_service::find::search(&mut store, "split_units", 0, 0).unwrap().sessions.len()
+    };
+    let count = |data: &Path| {
+        let store = open_store_reader(data).unwrap();
+        Query::open(&store).unwrap().number("select count(*) from trajectories where harness = 'dataset'").unwrap()
+    };
+    assert_eq!((count(&data), hits(&data)), (3, 3));
+    // Again with one row.
+    import(&data, &jsonl(dir.path(), "swe1", &rows[..1]), Some(preset), Some("demo/swe")).unwrap();
+    index(&data);
+    assert_eq!((count(&data), hits(&data)), (1, 1));
+    // Deleted.
+    std::fs::remove_dir_all(tscope_service::datasets::root(&data).join(tscope_service::datasets::slug("demo/swe")))
+        .unwrap();
+    index(&data);
+    assert_eq!((count(&data), hits(&data)), (0, 0));
 }

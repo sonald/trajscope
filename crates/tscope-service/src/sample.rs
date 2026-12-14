@@ -2,7 +2,6 @@
 //! top that says how the sample was scored, and its group's other samples a key away.
 
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -12,16 +11,33 @@ use crate::tasks::ending;
 
 /// The first record of a dataset file (its `trajectory` header), read without the rest.
 fn header(path: &Path) -> Option<Value> {
-    let mut buf = vec![0u8; 64 * 1024];
-    let n = fs::File::open(path).and_then(|mut f| f.read(&mut buf)).ok()?;
-    let first = buf[..n].split(|b| *b == b'\n').next()?;
-    serde_json::from_slice(first).ok()
+    use std::io::BufRead;
+    let mut first = String::new();
+    std::io::BufReader::new(fs::File::open(path).ok()?).read_line(&mut first).ok()?;
+    serde_json::from_str(&first).ok()
 }
 
 /// The samples of the same task in the same dataset as `path` (itself included), in sample
 /// order; empty for a file that is not a dataset sample.
 pub fn siblings(path: &Path) -> Vec<PathBuf> {
     let Some(me) = header(path) else { return Vec::new() };
+    // The import wrote each task's samples down (`tasks.json` beside `rows/`).
+    if let (Some(task), Some(rows)) = (me.get("task_id").and_then(Value::as_str), path.parent()) {
+        let index = rows.parent().map(|d| d.join("tasks.json"));
+        if let Some(v) = index.and_then(|i| fs::read(i).ok()).and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
+            let files: Vec<PathBuf> = v
+                .get(task)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(|f| rows.join(f))
+                .collect();
+            if !files.is_empty() {
+                return files;
+            }
+        }
+    }
     let key = |h: &Value| {
         (
             h.get("dataset").and_then(Value::as_str).map(str::to_string),
