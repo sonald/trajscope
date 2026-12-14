@@ -87,6 +87,7 @@ fn run_app(started: std::time::Instant) -> anyhow::Result<()> {
             start_search: std::env::var("TSCOPE_SEARCH").ok(),
             start_dataset: std::env::var("TSCOPE_DATASET").ok(),
             start_open: std::env::var("TSCOPE_OPEN").ok(),
+            start_task: std::env::var("TSCOPE_TASK").ok(),
             report: std::env::var_os("TSCOPE_REPORT").map(|r| (started, PathBuf::from(r))),
         };
         gpui_kit::open_window(opts, cx, move |window, cx| cx.new(|cx| tscope_gpui::AppView::new(o, window, cx)))

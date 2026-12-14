@@ -181,3 +181,68 @@ fn task_table_matches_a_hand_count() {
     assert_eq!(t.rows[0].ending_text(), "花费用尽");
     assert_eq!(tscope_service::tasks::datasets(&q).unwrap().len(), 5);
 }
+
+/// 05 M3-4: a task's samples side by side, and where they part. The real CodeScout task in
+/// `design/samples/hf` (4 rollouts) is checked against a count made by hand (a separate script
+/// over the raw rows: 16, 6, 5, 6 steps by rollout number; the first commands already differ).
+#[test]
+fn a_group_and_where_it_parts() {
+    use tscope_service::group::{group_at, group_of};
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("index");
+    let real = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../design/samples/hf/OpenHands__CodeScout_Training_Rollouts.one-task.json");
+    let d = import(&data, &real, None, Some("codescout-one")).unwrap();
+    index(&data);
+    let task = {
+        let store = open_store_reader(&data).unwrap();
+        let q = Query::open(&store).unwrap();
+        q.table("select distinct task_id from trajectories where dataset = 'codescout-one'").unwrap().rows[0][0]
+            .clone()
+            .unwrap()
+    };
+    let g = group_at(&data, "codescout-one", &task).unwrap();
+    assert_eq!(d.trajectories, 4);
+    assert_eq!(g.samples.iter().map(|s| s.steps).collect::<Vec<_>>(), [16, 6, 5, 6]);
+    assert_eq!(
+        g.samples.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(),
+        ["采样 1", "采样 2", "采样 3", "采样 4"]
+    );
+    assert_eq!((g.same, g.split_at), (0, Some(1)));
+    assert!(g.samples.iter().all(|s| s.at_split.is_some() && s.passed == Some(false) && s.reward.is_some()));
+    assert!(g.summary().ends_with("第 1 步就不一样"), "{}", g.summary());
+
+    // Synthetic: three SWE-agent samples share two actions, then part.
+    let act = |cmds: &[&str], ok: bool| {
+        let mut traj = vec![
+            serde_json::json!({"role": "system", "text": "s"}),
+            serde_json::json!({"role": "user", "text": "Fix the flag."}),
+        ];
+        for c in cmds {
+            traj.push(serde_json::json!({"role": "ai", "text": format!("Next.\n```\n{c}\n```")}));
+            traj.push(serde_json::json!({"role": "user", "text": "ok"}));
+        }
+        serde_json::json!({"instance_id": "demo__flag", "model_name": "m", "target": ok, "exit_status": "submitted",
+            "generated_patch": "", "eval_logs": "", "trajectory": traj})
+    };
+    let rows = [
+        act(&["grep -rn verbose src", "open src/cli.rs", "edit 40:40", "submit"], true),
+        act(&["grep -rn verbose src", "open src/cli.rs", "python reproduce.py", "submit"], false),
+        act(&["grep -rn  verbose src", "open src/cli.rs", "edit 41:41"], false),
+    ];
+    let d = import(&data, &jsonl(dir.path(), "flag", &rows), None, Some("flag")).unwrap();
+    let files: Vec<_> = (0..3).map(|i| d.dir.join(format!("rows/{i:08}.jsonl"))).collect();
+    let g = group_of("flag", "demo__flag", &files).unwrap();
+    assert_eq!((g.same, g.split_at), (2, Some(3)), "spaces inside a command do not make it differ");
+    let at: Vec<String> = g.samples.iter().map(|s| s.at_split.clone().unwrap()).collect();
+    assert_eq!(at, ["edit 40:40", "python reproduce.py", "edit 41:41"]);
+    assert_eq!(g.summary(), "3 条采样，通过 1 条 · 前 2 步都一样，从第 3 步开始走岔");
+    assert_eq!(g.prompt, "Fix the flag.");
+    // Two identical samples never part.
+    let (_, rows) = fixtures_gen::dataset_rows().remove(1);
+    let d = import(&data, &jsonl(dir.path(), "cs", &rows[..2]), None, Some("cs")).unwrap();
+    let files: Vec<_> = (0..2).map(|i| d.dir.join(format!("rows/{i:08}.jsonl"))).collect();
+    let g = group_of("cs", "demo__list-1", &files).unwrap();
+    assert_eq!(g.split_at, None);
+    assert!(g.summary().ends_with("每一步都一样"));
+}

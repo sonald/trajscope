@@ -35,6 +35,7 @@ fn opts(root: &Path) -> AppOpts {
         start_search: None,
         start_dataset: None,
         start_open: None,
+        start_task: None,
         report: None,
     }
 }
@@ -266,6 +267,21 @@ fn the_task_table_opens_a_sample_and_comes_back(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("backspace");
     cx.run_until_parked();
     assert_eq!(app.read_with(cx, |v, _| (v.screen, v.task_tab)), (Screen::Tasks, Verdict::AllFailed));
+    // 05 M3-4: a task's samples side by side; one opens in the reader; Backspace comes back.
+    app.update(cx, |v, cx| v.show_group("demo__list-1", cx));
+    let (screen, n, summary) = app.read_with(cx, |v, _| {
+        let g = v.group.as_ref().unwrap();
+        (v.screen, g.samples.len(), g.summary())
+    });
+    assert_eq!((screen, n), (Screen::Group, 2));
+    assert_eq!(summary, "2 条采样，通过 1 条 · 每一步都一样");
+    let path = app.read_with(cx, |v, _| v.group.as_ref().unwrap().samples[1].path.clone());
+    app.update_in(cx, |v, window, cx| v.open_session(&path, window, cx));
+    cx.simulate_keystrokes("backspace");
+    cx.run_until_parked();
+    assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Group);
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Tasks);
 }
 
 fn wait_tasks(app: &Entity<AppView>, cx: &mut VisualTestContext) {

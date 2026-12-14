@@ -157,6 +157,13 @@ enum DatasetCmd {
         #[arg(long)]
         data: Option<PathBuf>,
     },
+    /// One task's samples side by side, and where they part.
+    Group {
+        name: String,
+        task: String,
+        #[arg(long)]
+        data: Option<PathBuf>,
+    },
     /// Download a dataset from the Hugging Face Hub (`org/name`), import and index it. Asks
     /// before downloading; a broken download goes on where it stopped when run again.
     Get {
@@ -385,6 +392,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let store = tscope_service::index::open_store_reader(&data)?;
             let q = tscope_query::Query::open(&store)?;
             print!("{}", tscope_service::tasks::dump(&tscope_service::tasks::tasks(&q, &name, tab)?, tab));
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Dataset { cmd: DatasetCmd::Group { name, task, data } } => {
+            let data =
+                data.or_else(tscope_service::index::default_root).context("找不到放索引的目录，用 --data 指定")?;
+            print!("{}", tscope_service::group::dump(&tscope_service::group::group_at(&data, &name, &task)?));
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Dataset { cmd: DatasetCmd::List { data } } => {

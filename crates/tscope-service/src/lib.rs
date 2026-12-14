@@ -8,6 +8,7 @@ pub mod dump;
 pub mod filter;
 pub mod find;
 pub mod follow;
+pub mod group;
 pub mod home;
 pub mod index;
 pub mod nav;

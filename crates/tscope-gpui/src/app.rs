@@ -37,6 +37,8 @@ pub enum Screen {
     Datasets,
     /// One dataset's tasks (board Data-tasks).
     Tasks,
+    /// One task's samples side by side (board Data-group).
+    Group,
 }
 
 /// The 打开 HuggingFace 数据集 dialog (board Data-open).
@@ -86,6 +88,8 @@ pub struct AppOpts {
     /// dialog showing this name typed (`TSCOPE_OPEN`): screenshots.
     pub start_dataset: Option<String>,
     pub start_open: Option<String>,
+    /// With `start_dataset`: start on this task's samples (`TSCOPE_TASK`).
+    pub start_task: Option<String>,
     /// `TSCOPE_REPORT`: when the process started, and where to write the milliseconds to the
     /// first render of the window.
     pub report: Option<(std::time::Instant, PathBuf)>,
@@ -143,6 +147,8 @@ pub struct AppView {
     pub task_tab: tscope_service::tasks::Verdict,
     pub task_table: Option<tscope_service::tasks::TaskTable>,
     loading_tasks: Option<Task<()>>,
+    /// The task whose samples are shown.
+    pub group: Option<tscope_service::group::Group>,
     /// The dialog, while it is open.
     pub opening: Option<Opening>,
     ds_input: Entity<InputState>,
@@ -228,6 +234,7 @@ impl AppView {
             task_tab: tscope_service::tasks::Verdict::All,
             task_table: None,
             loading_tasks: None,
+            group: None,
             opening: None,
             ds_input,
             getting: None,
@@ -262,6 +269,9 @@ impl AppView {
         }
         if let Some(d) = v.o.start_dataset.clone().filter(|_| !first) {
             v.show_tasks(&d, cx);
+            if let Some(task) = v.o.start_task.clone() {
+                v.show_group(&task, cx);
+            }
         }
         if let Some(name) = v.o.start_open.clone() {
             v.enter_datasets(window, cx);
@@ -477,6 +487,19 @@ impl AppView {
         cx.notify();
     }
 
+    /// A task's samples side by side (reads its samples' files: a few, quick).
+    pub fn show_group(&mut self, task_id: &str, cx: &mut Context<Self>) {
+        let Some(name) = self.dataset.clone() else { return };
+        match tscope_service::group::group_at(&self.o.data, &name, task_id) {
+            Ok(g) => {
+                self.group = Some(g);
+                self.screen = Screen::Group;
+            }
+            Err(e) => self.notice = Some(format!("读不了这道题的采样：{e:#}")),
+        }
+        cx.notify();
+    }
+
     /// Whether the task table is still being worked out (tests wait for it).
     pub fn is_loading_tasks(&self) -> bool {
         self.loading_tasks.is_some()
@@ -684,8 +707,8 @@ impl AppView {
     /// Back from the reader: to the page it was opened from.
     fn back_from_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.save_place(cx);
-        if self.back_to == Screen::Tasks {
-            self.screen = Screen::Tasks;
+        if matches!(self.back_to, Screen::Tasks | Screen::Group) {
+            self.screen = self.back_to;
             window.focus(&self.focus, cx);
             cx.notify();
         } else if self.back_to == Screen::Sessions {
@@ -730,7 +753,7 @@ impl AppView {
         });
         self.reader = Some(reader);
         self.back_to = match self.screen {
-            Screen::Sessions | Screen::Tasks => self.screen,
+            Screen::Sessions | Screen::Tasks | Screen::Group => self.screen,
             _ => Screen::Home,
         };
         self.screen = Screen::Reader;
@@ -753,6 +776,10 @@ impl AppView {
         }
         match (self.screen, key) {
             (Screen::Tasks, "backspace" | "escape") => self.enter_datasets(window, cx),
+            (Screen::Group, "backspace" | "escape") => {
+                self.screen = Screen::Tasks;
+                cx.notify();
+            }
             (Screen::Datasets, "escape") => self.enter_home(window, cx),
             (Screen::First, "enter") => self.enter_home(window, cx),
             (Screen::Home, "j" | "down") => {
@@ -1038,7 +1065,7 @@ impl AppView {
                     "nav-data",
                     IconName::Folder,
                     "数据集",
-                    matches!(self.screen, Screen::Datasets | Screen::Tasks),
+                    matches!(self.screen, Screen::Datasets | Screen::Tasks | Screen::Group),
                     true,
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.enter_datasets(window, cx))),
@@ -1577,7 +1604,7 @@ impl AppView {
             .child(cell(0.14, true).child("平均步数"))
             .child(cell(0.20, false).child("结束方式"));
         let rows = t.rows.iter().enumerate().map(|(i, r)| {
-            let path = std::path::PathBuf::from(&r.first_path);
+            let task = r.task_id.clone();
             div()
                 .id(("task", i))
                 .cursor_pointer()
@@ -1588,7 +1615,7 @@ impl AppView {
                 .border_color(p.line)
                 .text_size(px(14.5))
                 .hover(|s| s.bg(p.sel))
-                .on_click(cx.listener(move |this, _, window, cx| this.open_session(&path, window, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.show_group(&task, cx)))
                 .child(cell(0.52, false).child(div().truncate().child(r.task_id.clone())))
                 .child(cell(0.14, true).child(r.passed_text()))
                 .child(cell(0.14, true).child(format!("{:.0}", r.avg_steps)))
@@ -1604,6 +1631,138 @@ impl AppView {
                 .child(div().flex().flex_col().child(head).children(rows).children(empty)),
         );
         div().flex_1().min_h_0().flex().justify_center().child(col)
+    }
+
+    /// One task's samples side by side (board Data-group): a column per sample.
+    fn group_page(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        let Some(g) = self.group.clone() else { return div() };
+        let n = g.samples.len().max(1) as f32;
+        let label_w = 0.16;
+        let col_w = (1.0 - label_w) / n;
+        let row = |name: String, cells: Vec<Div>| {
+            div()
+                .flex()
+                .items_center()
+                .py(px(13.))
+                .border_b_1()
+                .border_color(p.line)
+                .child(
+                    div()
+                        .flex_none()
+                        .w(relative(label_w))
+                        .px(px(14.))
+                        .text_size(px(14.))
+                        .text_color(p.muted)
+                        .child(name),
+                )
+                .children(cells.into_iter().map(|c| div().flex_none().w(relative(col_w)).px(px(14.)).child(c)))
+        };
+        let txt = |s: String| div().truncate().child(s);
+        let head = div()
+            .flex()
+            .py(px(10.))
+            .border_b_1()
+            .border_color(p.line)
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(p.faint)
+            .child(div().flex_none().w(relative(label_w)))
+            .children(
+                g.samples.iter().map(|s| div().flex_none().w(relative(col_w)).px(px(14.)).child(s.label.clone())),
+            );
+        let result = g
+            .samples
+            .iter()
+            .map(|s| {
+                let (t, c) = match s.passed {
+                    Some(true) => ("通过", p.ink),
+                    Some(false) => ("未通过", p.bad),
+                    None => ("未评测", p.faint),
+                };
+                div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(c).child(t)
+            })
+            .collect();
+        let short = |r: f64| format!("{r:.3}").trim_end_matches('0').trim_end_matches('.').to_string();
+        let reward = g.samples.iter().map(|s| txt(s.reward.map_or("没有".into(), short))).collect();
+        let steps = g.samples.iter().map(|s| txt(s.steps.to_string())).collect();
+        let ending = g.samples.iter().map(|s| txt(s.ending.clone())).collect();
+        let mut table =
+            div().flex().flex_col().child(head).child(row("结果".into(), result)).child(row("奖励".into(), reward));
+        if g.samples.iter().any(|s| !s.reward_parts.is_empty()) {
+            let parts = g
+                .samples
+                .iter()
+                .map(|s| {
+                    div().flex().flex_col().text_size(px(13.)).text_color(p.muted).children(s.reward_parts.iter().map(
+                        |(k, v)| div().truncate().child(format!("{} {}", k.trim_end_matches("_reward"), short(*v))),
+                    ))
+                })
+                .collect();
+            table = table.child(row("奖励分项".into(), parts));
+        }
+        table = table.child(row("步数".into(), steps)).child(row("结束方式".into(), ending));
+        if let Some(k) = g.split_at {
+            let at =
+                g.samples.iter().map(|s| txt(s.at_split.clone().unwrap_or_else(|| "（没有这一步）".into()))).collect();
+            table = table.child(row(format!("第 {k} 步"), at));
+        }
+        let open = g
+            .samples
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let path = s.path.clone();
+                div().child(
+                    div()
+                        .id(("open-sample", i))
+                        .cursor_pointer()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.accent)
+                        .on_click(cx.listener(move |this, _, window, cx| this.open_session(&path, window, cx)))
+                        .child("打开 ›"),
+                )
+            })
+            .collect();
+        table = table.child(row(String::new(), open));
+        let back = div()
+            .id("group-back")
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .text_size(px(14.))
+            .text_color(p.muted)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.screen = Screen::Tasks;
+                cx.notify();
+            }))
+            .child("‹")
+            .child(g.dataset.clone());
+        div().flex_1().min_h_0().flex().justify_center().child(
+            Self::column(1080.)
+                .gap(px(24.))
+                .child(back)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .text_size(px(24.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .line_height(relative(1.3))
+                                .child(g.task_id.clone()),
+                        )
+                        .child(div().text_color(p.muted).child(g.summary())),
+                )
+                .when(!g.prompt.is_empty(), |d| {
+                    d.child(
+                        div().max_w(px(720.)).text_color(p.muted).child(g.prompt.chars().take(400).collect::<String>()),
+                    )
+                })
+                .child(table),
+        )
     }
 
     /// The 打开 HuggingFace 数据集 dialog over the page (board Data-open).
@@ -1813,6 +1972,7 @@ impl Render for AppView {
             Screen::Sessions => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.sessions(p, cx)),
             Screen::Datasets => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.datasets_page(p, cx)),
             Screen::Tasks => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.tasks_page(p, cx)),
+            Screen::Group => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.group_page(p, cx)),
             _ => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.home(p, cx)),
         };
         let body = match self.opening.clone() {
