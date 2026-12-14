@@ -21,6 +21,10 @@
     {
       "id": "v01",
       "name": "v0.1 搁置：方案 A–D"
+    },
+    {
+      "id": "terminal",
+      "name": "终端版 M4-0"
     }
   ],
   "boards": {
@@ -358,6 +362,30 @@
       "page": "flow",
       "expand": "fill",
       "is_interactive": true
+    },
+    "Term-sessions.dc.html": {
+      "x": 0,
+      "y": 0,
+      "w": 1100,
+      "h": 780,
+      "title": "终端 · 会话（搜索）",
+      "page": "terminal"
+    },
+    "Term-reader.dc.html": {
+      "x": 1200,
+      "y": 0,
+      "w": 1100,
+      "h": 780,
+      "title": "终端 · 阅读器（对话，打开一步）",
+      "page": "terminal"
+    },
+    "Term-tasks.dc.html": {
+      "x": 2400,
+      "y": 0,
+      "w": 1100,
+      "h": 780,
+      "title": "终端 · 题目表",
+      "page": "terminal"
     }
   },
   "order": [
@@ -396,7 +424,10 @@
     "Data-judge.dc.html",
     "Settings.dc.html",
     "Ask-send.dc.html",
-    "Ask-answer.dc.html"
+    "Ask-answer.dc.html",
+    "Term-sessions.dc.html",
+    "Term-reader.dc.html",
+    "Term-tasks.dc.html"
   ],
   "notes": {
     "rowA": {
@@ -550,6 +581,14 @@
       "page": "reader",
       "fill": "orange",
       "text": "2026-12-12：样式在 v0.3 改了（更松，默认浅色），整条链路见\"v0.3 完整链路\"页。这一页的规则仍然有效，只是画法旧了。"
+    },
+    "termNote": {
+      "x": 0,
+      "y": -220,
+      "text": "终端版样稿（05 M4-0，12-14）：从真的 tscope-tui 在合成数据上取的屏幕（110 列 × 32 行），浅色终端；光标是反色，失败是红色，其余次要的字浅色。要你确认：这三张的样子可以吗？",
+      "kind": "title2",
+      "maxW": 3400,
+      "page": "terminal"
     }
   },
   "designSystems": []

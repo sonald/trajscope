@@ -1,0 +1,32 @@
+ TrajScope 轨迹镜   主页 h   会话 s   数据集 d   统计 t
+
+  example-lab/swe-fix-rollouts
+  6 道题，每题 4 条采样
+
+   全部 6   有对有错 4   全对 0   全错 2   未评测 0
+
+  题目                                                     通过  平均步数  结束方式
+  cache-key-case                                          1 / 4         6  提交 2 条，另有 2 种
+  config-reload-keeps-old-value                           2 / 4         6  提交 3 条，另有 1 种
+  csv-export-misses-last-row                              3 / 4         6  提交 3 条，另有 1 种
+  date-parse-drops-timezone                               1 / 4         6  提交 2 条，另有 2 种
+  pagination-offset-overflow                              0 / 4         6  花费用尽 2 条，另有 2 种
+  retry-double-charges                                    0 / 4         6  花费用尽 2 条，另有 2 种
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ j/k 移动 · Tab 换页签 · Enter 看这道题的采样 · Backspace 回数据集
