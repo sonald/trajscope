@@ -30,6 +30,9 @@ use sha2::{Digest, Sha256};
 pub const ANTHROPIC_VERSION: &str = "2026-10-21";
 pub const DEFAULT_MODEL: &str = "claude-opus-5-5";
 
+/// The Claude API itself.
+pub const ANTHROPIC_URL: &str = "https://api.anthropic.com";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
@@ -77,7 +80,7 @@ impl Provider {
         let price = anthropic_price(model);
         Provider {
             kind: Kind::Anthropic,
-            base_url: "https://api.anthropic.com".into(),
+            base_url: ANTHROPIC_URL.into(),
             model: model.into(),
             context_tokens: if model == "claude-haiku-4-5" { 200_000 } else { 1_000_000 },
             max_output: 16_000,
@@ -610,6 +613,20 @@ pub fn lookup(p: &Provider, job: &Job, pieces: &[Piece], cache: &Cache) -> Optio
 /// Answer `job` over `pieces`: from the cache when the same thing was asked of the same model
 /// with the same prompt, else by sending the plan (each part, then one request to put the
 /// parts' answers together).
+/// 测试连接: one short request with a fixed text (nothing from any trajectory). Ok with the
+/// model that answered when the service took the key, even if the answer was cut short.
+pub fn ping(http: &dyn Http, p: &Provider, key: &str) -> Result<String> {
+    let mut small = p.clone();
+    small.max_output = 64;
+    match call(http, &small, key, "", "只回答 ok。") {
+        Ok((_, model, _)) => Ok(model),
+        Err(e) => match e.downcast_ref::<Failed>() {
+            Some(Failed::CutOff | Failed::Refused(_)) => Ok(p.model.clone()),
+            _ => Err(e),
+        },
+    }
+}
+
 pub fn ask(
     http: &dyn Http,
     p: &Provider,

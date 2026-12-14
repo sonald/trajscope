@@ -2,6 +2,8 @@
 //! with the home page (board Home, 05 M2-7) and searching every session (board Sessions,
 //! 05 M2-6), and the reader. Started without a file.
 
+mod settings;
+pub use settings::SettingsUi;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -43,6 +45,8 @@ pub enum Screen {
     Stats,
     /// Two samples side by side (05 M5-3).
     Compare,
+    /// 设置 (05 M5-6).
+    Settings,
 }
 
 /// The 打开 HuggingFace 数据集 dialog (board Data-open).
@@ -170,6 +174,8 @@ pub struct AppView {
     get_progress: std::sync::Arc<std::sync::Mutex<(String, u64, u64)>>,
     /// Open this dataset's tasks once the index has it.
     open_when_indexed: Option<String>,
+    /// The 设置 page's boxes and notes, made the first time it is shown.
+    pub settings: Option<SettingsUi>,
 }
 
 const POLL: Duration = Duration::from_millis(100);
@@ -266,6 +272,7 @@ impl AppView {
             getting: None,
             get_progress: Default::default(),
             open_when_indexed: None,
+            settings: None,
             found_every: Vec::new(),
             cursor: 0,
             keyed: false,
@@ -865,14 +872,18 @@ impl AppView {
             return false;
         }
         use tscope_service::tasks::Verdict;
-        let no_box =
-            matches!(self.screen, Screen::Home | Screen::Datasets | Screen::Tasks | Screen::Group | Screen::Stats);
-        let lists = matches!(self.screen, Screen::Datasets | Screen::Tasks | Screen::Group | Screen::Stats);
+        let no_box = matches!(
+            self.screen,
+            Screen::Home | Screen::Datasets | Screen::Tasks | Screen::Group | Screen::Stats | Screen::Settings
+        );
+        let lists =
+            matches!(self.screen, Screen::Datasets | Screen::Tasks | Screen::Group | Screen::Stats | Screen::Settings);
         let len = match self.screen {
             Screen::Datasets => tscope_service::datasets::listed(&self.o.data).len(),
             Screen::Tasks => self.task_table.as_ref().map_or(0, |t| t.rows.len()),
             Screen::Group => self.group.as_ref().map_or(0, |g| g.samples.len()),
             Screen::Stats => self.stats.as_ref().map_or(0, |p| p.top.len()),
+            Screen::Settings => settings::ROWS,
             _ => 0,
         };
         match (self.screen, key) {
@@ -881,8 +892,20 @@ impl AppView {
             (_, "s") if no_box => self.enter_sessions(window, cx),
             (_, "d") if no_box => self.enter_datasets(window, cx),
             (s, "t") if no_box && s != Screen::Stats => self.enter_stats(window, cx),
-            (_, "j" | "down") if lists => self.cursor = (self.cursor + 1).min(len.saturating_sub(1)),
-            (_, "k" | "up") if lists => self.cursor = self.cursor.saturating_sub(1),
+            (_, ",") if no_box => self.enter_settings(window, cx),
+            (Screen::Settings, "enter" | "space" | " ") => {
+                self.settings_keyed();
+                self.toggle_setting(self.cursor, window, cx);
+            }
+            (Screen::Settings, "escape" | "backspace") => self.enter_home(window, cx),
+            (_, "j" | "down") if lists => {
+                self.cursor = (self.cursor + 1).min(len.saturating_sub(1));
+                self.settings_keyed();
+            }
+            (_, "k" | "up") if lists => {
+                self.cursor = self.cursor.saturating_sub(1);
+                self.settings_keyed();
+            }
             (Screen::Datasets, "enter") => {
                 if let Some(d) = tscope_service::datasets::listed(&self.o.data).get(self.cursor) {
                     let name = d.name.clone();
@@ -1230,7 +1253,10 @@ impl AppView {
                     .on_click(cx.listener(|this, _, window, cx| this.enter_stats(window, cx))),
             )
             .child(div().flex_1())
-            .child(item("nav-settings", IconName::Settings, "设置", false, false))
+            .child(
+                item("nav-settings", IconName::Settings, "设置", self.screen == Screen::Settings, true)
+                    .on_click(cx.listener(|this, _, window, cx| this.enter_settings(window, cx))),
+            )
     }
 
     /// The search box, big, as on both pages.
@@ -2393,6 +2419,7 @@ impl Render for AppView {
             Screen::Group => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.group_page(p, cx)),
             Screen::Stats => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.stats_page(p, cx)),
             Screen::Compare => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.compare_page(p)),
+            Screen::Settings => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.settings_page(p, cx)),
             _ => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.home(p, cx)),
         };
         let body = match self.opening.clone() {
@@ -2411,6 +2438,9 @@ impl Render for AppView {
                 }
             }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if this.settings_typing(window, cx) {
+                    return;
+                }
                 if let Some(k) = key_name(&ev.keystroke)
                     && this.press(&k, window, cx)
                 {

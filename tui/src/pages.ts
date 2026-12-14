@@ -47,6 +47,7 @@ const SCREENS: [string, string, string][] = [
   ["sessions", "会话", "s"],
   ["datasets", "数据集", "d"],
   ["stats", "统计", "t"],
+  ["settings", "设置", ","],
 ]
 
 export function draw(frame: Frame, ui: Ui) {
@@ -91,6 +92,9 @@ export function draw(frame: Frame, ui: Ui) {
     case "compare":
       compare(frame, inner, vm, st)
       break
+    case "settings":
+      settings(frame, inner, vm, st)
+      break
     case "reader":
       reader(frame, { x: body.x, y: top.y, columns: body.columns, rows: body.rows + 1 }, ui, st)
       break
@@ -112,6 +116,8 @@ function hints(vm: Json): string {
       return "j/k 移动 · Tab 换页签 · Enter 看这道题的采样 · Backspace 回数据集"
     case "group":
       return "←/→ 或 j/k 选采样 · Enter 打开 · Backspace 回题目表"
+    case "settings":
+      return "j/k 移动 · Enter 改 · Esc 回主页"
     case "stats":
       return vm.editing ? "改查询 · Enter 运行 · Esc 不改了" : "/ 改查询 · w 周 · m 月 · j/k 移动 · Enter 打开"
     case "reader": {
@@ -152,6 +158,37 @@ function wrap(s: string, width: number): string[] {
     out.push(cur)
   }
   return out
+}
+
+/** 设置: the model, and when to show the send box. The key is not typed here. */
+function settings(frame: Frame, r: Rect, vm: Json, st: Styles) {
+  let y = r.y
+  title(frame, r, y++, "设置", st)
+  const m = vm.page?.model
+  if (!m) {
+    put(frame, r.x, y + 1, "找不到配置目录（TSCOPE_CONFIG_DIR）", r.columns, st.muted)
+    return
+  }
+  y++
+  put(frame, r.x, y++, "模型  用你自己的 API key。没打开 LLM 功能时，什么都不会发出去。", r.columns, st.muted)
+  y++
+  const values = [
+    m.enabled ? "开" : "关",
+    m.kind === "anthropic" ? "Anthropic" : "OpenAI 兼容",
+    m.model || "（没填）",
+    m.confirm_first ? "开 · 第一次在一个项目里用时，先给我看发什么、多少钱" : "关",
+  ]
+  vm.page.rows.forEach((name: string, i: number) => {
+    const on = i === vm.cursor
+    put(frame, r.x, y++, `${on ? "›" : " "} ${name}${" ".repeat(Math.max(2, 18 - widthOf(name)))}${values[i]}`, r.columns, on ? st.sel : undefined)
+  })
+  y++
+  put(frame, r.x, y++, `  地址              ${m.base_url}`, r.columns, st.muted)
+  const key = m.key_set || m.key.startsWith("用环境") ? m.key : `${m.key}（在桌面版的设置里填，或 tscope llm key）`
+  put(frame, r.x, y++, `  API key           ${key}`, r.columns, m.ready || !m.enabled ? st.muted : st.bad)
+  if (m.confirmed) put(frame, r.x, y++, `  ${m.confirmed} 个项目勾了“以后不用再问”`, r.columns, st.muted)
+  y++
+  put(frame, r.x, y, m.ready ? "阅读器里按 a 问这条会话，s 让模型写回合摘要。" : "打开并给了 key 之后，阅读器里才有问这条会话。", r.columns, st.muted)
 }
 
 function title(frame: Frame, r: Rect, y: number, s: string, st: Styles) {

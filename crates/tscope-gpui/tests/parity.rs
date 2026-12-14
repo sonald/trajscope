@@ -92,6 +92,7 @@ fn screen_name(s: Screen) -> &'static str {
         Screen::Group => "group",
         Screen::Stats => "stats",
         Screen::Compare => "compare",
+        Screen::Settings => "settings",
     }
 }
 
@@ -119,6 +120,12 @@ fn reader_state(n: &tscope_service::nav::ReaderNav) -> Value {
     })
 }
 
+/// What 设置 shows (both read the same file).
+fn settings_state(config: &Path) -> Value {
+    let v = tscope_service::llm::settings_vm(&tscope_service::llm::Settings::load(config).unwrap());
+    json!({"enabled": v.enabled, "kind": v.kind, "model": v.model, "confirm_first": v.confirm_first, "key": v.key})
+}
+
 fn shell_state(s: &Shell) -> Value {
     let screen = serde_json::to_value(s.screen).unwrap();
     let mut v = json!({"screen": screen});
@@ -135,6 +142,10 @@ fn shell_state(s: &Shell) -> Value {
             v["task"] = json!(s.group.as_ref().map(|g| g.task_id.clone()));
         }
         tscope_service::shell::Screen::Compare => v["compare"] = json!(s.compare.as_ref().map(|c| c.summary())),
+        tscope_service::shell::Screen::Settings => {
+            v["cursor"] = json!(s.cursor);
+            v["settings"] = settings_state(&s.llm.as_ref().unwrap().config);
+        }
         _ => {}
     }
     v
@@ -166,6 +177,10 @@ fn gpui_state(app: &Entity<AppView>, cx: &mut VisualTestContext) -> Value {
             out["task"] = json!(task);
         }
         Screen::Compare => out["compare"] = json!(compare),
+        Screen::Settings => {
+            out["cursor"] = json!(cursor);
+            out["settings"] = settings_state(&root().join("target/parity/data/config"));
+        }
         _ => {}
     }
     out
@@ -256,6 +271,7 @@ fn the_desktop_app_and_the_core_agree(cx: &mut TestAppContext) {
         }
         let g = gpui_state(&app, vcx);
         no_labels();
+        llm_settings(&dir.join("config"), script["llm"].as_bool().unwrap_or(false));
         // The core.
         let mut sh = Shell::new(&dir.join("index"), 0);
         sh.filter = tscope_service::filter::Filter::everything();

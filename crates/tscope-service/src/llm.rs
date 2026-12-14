@@ -153,13 +153,166 @@ impl Settings {
         self.confirm_first && !self.confirmed.iter().any(|c| c == place)
     }
 
-    /// The name the key is kept under: one per kind of service and address.
+    /// The name the key is kept under: one per kind of service and address, so a key given
+    /// for one address is never sent to another.
     pub fn key_name(&self) -> String {
         match self.provider.kind {
-            Kind::Anthropic => "anthropic".into(),
+            Kind::Anthropic if self.provider.base_url == llm::ANTHROPIC_URL => "anthropic".into(),
+            Kind::Anthropic => format!("anthropic:{}", self.provider.base_url),
             Kind::OpenAi => format!("openai:{}", self.provider.base_url),
         }
     }
+
+    /// Send to another service or address from now on. The key and the projects ticked
+    /// "以后不用再问" were for the old one: a key is needed again, and the send box shows
+    /// again everywhere. True when the address changed.
+    pub fn set_provider(&mut self, p: Provider) -> bool {
+        let moved = p.kind != self.provider.kind || p.base_url != self.provider.base_url;
+        if moved {
+            self.key_set = false;
+            self.confirmed.clear();
+        }
+        self.provider = p;
+        moved
+    }
+
+    /// 服务: Anthropic (its own address, the default model) or an OpenAI-compatible one (an
+    /// address to fill in).
+    pub fn use_kind(&mut self, kind: Kind) {
+        if kind == self.provider.kind {
+            return;
+        }
+        self.set_provider(match kind {
+            Kind::Anthropic => Provider::anthropic(llm::DEFAULT_MODEL),
+            Kind::OpenAi => Provider::openai(OPENAI_URL, "", 128_000),
+        });
+    }
+
+    /// 地址.
+    pub fn use_url(&mut self, url: &str) {
+        let url = url.trim().trim_end_matches('/');
+        if url.is_empty() || url == self.provider.base_url {
+            return;
+        }
+        let mut p = self.provider.clone();
+        p.base_url = url.to_string();
+        // Fallbacks are a parameter of the Claude API itself, not of a proxy.
+        p.fallbacks = p.kind == Kind::Anthropic && url == llm::ANTHROPIC_URL && Provider::anthropic(&p.model).fallbacks;
+        self.set_provider(p);
+    }
+
+    /// 默认模型. For Anthropic the known prices come with it.
+    pub fn use_model(&mut self, model: &str) {
+        let model = model.trim();
+        if model.is_empty() {
+            return;
+        }
+        let p = &mut self.provider;
+        match p.kind {
+            Kind::Anthropic => {
+                let mut n = Provider::anthropic(model);
+                n.base_url = p.base_url.clone();
+                n.fallbacks &= n.base_url == llm::ANTHROPIC_URL;
+                *p = n;
+            }
+            Kind::OpenAi => p.model = model.to_string(),
+        }
+    }
+
+    /// The next of [`ANTHROPIC_MODELS`] (a terminal has no menu).
+    pub fn next_model(&mut self) {
+        if self.provider.kind != Kind::Anthropic {
+            return;
+        }
+        let i = ANTHROPIC_MODELS.iter().position(|m| *m == self.provider.model).map_or(0, |i| i + 1);
+        self.use_model(ANTHROPIC_MODELS[i % ANTHROPIC_MODELS.len()]);
+    }
+
+    /// Keep `key` for this service (the keychain, or what `keys` is), and say so here.
+    pub fn set_key(&mut self, keys: &dyn Keys, key: &str) -> Result<()> {
+        let key = key.trim();
+        anyhow::ensure!(!key.is_empty(), "key 是空的");
+        keys.set(&self.key_name(), key)?;
+        self.key_set = true;
+        Ok(())
+    }
+}
+
+/// The settings a keyboard can change, in order (the settings page's rows, 05 M5-6).
+pub const SETTING_ROWS: [&str; 4] = ["LLM 功能", "服务", "默认模型", "发送前先给我看"];
+
+/// Change the setting on row `row` of [`SETTING_ROWS`] and save: on/off, the other service,
+/// the next model, the send box on/off.
+pub fn toggle_setting(config: &Path, row: usize) -> Result<()> {
+    let mut s = Settings::load(config)?;
+    match row {
+        0 => s.enabled = !s.enabled,
+        1 => s.use_kind(match s.provider.kind {
+            Kind::Anthropic => Kind::OpenAi,
+            Kind::OpenAi => Kind::Anthropic,
+        }),
+        2 => s.next_model(),
+        3 => s.confirm_first = !s.confirm_first,
+        _ => return Ok(()),
+    }
+    s.save(config)
+}
+
+/// The Anthropic models offered in 设置 › 模型.
+pub const ANTHROPIC_MODELS: &[&str] = &["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"];
+
+/// Where an OpenAI-compatible service usually listens on this machine (a starting value).
+pub const OPENAI_URL: &str = "http://localhost:8000/v1";
+
+/// 设置 › 模型 and 发送 as drawn.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SettingsVm {
+    pub enabled: bool,
+    /// "anthropic" or "openai".
+    pub kind: Kind,
+    pub base_url: String,
+    pub model: String,
+    /// Models to pick from (Anthropic); empty when the model is typed (OpenAI compatible).
+    pub models: Vec<String>,
+    /// "存在系统钥匙串里" / "用环境变量 TSCOPE_LLM_KEY" / "还没有".
+    pub key: String,
+    pub key_set: bool,
+    pub confirm_first: bool,
+    /// Projects ticked "以后不用再问".
+    pub confirmed: usize,
+    /// The features show in the reader.
+    pub ready: bool,
+}
+
+pub fn settings_vm(s: &Settings) -> SettingsVm {
+    let env = std::env::var("TSCOPE_LLM_KEY").is_ok_and(|k| !k.is_empty());
+    SettingsVm {
+        enabled: s.enabled,
+        kind: s.provider.kind,
+        base_url: s.provider.base_url.clone(),
+        model: s.provider.model.clone(),
+        models: match s.provider.kind {
+            Kind::Anthropic => ANTHROPIC_MODELS.iter().map(|m| m.to_string()).collect(),
+            Kind::OpenAi => Vec::new(),
+        },
+        key: if env {
+            "用环境变量 TSCOPE_LLM_KEY".into()
+        } else if s.key_set {
+            "存在系统钥匙串里".into()
+        } else {
+            "还没有".into()
+        },
+        key_set: s.key_set,
+        confirm_first: s.confirm_first,
+        confirmed: s.confirmed.len(),
+        ready: s.ready(),
+    }
+}
+
+/// 测试连接: "连接正常 · claude-opus-5-5", or what went wrong (never the key).
+pub fn test_connection(s: &Settings, keys: &dyn Keys, http: &dyn Http) -> std::result::Result<String, String> {
+    let key = key(s, keys).map_err(|e| format!("{e:#}"))?;
+    llm::ping(http, &s.provider, &key).map(|m| format!("连接正常 · {m}")).map_err(|e| format!("连不上：{e:#}"))
 }
 
 /// Where keys are kept.

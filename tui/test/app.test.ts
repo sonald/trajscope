@@ -249,3 +249,21 @@ test("asking: nothing goes before the confirm box, then the answer with its grou
     server.close()
   }
 })
+
+test("settings: on, the next model, the send box; the key is not typed here", async () => {
+  const config = join(dir, "config-settings")
+  const a = await start({ config })
+  await a.press(",")
+  assert.equal(a.ui.vm.screen, "settings")
+  assert.match(a.screen(), /LLM 功能\s+关/)
+  assert.match(a.screen(), /API key\s+还没有（在桌面版的设置里填，或 tscope llm key）/)
+  await a.press("enter")
+  assert.match(a.screen(), /LLM 功能\s+开/)
+  await a.press("j", "j", "enter")
+  assert.equal(a.ui.vm.page.model.model, "claude-sonnet-5-5")
+  assert.match(readFileSync(join(config, "llm.toml"), "utf8"), /claude-sonnet-5-5/)
+  await a.press("j", "enter")
+  assert.equal(a.ui.vm.page.model.confirm_first, false)
+  await a.press("escape")
+  assert.equal(a.ui.vm.screen, "home")
+})

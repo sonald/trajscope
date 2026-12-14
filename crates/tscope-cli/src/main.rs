@@ -685,9 +685,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     if price_out.is_some() {
                         p.price_out = price_out;
                     }
-                    st.provider = p;
+                    let moved = st.set_provider(p);
                     st.save(&config)?;
-                    println!("好了");
+                    if moved {
+                        println!("好了。换了服务或地址：key 要重新给（tscope llm key），各个项目发送前会再问一次");
+                    } else {
+                        println!("好了");
+                    }
                 }
                 Some(LlmCmd::Key { delete }) => {
                     if delete {

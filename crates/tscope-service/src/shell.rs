@@ -31,7 +31,12 @@ pub enum Screen {
     Stats,
     /// Two samples side by side (05 M5-3).
     Compare,
+    /// 设置 (05 M5-6): the model and when to show the send box. The key is given in the
+    /// desktop app or with `tscope llm key`, never through here.
+    Settings,
 }
+
+pub use crate::llm::SETTING_ROWS;
 
 pub struct Shell {
     pub data: PathBuf,
@@ -251,6 +256,19 @@ impl Shell {
         }
     }
 
+    pub fn enter_settings(&mut self) {
+        self.screen = Screen::Settings;
+        self.cursor = 0;
+        self.notice = None;
+    }
+
+    /// Change the setting on row `row` of [`SETTING_ROWS`]: on/off, the other service, the
+    /// next model, the send box on/off. Saved at once.
+    pub fn toggle_setting(&mut self, row: usize) {
+        let Some(config) = self.llm.as_ref().map(|e| e.config.clone()) else { return };
+        self.notice = crate::llm::toggle_setting(&config, row).err().map(|e| format!("{e:#}"));
+    }
+
     pub fn enter_stats(&mut self) {
         self.screen = Screen::Stats;
         self.cursor = 0;
@@ -432,6 +450,10 @@ impl Shell {
                     self.enter_stats();
                     return true;
                 }
+                "," => {
+                    self.enter_settings();
+                    return true;
+                }
                 _ => {}
             }
         }
@@ -455,6 +477,14 @@ impl Shell {
         match (self.screen, k) {
             (Screen::Home, "/") => {
                 self.enter_sessions();
+                true
+            }
+            (Screen::Settings, "enter" | "space" | " ") => {
+                self.toggle_setting(self.cursor);
+                true
+            }
+            (Screen::Settings, "escape" | "backspace") => {
+                self.enter_home();
                 true
             }
             (_, "enter") => {
@@ -554,6 +584,7 @@ impl Shell {
             Screen::Tasks => self.tasks.as_ref().map_or(0, |t| t.rows.len()),
             Screen::Group => self.group.as_ref().map_or(0, |g| g.samples.len()),
             Screen::Stats => self.stats.as_ref().map_or(0, |p| p.top.len()),
+            Screen::Settings => SETTING_ROWS.len(),
             Screen::Reader | Screen::Compare => 0,
         }
     }
@@ -606,7 +637,7 @@ impl Shell {
                     self.open(&p);
                 }
             }
-            Screen::Reader | Screen::Compare => {}
+            Screen::Reader | Screen::Compare | Screen::Settings => {}
         }
     }
 
@@ -667,6 +698,13 @@ impl Shell {
             Screen::Compare => {
                 self.compare.as_ref().map_or(Value::Null, |c| serde_json::to_value(c).unwrap_or(Value::Null))
             }
+            Screen::Settings => match &self.llm {
+                Some(env) => {
+                    let s = crate::llm::Settings::load(&env.config).unwrap_or_default();
+                    json!({"rows": SETTING_ROWS, "model": crate::llm::settings_vm(&s)})
+                }
+                None => Value::Null,
+            },
         };
         json!({"screen": self.screen, "cursor": self.cursor, "keyed": self.keyed, "notice": self.notice, "editing": self.editing, "busy": self.busy(), "page": page})
     }

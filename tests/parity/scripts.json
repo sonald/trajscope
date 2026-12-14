@@ -8,5 +8,6 @@
   {"name": "timeline", "steps": [{"keys": ["j", "enter", "4", "n"]}]},
   {"name": "stats", "steps": [{"keys": ["t", "j", "escape"]}]},
   {"name": "labels", "steps": [{"keys": ["j", "enter", "2", "[", "b", "enter", "j", "u", "G"]}]},
+  {"name": "settings", "steps": [{"keys": [",", "enter", "j", "j", "enter", "j", "enter", "k"]}]},
   {"name": "ask", "llm": true, "steps": [{"keys": ["j", "enter", "a"]}, {"type": "哪里出错"}, {"keys": ["enter"]}]}
 ]

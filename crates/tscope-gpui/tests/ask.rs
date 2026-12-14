@@ -139,3 +139,70 @@ fn nothing_without_settings(cx: &mut TestAppContext) {
     });
     assert!(stub.sent.lock().unwrap().is_empty());
 }
+
+/// 设置 › 模型 in the window: on, a key typed and kept (in memory here), 测试连接, another
+/// address (the key is needed again). Nothing typed in a box is taken as a page key.
+#[gpui::test]
+fn the_settings_page(cx: &mut TestAppContext) {
+    use tscope_gpui::AppView;
+    use tscope_gpui::app::{AppOpts, Screen};
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    let keys = Arc::new(MemoryKeys::default());
+    let stub = Arc::new(Stub { seq: 1, sent: Mutex::new(Vec::new()) });
+    let o = AppOpts {
+        theme: Rc::new(Theme::load(&[])),
+        forced_dark: Some(false),
+        home: Some(dir.path().join("home")),
+        config: Some(config.clone()),
+        data: dir.path().join("index"),
+        hold_at: None,
+        tz_offset_min: 0,
+        start_search: None,
+        start_dataset: None,
+        start_open: None,
+        start_task: None,
+        report: None,
+        llm: Some(LlmEnv { config: config.clone(), keys: keys.clone(), http: stub.clone() }),
+    };
+    cx.update(gpui_kit::init);
+    let (app, cx) = cx.add_window_view(|window, cx| AppView::new(o, window, cx));
+    app.update_in(cx, |v, window, cx| v.enter_settings(window, cx));
+    cx.run_until_parked();
+    assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Settings);
+    // Enter on the first row: on.
+    cx.simulate_keystrokes("enter");
+    assert!(Settings::load(&config).unwrap().enabled);
+    // The key, typed into its box: "s" and "h" stay in the box, Enter keeps it.
+    app.update_in(cx, |v, window, cx| v.settings.as_ref().unwrap().key_box().update(cx, |b, cx| b.focus(window, cx)));
+    cx.simulate_input("sk-hidden-42");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Settings);
+    app.read_with(cx, |v, cx| {
+        let ui = v.settings.as_ref().unwrap();
+        assert_eq!(ui.key_box().read(cx).value().as_ref(), "", "the box is emptied");
+        assert_eq!(ui.key_note.as_ref().unwrap().1, "存好了");
+    });
+    let s = Settings::load(&config).unwrap();
+    assert!(s.key_set && s.ready());
+    assert_eq!(keys.get("anthropic").unwrap().as_deref(), Some("sk-hidden-42"));
+    assert!(!std::fs::read_to_string(config.join("llm.toml")).unwrap().contains("sk-hidden"));
+    // 测试连接: one short request.
+    app.update(cx, |v, cx| v.test_connection(cx));
+    cx.run_until_parked();
+    let note = app.read_with(cx, |v, _| v.settings.as_ref().unwrap().test_note.clone());
+    assert_eq!(note, Some((false, "连接正常 · claude-opus-5-5".to_string())));
+    assert_eq!(stub.sent.lock().unwrap().len(), 1);
+    // Another address: the key was for the old one.
+    app.update_in(cx, |v, window, cx| {
+        v.settings.as_ref().unwrap().url_box().update(cx, |b, cx| {
+            b.set_value("https://proxy.example", window, cx);
+            b.focus(window, cx);
+        })
+    });
+    cx.simulate_keystrokes("enter");
+    let s = Settings::load(&config).unwrap();
+    assert_eq!(s.provider.base_url, "https://proxy.example");
+    assert!(!s.key_set && !s.ready());
+}

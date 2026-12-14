@@ -45,6 +45,12 @@ function state(vm: any, rows: any[]): any {
       s.cursor = vm.cursor
       s.task = p.task
       break
+    case "settings": {
+      s.cursor = vm.cursor
+      const m = vm.page.model
+      s.settings = { enabled: m.enabled, kind: m.kind, model: m.model, confirm_first: m.confirm_first, key: m.key }
+      break
+    }
     case "compare": {
       const parts = [`${p.same} 步一样`]
       if (p.changed) parts.push(`${p.changed} 步不同`)
@@ -72,7 +78,7 @@ for (const script of scripts) {
       'enabled = true\nkey_set = true\n\n[provider]\nkind = "anthropic"\nbase_url = "http://127.0.0.1:9"\nmodel = "claude-opus-5-5"\ncontext_tokens = 1000000\nmax_output = 16000\nprice_in = 4.0\nprice_out = 20.0\n',
     )
   }
-  const core = new Rpc(bin, ["--data", index, "--utc-offset", "+00:00", "--config", config], { ...process.env, TSCOPE_LLM_KEY: "parity-made-up" })
+  const core = new Rpc(bin, ["--data", index, "--utc-offset", "+00:00", "--config", config], script.llm ? { ...process.env, TSCOPE_LLM_KEY: "parity-made-up" } : process.env)
   let t: ReturnType<typeof createTestApp>
   const made = createApp(core, () => {
     t?.frame.redraw()

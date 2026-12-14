@@ -272,3 +272,70 @@ fn an_answer_for_a_session_left_is_dropped() {
     assert_eq!(page["ask"]["claims"][0]["text"], "关于 B");
     assert_eq!(page["summaries"]["claims"][0]["text"], "关于 B");
 }
+
+/// 设置: what a keyboard changes, saved at once; another address needs the key again and
+/// shows the send box again everywhere.
+#[test]
+fn settings_screen_and_changing_where_it_sends() {
+    use std::sync::Arc;
+    use tscope_analysis::llm::Kind;
+    use tscope_service::shell::{LlmEnv, Screen, Shell};
+    let dir = tempfile::tempdir().unwrap();
+    let (config, data) = (dir.path().join("config"), dir.path().join("index"));
+    let keys = Arc::new(MemoryKeys::default());
+    let mut sh = Shell::new(&data, 0);
+    sh.llm = Some(LlmEnv { config: config.clone(), keys: keys.clone(), http: Arc::new(Stub::default()) });
+    assert!(sh.key(","));
+    assert_eq!(sh.screen, Screen::Settings);
+    let vm = sh.vm();
+    assert_eq!(vm["page"]["rows"][0], "LLM 功能");
+    assert_eq!(vm["page"]["model"]["enabled"], false);
+    assert_eq!(vm["page"]["model"]["key"], "还没有");
+    // On; still not ready without a key.
+    sh.key("enter");
+    let m = sh.vm()["page"]["model"].clone();
+    assert_eq!((m["enabled"].clone(), m["ready"].clone()), (json!(true), json!(false)));
+    // A key given (the desktop app's field, or tscope llm key), a project ticked.
+    let mut s = Settings::load(&config).unwrap();
+    s.set_key(keys.as_ref(), "sk-test-1").unwrap();
+    s.confirmed.push("/w".into());
+    s.save(&config).unwrap();
+    assert_eq!(sh.vm()["page"]["model"]["key"], "存在系统钥匙串里");
+    assert_eq!(sh.vm()["page"]["model"]["ready"], true);
+    // 测试连接: one short fixed request with the key.
+    let stub = Stub::default();
+    assert_eq!(tscope_service::llm::test_connection(&s, keys.as_ref(), &stub).unwrap(), "连接正常 · claude-opus-5-5");
+    let sent = stub.sent.lock().unwrap()[0].to_string();
+    assert!(sent.contains("只回答 ok") && !sent.contains("sk-test"));
+    // The next model: same address, the key and the ticks stay.
+    sh.key("j");
+    sh.key("j");
+    sh.key("enter");
+    let s = Settings::load(&config).unwrap();
+    assert_eq!(s.provider.model, "claude-sonnet-5-5");
+    assert_eq!(s.provider.price_in, Some(2.0));
+    assert!(s.key_set && s.confirmed.len() == 1);
+    // The other service: the key was for Anthropic, the ticks for sending there.
+    sh.key("k");
+    sh.key("enter");
+    let s = Settings::load(&config).unwrap();
+    assert_eq!(s.provider.kind, Kind::OpenAi);
+    assert!(!s.key_set && s.confirmed.is_empty());
+    assert_eq!(sh.vm()["page"]["model"]["models"], json!([]));
+    // An Anthropic proxy is another address too, with a key of its own, and no fallbacks.
+    let mut s = Settings { key_set: true, confirmed: vec!["/w".into()], ..Settings::default() };
+    assert_eq!(s.key_name(), "anthropic");
+    s.use_url("https://proxy.example/");
+    assert_eq!(s.key_name(), "anthropic:https://proxy.example");
+    assert!(!s.key_set && s.confirmed.is_empty() && !s.provider.fallbacks);
+    s.use_url("https://api.anthropic.com");
+    assert!(s.provider.fallbacks);
+    // 发送前先给我看: off.
+    sh.key("j");
+    sh.key("j");
+    sh.key("enter");
+    assert!(!Settings::load(&config).unwrap().confirm_first);
+    assert!(!sh.vm().to_string().contains("sk-test"));
+    sh.key("escape");
+    assert_eq!(sh.screen, Screen::Home);
+}
