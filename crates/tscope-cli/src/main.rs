@@ -133,6 +133,9 @@ enum Cmd {
         utc_offset: Option<String>,
         #[arg(long)]
         data: Option<PathBuf>,
+        /// The config folder (llm.toml); default `$TSCOPE_CONFIG_DIR` or the usual place.
+        #[arg(long)]
+        config: Option<PathBuf>,
     },
     /// Other steps in the index that used the same tool on the same path as step TURN.STEP.
     Similar {
@@ -851,7 +854,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Cmd::Serve { stdio, utc_offset, data } => {
+        Cmd::Serve { stdio, utc_offset, data, config } => {
             anyhow::ensure!(stdio, "现在只有 --stdio");
             let data = data.or_else(tscope_service::index::default_root).context("找不到索引的目录，用 --data 指定")?;
             let tz = match utc_offset.or_else(|| std::env::var("TSCOPE_UTC_OFFSET").ok()) {
@@ -859,6 +862,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 None => 0,
             };
             let mut shell = tscope_service::shell::Shell::new(&data, tz);
+            if let Some(config) = config.or_else(tscope_service::sources::config_root) {
+                shell.llm = Some(tscope_service::shell::LlmEnv {
+                    config,
+                    keys: std::sync::Arc::new(tscope_service::llm::SystemKeys),
+                    http: std::sync::Arc::new(tscope_analysis::llm::UreqHttp::default()),
+                });
+            }
             tscope_rpc::serve(&mut shell, std::io::stdin().lock(), std::io::stdout().lock())?;
             Ok(ExitCode::SUCCESS)
         }

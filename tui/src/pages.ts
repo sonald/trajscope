@@ -114,11 +114,44 @@ function hints(vm: Json): string {
       return "←/→ 或 j/k 选采样 · Enter 打开 · Backspace 回题目表"
     case "stats":
       return vm.editing ? "改查询 · Enter 运行 · Esc 不改了" : "/ 改查询 · w 周 · m 月 · j/k 移动 · Enter 打开"
-    case "reader":
-      return "j/k 移动 · Enter 展开或看这一步 · [ ] 回合 · n/p 值得看的地方 · 1 概览 2 对话 3 改动 4 时间线 5 原文 · g/b/u 标注"
+    case "reader": {
+      const a = vm.page?.ask
+      if (a) return ASK_HINTS[a.stage] ?? ""
+      const ask = vm.page?.llm ? " · a 问这条会话" : ""
+      return `j/k 移动 · Enter 展开或看这一步 · [ ] 回合 · n/p 值得看的地方 · 1–5 换页 · g/b/u 标注${ask}`
+    }
     default:
       return "j/k 移动 · Enter 打开 · Esc 回主页"
   }
+}
+
+const ASK_HINTS: Record<string, string> = {
+  typing: "打字提问 · Enter 发送前先看一眼 · Esc 关掉",
+  confirm: "Enter 发送 · 空格 这个项目以后不用再问 · Esc 取消",
+  waiting: "正在等模型回答 · Esc 关掉（答案到了会存下来）",
+  answer: "1–9 跳到依据 · a 接着问 · Esc 关掉",
+  failed: "a 重新问 · Esc 关掉",
+}
+
+/** Lines of at most `width` columns. */
+function wrap(s: string, width: number): string[] {
+  const out: string[] = []
+  for (const para of String(s ?? "").split("\n")) {
+    let cur = ""
+    let w = 0
+    for (const ch of para) {
+      const cw = widthOf(ch)
+      if (w + cw > width && cur) {
+        out.push(cur)
+        cur = ""
+        w = 0
+      }
+      cur += ch
+      w += cw
+    }
+    out.push(cur)
+  }
+  return out
 }
 
 function title(frame: Frame, r: Rect, y: number, s: string, st: Styles) {
@@ -357,13 +390,23 @@ function reader(frame: Frame, area: Rect, ui: Ui, st: Styles) {
     const s = p.search
     put(frame, body.x, y++, `/ ${s.query}${s.on ? "▏" : ""}   ${s.hits ? `第 ${s.at ?? "-"} / ${s.hits} 处` : s.query ? "没有找到" : ""}`, body.columns, st.muted)
   }
-  const rest: Rect = { ...body, y, rows: area.y + area.rows - 1 - y }
+  // The ask panel on the right, but for the confirm box, which goes over the page.
+  const a = p.ask
+  const side = a && a.stage !== "confirm" ? Math.max(30, Math.floor(body.columns * 0.4)) : 0
+  const rest: Rect = { ...body, y, columns: body.columns - (side ? side + 3 : 0), rows: area.y + area.rows - 1 - y }
+  page(frame, rest, ui, st)
+  if (side) askPanel(frame, { x: rest.x + rest.columns + 3, y: body.y, columns: side, rows: area.y + area.rows - 1 - body.y }, a, st)
+  if (a?.stage === "confirm") confirmBox(frame, area, a, st)
+}
+
+function page(frame: Frame, rest: Rect, ui: Ui, st: Styles) {
+  const p = ui.vm.page
   switch (p.page) {
     case "convo":
       convo(frame, rest, ui, st)
       break
     case "overview":
-      overview(frame, rest, p.content, st, p.flags ?? [])
+      overview(frame, rest, p.content, st, p.flags ?? [], p)
       break
     case "changes":
     case "timeline":
@@ -411,7 +454,82 @@ function convo(frame: Frame, r: Rect, ui: Ui, st: Styles) {
   if (d.hidden_lines && y < r.y + r.rows) put(frame, x, y++, `… 中间还有 ${d.hidden_lines} 行`, w, st.muted)
 }
 
-function overview(frame: Frame, r: Rect, o: Json, st: Styles, flags: Json[]) {
+/** Where a claim's grounds are, or that it has none. */
+function cites(c: Json): string {
+  return c.cites?.length ? c.cites.map((x: Json) => x.label).join(" · ") : "没有依据"
+}
+
+/** The ask panel: the question, then the model's answer, claim by claim. */
+function askPanel(frame: Frame, r: Rect, a: Json, st: Styles) {
+  let y = r.y
+  const end = r.y + r.rows
+  const more = (n = 1) => y + n <= end
+  put(frame, r.x, y++, a.kind === "summaries" ? "回合摘要" : "问这条会话", r.columns, st.bold)
+  y++
+  if (a.stage === "typing") {
+    for (const l of wrap(`问：${a.draft}▏`, r.columns)) if (more()) put(frame, r.x, y++, l, r.columns)
+    y++
+    if (more()) put(frame, r.x, y++, "先给你看要发什么、多少钱，再发送。", r.columns, st.muted)
+    return
+  }
+  if (a.kind !== "summaries") {
+    put(frame, r.x, y++, "你问", r.columns, st.muted)
+    for (const l of wrap(a.asked, r.columns)) if (more()) put(frame, r.x, y++, l, r.columns)
+    y++
+  }
+  if (a.stage === "waiting") {
+    if (more()) put(frame, r.x, y++, "正在等模型回答……", r.columns, st.muted)
+    return
+  }
+  if (a.stage === "failed") {
+    for (const l of wrap(a.failed ?? "出错了", r.columns)) if (more()) put(frame, r.x, y++, l, r.columns, st.bad)
+    return
+  }
+  if (a.by && more()) put(frame, r.x, y++, a.by, r.columns, st.muted)
+  a.claims.forEach((c: Json, i: number) => {
+    const lines = wrap(c.text, r.columns - 3)
+    lines.forEach((l, j) => {
+      if (more()) put(frame, r.x, y++, `${j === 0 ? String(i + 1).padEnd(2) : "  "} ${l}`, r.columns)
+    })
+    if (more()) put(frame, r.x + 3, y++, cites(c), r.columns - 3, c.cites?.length ? st.accent : st.muted)
+  })
+  if (a.cost && more(2)) {
+    y++
+    put(frame, r.x, y++, a.cost, r.columns, st.muted)
+  }
+}
+
+/** 发送给模型之前: what goes, to whom, how much; nothing goes without Enter. */
+function confirmBox(frame: Frame, area: Rect, a: Json, st: Styles) {
+  const w = Math.min(area.columns - 8, 76)
+  const inner = w - 4
+  const s = a.send ?? { size: "", to: "", parts: [], ok: false }
+  const body: [string, any][] = []
+  if (a.asked && a.kind !== "summaries") {
+    for (const l of wrap(`问题：${a.asked}`, inner)) body.push([l, undefined])
+    body.push(["", undefined])
+  }
+  body.push(["发送这些", st.muted])
+  for (const p of s.parts) for (const l of wrap(`· ${p}`, inner)) body.push([l, undefined])
+  body.push(["", undefined])
+  body.push([`大小  ${s.size}`, undefined])
+  body.push([`发给  ${s.to}`, undefined])
+  body.push(["", undefined])
+  body.push([`[${a.never_again ? "x" : " "}] 这个项目以后不用再问（空格）`, undefined])
+  body.push(["", undefined])
+  body.push(s.ok ? ["Enter 发送 · Esc 取消", st.bold] : ["太大了，放不进，不能发送 · Esc 取消", st.bad])
+  const h = Math.min(area.rows - 2, body.length + 4)
+  const x = area.x + Math.floor((area.columns - w) / 2)
+  const y0 = area.y + Math.max(1, Math.floor((area.rows - h) / 2))
+  for (let i = 0; i < h; i++) {
+    const edge = i === 0 ? `┌${"─".repeat(w - 2)}┐` : i === h - 1 ? `└${"─".repeat(w - 2)}┘` : `│${" ".repeat(w - 2)}│`
+    text(frame, x, y0 + i, edge, st.muted)
+  }
+  put(frame, x + 2, y0 + 1, "发送给模型之前", inner, st.bold)
+  body.slice(0, h - 4).forEach(([l, style], i) => put(frame, x + 2, y0 + 3 + i, l, inner, style))
+}
+
+function overview(frame: Frame, r: Rect, o: Json, st: Styles, flags: Json[], p: Json) {
   if (!o) return
   let y = r.y
   put(frame, r.x, y++, o.result, r.columns, st.bold)
@@ -423,6 +541,19 @@ function overview(frame: Frame, r: Rect, o: Json, st: Styles, flags: Json[]) {
     line(frame, r, y++, `${a.turn}  ${a.text}`, a.outcome, st)
   }
   y++
+  // What a model wrote about the turns, marked as such, each claim with its grounds.
+  const sum = p.summaries
+  if (sum?.claims?.length) {
+    line(frame, r, y++, "模型写的摘要", sum.by, st, st.muted)
+    for (const c of sum.claims) {
+      if (y >= r.y + r.rows - 4) break
+      line(frame, r, y++, c.text, cites(c), st, undefined, c.cites?.length ? st.accent : st.muted)
+    }
+    y++
+  } else if (p.llm && y < r.y + r.rows - 4) {
+    put(frame, r.x, y++, "s 让模型写回合摘要（先给你看发什么、多少钱）", r.columns, st.muted)
+    y++
+  }
   if (o.moments.length) {
     put(frame, r.x, y++, "值得看的地方  n/p", r.columns, st.muted)
     for (const m of o.moments) {

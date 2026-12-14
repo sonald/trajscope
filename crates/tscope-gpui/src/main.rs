@@ -89,6 +89,7 @@ fn run_app(started: std::time::Instant) -> anyhow::Result<()> {
             start_open: std::env::var("TSCOPE_OPEN").ok(),
             start_task: std::env::var("TSCOPE_TASK").ok(),
             report: std::env::var_os("TSCOPE_REPORT").map(|r| (started, PathBuf::from(r))),
+            llm: llm_env(),
         };
         gpui_kit::open_window(opts, cx, move |window, cx| cx.new(|cx| tscope_gpui::AppView::new(o, window, cx)))
             .detach();
@@ -103,6 +104,16 @@ fn run_app(started: std::time::Instant) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The model settings in the config folder, the key in the system keychain, the network:
+/// what 问这条会话 uses (05 M5-6). Nothing is read or sent until asked.
+fn llm_env() -> Option<tscope_service::shell::LlmEnv> {
+    Some(tscope_service::shell::LlmEnv {
+        config: tscope_service::sources::config_root()?,
+        keys: std::sync::Arc::new(tscope_service::llm::SystemKeys),
+        http: std::sync::Arc::new(tscope_analysis::llm::UreqHttp::default()),
+    })
+}
+
 fn main() -> anyhow::Result<()> {
     let started = std::time::Instant::now();
     let Some(arg) = std::env::args().nth(1) else { return run_app(started) };
@@ -112,9 +123,11 @@ fn main() -> anyhow::Result<()> {
     let follow_now = std::env::var("TSCOPE_FOLLOW").as_deref() != Ok("0");
     let tz = std::env::var("TSCOPE_UTC_OFFSET").map(|s| offset_minutes(&s)).unwrap_or_else(|_| local_offset_minutes());
     let mut nav = ReaderNav::new(traj, tscope_service::is_subagent_path(&path), tz);
-    if let Some(data) = tscope_service::index::default_root() {
-        nav.attach_labels(&data);
+    let data = tscope_service::index::default_root();
+    if let Some(data) = &data {
+        nav.attach_labels(data);
     }
+    let llm = data.zip(llm_env());
     let opened = started.elapsed();
     let forced_dark = forced_dark();
     let keys: Vec<String> =
@@ -148,6 +161,9 @@ fn main() -> anyhow::Result<()> {
         gpui_kit::open_window(opts, cx, move |window, cx| {
             cx.new(|cx| {
                 let mut v = ReaderView::new(nav, theme, forced_dark, window, cx);
+                if let Some((data, env)) = llm {
+                    v.set_llm(env, data, cx);
+                }
                 // Measuring scrolls by itself: no jumping to the latest turn then.
                 v.follow(follower, follow_now && measure.is_none(), window, cx);
                 if let Some(q) = &search {

@@ -13,7 +13,31 @@ use serde_json::{Value, json};
 use tscope_gpui::AppView;
 use tscope_gpui::app::{AppOpts, Screen};
 use tscope_gpui::theme::Theme;
-use tscope_service::shell::Shell;
+use tscope_service::shell::{LlmEnv, Shell};
+
+/// The network in the parity scripts: none. A script that would send fails here.
+#[derive(Default)]
+struct NoNet(std::sync::atomic::AtomicBool);
+
+impl tscope_analysis::llm::Http for NoNet {
+    fn post(&self, url: &str, _h: &[(&str, String)], _b: &Value) -> anyhow::Result<(u16, Value)> {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        anyhow::bail!("a parity script tried to send to {url}")
+    }
+}
+
+/// The model settings a script with `"llm": true` runs with: on, a key said to be set (the
+/// terminal app's core gets a made-up one in `TSCOPE_LLM_KEY`, so no keychain is opened),
+/// and an address where nothing listens. Other scripts run with none.
+fn llm_settings(config: &Path, on: bool) {
+    let _ = fs::remove_file(config.join("llm.toml"));
+    if on {
+        let mut s = tscope_service::llm::Settings { enabled: true, key_set: true, ..Default::default() };
+        s.provider.base_url = "http://127.0.0.1:9".into();
+        s.provider.fallbacks = false;
+        s.save(config).unwrap();
+    }
+}
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -86,6 +110,12 @@ fn reader_state(n: &tscope_service::nav::ReaderNav) -> Value {
         // 05 M5-4: what was just marked, and the rows that carry labels.
         "marked": n.marked, "whole": n.trajectory_marks(),
         "marks": n.rows().into_iter().filter(|r| !r.marks.is_empty()).map(|r| json!([r.key, r.marks])).collect::<Vec<_>>(),
+        // 05 M5-6: whether 问这条会话 is there, and the panel (the send box: how much, to whom).
+        "llm": n.llm_ready(),
+        "ask": n.ask_vm().map(|a| json!({
+            "kind": a.kind, "stage": a.stage, "asked": a.asked, "draft": a.draft,
+            "send": a.send.map(|s| json!([s.size, s.to])),
+        })),
     })
 }
 
@@ -170,8 +200,16 @@ fn the_desktop_app_and_the_core_agree(cx: &mut TestAppContext) {
     let out = root().join("target/parity/gpui");
     fs::create_dir_all(&out).unwrap();
     cx.update(gpui_kit::init);
+    let net = std::sync::Arc::new(NoNet::default());
+    let llm = LlmEnv {
+        config: dir.join("config"),
+        keys: std::sync::Arc::new(tscope_service::llm::MemoryKeys::default()),
+        http: net.clone(),
+    };
     for script in &scripts {
         let name = script["name"].as_str().unwrap();
+        llm_settings(&dir.join("config"), script["llm"].as_bool().unwrap_or(false));
+        let _ = fs::remove_file(dir.join("index/llm-cache.ndjson"));
         // The desktop app.
         let o = AppOpts {
             theme: Rc::new(Theme::load(&[])),
@@ -186,6 +224,7 @@ fn the_desktop_app_and_the_core_agree(cx: &mut TestAppContext) {
             start_open: None,
             start_task: None,
             report: None,
+            llm: Some(llm.clone()),
         };
         let (app, vcx) = cx.add_window_view(|window, cx| AppView::new(o, window, cx));
         // Its index is the one prepared: wait for its own pass over the same files.
@@ -220,6 +259,7 @@ fn the_desktop_app_and_the_core_agree(cx: &mut TestAppContext) {
         // The core.
         let mut sh = Shell::new(&dir.join("index"), 0);
         sh.filter = tscope_service::filter::Filter::everything();
+        sh.llm = Some(llm.clone());
         for step in script["steps"].as_array().unwrap() {
             for k in step.get("keys").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
                 sh.key(k);
@@ -228,9 +268,11 @@ fn the_desktop_app_and_the_core_agree(cx: &mut TestAppContext) {
                 sh.type_text(t);
             }
         }
+        sh.settle();
         let s = shell_state(&sh);
         no_labels();
         fs::write(out.join(format!("{name}.json")), serde_json::to_vec_pretty(&g).unwrap()).unwrap();
         assert_eq!(g, s, "{name}: the desktop app (left) and the core (right) differ");
     }
+    assert!(!net.0.load(std::sync::atomic::Ordering::SeqCst), "nothing is sent");
 }

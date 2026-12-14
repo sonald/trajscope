@@ -130,3 +130,145 @@ fn a_result_piece_is_the_output_alone() {
     assert!(results[0].ends_with("出错：File does not exist.") && !results[0].contains("fn b()"), "{results:?}");
     assert!(results[1].ends_with("：fn b() {}"), "{results:?}");
 }
+
+/// 05 M5-6: the ask panel through the shell, as the terminal app drives it. A stand-in
+/// answers; the key is in memory.
+#[test]
+fn asking_in_the_reader() {
+    use std::sync::Arc;
+    use tscope_service::shell::{LlmEnv, Shell};
+    let dir = tempfile::tempdir().unwrap();
+    let (config, data) = (dir.path().join("config"), dir.path().join("index"));
+    let t = session(&dir.path().join("proj"));
+    let keys = Arc::new(MemoryKeys::default());
+    let stub = Arc::new(Stub::default());
+    let mut sh = Shell::new(&data, 0);
+    sh.llm = Some(LlmEnv { config: config.clone(), keys: keys.clone(), http: stub.clone() });
+    // Not set up: nothing shows and `a` is not the reader's.
+    sh.open(std::path::Path::new(&t.path));
+    assert_eq!(sh.vm()["page"]["llm"], false);
+    assert!(!sh.key("a"));
+    // Set up.
+    let s = Settings { enabled: true, key_set: true, ..Settings::default() };
+    s.save(&config).unwrap();
+    keys.set(&s.key_name(), "k").unwrap();
+    sh.open(std::path::Path::new(&t.path));
+    sh.settle();
+    assert_eq!(sh.vm()["page"]["llm"], true);
+    assert!(sh.vm()["page"]["summaries"].is_null(), "nothing asked before");
+    assert!(stub.sent.lock().unwrap().is_empty(), "opening sends nothing");
+    // Typing goes to the box: "bug" labels nothing.
+    assert!(sh.key("a"));
+    sh.type_text("bug");
+    assert!(!tscope_store::labels::Labels::exists(&data));
+    sh.key("backspace");
+    sh.type_text("g 在哪");
+    assert_eq!(sh.vm()["page"]["ask"]["draft"], "bug 在哪");
+    // Enter: first time in this project, the manifest first.
+    sh.key("enter");
+    let ask = sh.vm()["page"]["ask"].clone();
+    assert_eq!(ask["stage"], "confirm");
+    assert!(ask["send"]["summary"].as_str().unwrap().contains("claude-opus-5-5"));
+    assert!(stub.sent.lock().unwrap().is_empty());
+    // Tick "以后不用再问", send.
+    sh.key("x");
+    sh.key("enter");
+    assert_eq!(sh.vm()["page"]["ask"]["stage"], "waiting");
+    sh.settle();
+    let ask = sh.vm()["page"]["ask"].clone();
+    assert_eq!(ask["stage"], "answer");
+    assert_eq!(ask["asked"], "bug 在哪");
+    assert_eq!(ask["by"], "模型写的 · claude-opus-5-5");
+    // Seq 3 is the agent's text in turn 1; seq 2 would be a result: shown as its call's step.
+    assert_eq!(ask["claims"][0]["cites"][0]["seq"], 3);
+    assert!(Settings::load(&config).unwrap().confirmed.contains(&"/w".to_string()));
+    // 1: go to the first claim's grounds, in the conversation.
+    sh.key("1");
+    assert_eq!(sh.vm()["page"]["page"], "convo");
+    // Esc closes; 回合摘要 now goes without asking (this project was ticked), and is kept.
+    sh.key("escape");
+    assert!(sh.vm()["page"]["ask"].is_null());
+    sh.key("s");
+    sh.settle();
+    assert_eq!(sh.vm()["page"]["ask"]["stage"], "answer");
+    assert_eq!(stub.sent.lock().unwrap().len(), 2);
+    // Opened again: the summaries come from the cache, nothing is sent.
+    sh.key("escape");
+    sh.open(std::path::Path::new(&t.path));
+    sh.settle();
+    assert!(sh.vm()["page"]["summaries"]["claims"].is_array());
+    assert_eq!(stub.sent.lock().unwrap().len(), 2);
+    // No key anywhere in what the front end sees.
+    assert!(!sh.vm().to_string().contains("\"k\""));
+}
+
+/// Holds each request until let go, in the order they came; the answer says which session
+/// it was about.
+#[derive(Default)]
+struct Gate {
+    open: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    sent: Mutex<Vec<Value>>,
+}
+
+impl Http for Gate {
+    fn post(&self, _url: &str, _h: &[(&str, String)], body: &Value) -> Result<(u16, Value)> {
+        self.open.lock().unwrap().as_ref().unwrap().recv().ok();
+        self.sent.lock().unwrap().push(body.clone());
+        let which = if body.to_string().contains("别的事") { "关于 B" } else { "关于 A" };
+        let text = json!({"claims": [{"text": which, "seqs": []}]}).to_string();
+        Ok((
+            200,
+            json!({"model": "claude-opus-5-5", "stop_reason": "end_turn", "content": [{"type": "text", "text": text}], "usage": {"input_tokens": 10, "output_tokens": 5}}),
+        ))
+    }
+}
+
+#[test]
+fn an_answer_for_a_session_left_is_dropped() {
+    use std::sync::Arc;
+    use tscope_service::shell::{LlmEnv, Shell};
+    let dir = tempfile::tempdir().unwrap();
+    let (config, data) = (dir.path().join("config"), dir.path().join("index"));
+    let a = session(&dir.path().join("a"));
+    let b = {
+        let mut s = Session::new("e", "/w", START);
+        s.prompt("别的事");
+        s.bash("ls", "List", "x\n", 0);
+        fixtures_gen::write_all(&dir.path().join("b"), &[Fixture { path: "e.jsonl".into(), body: s.finish() }])
+            .unwrap();
+        dir.path().join("b").join("e.jsonl")
+    };
+    let s = Settings { enabled: true, key_set: true, confirmed: vec!["/w".into()], ..Settings::default() };
+    s.save(&config).unwrap();
+    let keys = Arc::new(MemoryKeys::default());
+    keys.set(&s.key_name(), "k").unwrap();
+    let (go, gate) = std::sync::mpsc::channel();
+    let http = Arc::new(Gate::default());
+    *http.open.lock().unwrap() = Some(gate);
+    let mut sh = Shell::new(&data, 0);
+    sh.llm = Some(LlmEnv { config, keys, http: http.clone() });
+    // Summaries asked for in A (no box: this project was ticked), still on their way…
+    sh.open(std::path::Path::new(&a.path));
+    sh.settle();
+    sh.key("s");
+    assert_eq!(sh.vm()["page"]["ask"]["stage"], "waiting");
+    // …when B is opened and asked the same. A's answer comes back first: B shows none of it.
+    sh.open(&b);
+    sh.key("s");
+    go.send(()).unwrap();
+    while http.sent.lock().unwrap().is_empty() {
+        std::thread::yield_now();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    sh.poll();
+    let page = &sh.vm()["page"];
+    assert_eq!(page["ask"]["stage"], "waiting", "{page}");
+    assert!(page["summaries"].is_null(), "{page}");
+    // Then B's own.
+    go.send(()).unwrap();
+    sh.settle();
+    let page = &sh.vm()["page"];
+    assert_eq!(page["ask"]["stage"], "answer");
+    assert_eq!(page["ask"]["claims"][0]["text"], "关于 B");
+    assert_eq!(page["summaries"]["claims"][0]["text"], "关于 B");
+}

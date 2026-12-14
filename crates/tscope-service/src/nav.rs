@@ -232,6 +232,18 @@ pub struct ReaderNav {
     labels: std::cell::RefCell<Option<tscope_store::labels::Labels>>,
     /// What the last mark did, for the status line: "标了 通过", "去掉 通过".
     pub marked: Option<String>,
+    /// The LLM features, when they are on (05 M5-6).
+    llm: Option<crate::ask::LlmCtx>,
+    /// 问这条会话 / 回合摘要, while open.
+    pub ask: Option<crate::ask::AskPanel>,
+    /// Turn summaries the model wrote (asked for now or before), for the 概览.
+    pub summaries: Option<tscope_analysis::llm::Answer>,
+    /// A request for the front end to run, and the one whose answer is awaited.
+    work: Option<crate::ask::Work>,
+    /// Ids are unique in the process: an answer for another reader (a session left while
+    /// its request ran) is dropped, not shown here.
+    awaited: Option<u64>,
+    looking: Option<u64>,
 }
 
 impl ReaderNav {
@@ -272,6 +284,12 @@ impl ReaderNav {
             labels_dir: None,
             labels: Default::default(),
             marked: None,
+            llm: None,
+            ask: None,
+            summaries: None,
+            work: None,
+            awaited: None,
+            looking: None,
         };
         if nav.traj.harness == tscope_model::Harness::Dataset {
             nav.siblings = crate::sample::siblings(Path::new(&nav.traj.path));
@@ -303,9 +321,13 @@ impl ReaderNav {
         let (page, tz) = (self.page, self.opts.tz_offset_min);
         let siblings = std::mem::take(&mut self.siblings);
         let labels = (self.labels_dir.take(), self.labels.take());
+        let llm = self.llm.take();
         *self = ReaderNav::new(t, false, tz);
         self.siblings = siblings;
         (self.labels_dir, self.labels) = (labels.0, labels.1.into());
+        if let Some(ctx) = llm {
+            self.attach_llm(ctx);
+        }
         self.page = page;
         true
     }
@@ -709,6 +731,30 @@ impl ReaderNav {
     /// Handle a key by its name. Returns false for keys the reader does not use.
     pub fn key(&mut self, key: &str) -> bool {
         self.marked = None;
+        // The panel's box and buttons take the keys first (before search, the keymap and
+        // the codebook): typing "bug" types, it does not label.
+        // The send box is modal; otherwise keys the panel does not use move the reader, so
+        // the conversation can be read beside the answer.
+        if self.ask.is_some() {
+            if self.ask_key(key) {
+                return true;
+            }
+            if self.ask.as_ref().is_some_and(|p| p.stage == crate::ask::Stage::Confirm) {
+                return false;
+            }
+        } else if self.llm_ready() && !self.searching && !self.copy_menu {
+            match key {
+                "a" => {
+                    self.ask = Some(crate::ask::AskPanel::typing());
+                    return true;
+                }
+                "s" => {
+                    self.ask_summaries();
+                    return true;
+                }
+                _ => {}
+            }
+        }
         if self.searching {
             // Typing goes to the search box; only Esc and Enter are the reader's.
             match key {
@@ -744,6 +790,261 @@ impl ReaderNav {
             }
             None => self.mark(key),
         }
+    }
+
+    /// Offer 问这条会话 and 回合摘要 (05 M5-6); call only when [`crate::llm::Settings::ready`].
+    /// Queues a look in the cache for the turn summaries asked for before.
+    pub fn attach_llm(&mut self, ctx: crate::ask::LlmCtx) {
+        self.llm = Some(ctx);
+        self.queue(crate::ask::WorkKind::Lookup, crate::ask::AskKind::Summaries, crate::ask::summaries_job());
+    }
+
+    /// The model features are on for this reader: set up, and in the session itself (not
+    /// inside a subagent, whose events are numbered on their own).
+    pub fn llm_ready(&self) -> bool {
+        self.llm.is_some() && self.depth() == 0
+    }
+
+    fn queue(&mut self, kind: crate::ask::WorkKind, ask: crate::ask::AskKind, job: tscope_analysis::llm::Job) {
+        let Some(ctx) = &self.llm else { return };
+        let id = crate::ask::next_work_id();
+        self.work = Some(crate::ask::Work::new(id, kind, ask, ctx, &self.traj, job));
+        match kind {
+            crate::ask::WorkKind::Send => self.awaited = Some(id),
+            crate::ask::WorkKind::Lookup => self.looking = Some(id),
+        }
+    }
+
+    /// The request the front end should run now, once.
+    pub fn take_work(&mut self) -> Option<crate::ask::Work> {
+        self.work.take()
+    }
+
+    /// A request came back.
+    pub fn work_done(&mut self, d: crate::ask::Done) {
+        use crate::ask::{AskKind, Stage, WorkKind};
+        if d.kind == WorkKind::Lookup {
+            if self.looking != Some(d.id) {
+                return;
+            }
+            self.looking = None;
+            if let Ok(Some(a)) = d.result {
+                self.summaries.get_or_insert(a);
+            }
+            return;
+        }
+        if self.awaited != Some(d.id) {
+            return; // closed while it was on its way
+        }
+        self.awaited = None;
+        if d.ask == AskKind::Summaries
+            && let Ok(Some(a)) = &d.result
+        {
+            self.summaries = Some(a.clone());
+        }
+        if let Some(p) = &mut self.ask {
+            match d.result {
+                Ok(a) => {
+                    p.answer = a;
+                    p.stage = Stage::Answer;
+                }
+                Err(e) => {
+                    p.failed = Some(e);
+                    p.stage = Stage::Failed;
+                }
+            }
+        }
+    }
+
+    /// The panel's box holds this (a front end with a text box of its own).
+    pub fn set_ask_draft(&mut self, text: &str) {
+        if let Some(p) = &mut self.ask
+            && p.stage == crate::ask::Stage::Typing
+        {
+            p.draft = text.to_string();
+        }
+    }
+
+    /// Text typed into the panel's box.
+    pub fn ask_type(&mut self, text: &str) {
+        if let Some(p) = &mut self.ask
+            && p.stage == crate::ask::Stage::Typing
+        {
+            p.draft.push_str(text);
+        }
+    }
+
+    /// The box has the keys (front ends send typed text, not keys).
+    pub fn ask_typing(&self) -> bool {
+        self.ask.as_ref().is_some_and(|p| p.stage == crate::ask::Stage::Typing)
+    }
+
+    fn ask_summaries(&mut self) {
+        let mut p = crate::ask::AskPanel::typing();
+        p.kind = crate::ask::AskKind::Summaries;
+        p.asked = crate::ask::SUMMARIES_ASKED.into();
+        self.ask = Some(p);
+        self.submit(crate::ask::summaries_job());
+    }
+
+    /// Send `job`, or show what it would send first.
+    fn submit(&mut self, job: tscope_analysis::llm::Job) {
+        use crate::ask::Stage;
+        let Some(ctx) = &self.llm else { return };
+        let place = crate::llm::place_of(&self.traj);
+        let confirm = ctx.settings.must_confirm(&place);
+        let manifest =
+            tscope_analysis::llm::plan(&ctx.settings.provider, &job, &crate::llm::pieces(&self.traj)).manifest;
+        let too_big = !manifest.too_big.is_empty();
+        if let Some(p) = &mut self.ask {
+            p.manifest = Some(manifest);
+            if confirm || too_big {
+                p.stage = Stage::Confirm;
+                return;
+            }
+            p.stage = Stage::Waiting;
+        }
+        let kind = self.ask.as_ref().map_or(crate::ask::AskKind::Question, |p| p.kind);
+        self.queue(crate::ask::WorkKind::Send, kind, job);
+    }
+
+    fn job_of(&self) -> tscope_analysis::llm::Job {
+        match self.ask.as_ref() {
+            Some(p) if p.kind == crate::ask::AskKind::Summaries => crate::ask::summaries_job(),
+            Some(p) => crate::llm::ask_job(&p.asked),
+            None => crate::llm::ask_job(""),
+        }
+    }
+
+    fn ask_key(&mut self, key: &str) -> bool {
+        use crate::ask::{AskKind, Stage};
+        let Some(p) = &mut self.ask else { return false };
+        match (p.stage, key) {
+            (_, "escape") if p.stage != Stage::Confirm => {
+                self.ask = None;
+                self.awaited = None;
+            }
+            (Stage::Typing, "backspace") => {
+                p.draft.pop();
+            }
+            (Stage::Typing, "enter") => {
+                let q = p.draft.trim().to_string();
+                if !q.is_empty() {
+                    p.asked = q;
+                    p.draft.clear();
+                    p.answer = None;
+                    p.failed = None;
+                    let job = self.job_of();
+                    self.submit(job);
+                }
+            }
+            (Stage::Typing, _) => return false,
+            (Stage::Confirm, "enter" | "y") => {
+                if p.manifest.as_ref().is_some_and(|m| !m.too_big.is_empty()) {
+                    return true;
+                }
+                let never_again = p.never_again;
+                p.stage = Stage::Waiting;
+                let kind = p.kind;
+                if never_again && let Some(ctx) = &mut self.llm {
+                    let place = crate::llm::place_of(&self.traj);
+                    if !ctx.settings.confirmed.contains(&place) {
+                        ctx.settings.confirmed.push(place);
+                        // Kept for next time; the send goes ahead even if the file cannot be written.
+                        let mut saved =
+                            crate::llm::Settings::load(&ctx.config).unwrap_or_else(|_| ctx.settings.clone());
+                        saved.confirmed = ctx.settings.confirmed.clone();
+                        let _ = saved.save(&ctx.config);
+                    }
+                }
+                let job = self.job_of();
+                self.queue(crate::ask::WorkKind::Send, kind, job);
+            }
+            (Stage::Confirm, "escape" | "n") => {
+                if p.kind == AskKind::Summaries {
+                    self.ask = None;
+                } else {
+                    p.draft = p.asked.clone();
+                    p.stage = Stage::Typing;
+                }
+            }
+            (Stage::Confirm, "space" | " " | "x") => p.never_again = !p.never_again,
+            (Stage::Answer | Stage::Failed, "a" | "enter") => {
+                *p = crate::ask::AskPanel::typing();
+            }
+            (Stage::Answer, k) if k.len() == 1 && k.chars().all(|c| c.is_ascii_digit()) && k != "0" => {
+                let i: usize = k.parse().unwrap_or(1);
+                let seq = p.answer.as_ref().and_then(|a| a.claims.get(i - 1)).and_then(|c| c.seqs.first().copied());
+                if let Some(seq) = seq {
+                    self.show_page(Page::Convo);
+                    self.go_to_seq(seq);
+                }
+            }
+            (Stage::Waiting | Stage::Answer | Stage::Failed | Stage::Confirm, _) => return false,
+        }
+        true
+    }
+
+    /// Where an answer's grounds are: `回合.步` for a step, the turn for its message.
+    pub fn cite_label(&self, seq: u32) -> String {
+        for t in &self.model.turns {
+            if t.prompt_seq == Some(seq) {
+                return format!("第 {} 回合", t.index);
+            }
+            for s in crate::reader::steps_in(t) {
+                if s.seq == seq {
+                    return format!("{}.{}", t.index, s.n);
+                }
+            }
+        }
+        // A result: the step of its call.
+        if let Some(tscope_model::EventKind::ToolResult { call_seq }) = self.traj.event(seq).map(|e| &e.kind)
+            && *call_seq != seq
+        {
+            return self.cite_label(*call_seq);
+        }
+        // Anything else (the agent's text, its thinking): the turn it is in.
+        match self.model.turns.iter().rfind(|t| t.prompt_seq.is_some_and(|p| p <= seq)) {
+            Some(t) => format!("第 {} 回合", t.index),
+            None => format!("#{seq}"),
+        }
+    }
+
+    fn claims_vm(&self, a: &tscope_analysis::llm::Answer) -> Vec<crate::ask::ClaimVm> {
+        a.claims
+            .iter()
+            .map(|c| crate::ask::ClaimVm {
+                text: c.text.clone(),
+                cites: c.seqs.iter().map(|&s| crate::ask::CiteVm { seq: s, label: self.cite_label(s) }).collect(),
+            })
+            .collect()
+    }
+
+    /// The panel as drawn, when open.
+    pub fn ask_vm(&self) -> Option<crate::ask::AskVm> {
+        let p = self.ask.as_ref()?;
+        let a = p.answer.as_ref();
+        Some(crate::ask::AskVm {
+            kind: p.kind,
+            stage: p.stage,
+            draft: p.draft.clone(),
+            asked: p.asked.clone(),
+            send: p.manifest.as_ref().filter(|_| p.stage == crate::ask::Stage::Confirm).map(crate::ask::send_vm),
+            never_again: p.never_again,
+            by: a.map(|a| format!("模型写的 · {}", a.model)),
+            claims: a.map(|a| self.claims_vm(a)).unwrap_or_default(),
+            cost: a.map(crate::ask::cost_text),
+            failed: p.failed.clone(),
+        })
+    }
+
+    /// The turn summaries for the 概览, when there are any: the model that wrote them, and the claims.
+    pub fn summaries_vm(&self) -> Option<(String, Vec<crate::ask::ClaimVm>)> {
+        if self.depth() > 0 {
+            return None;
+        }
+        let a = self.summaries.as_ref()?;
+        Some((a.model.clone(), self.claims_vm(a)))
     }
 
     /// Keep labels in `labels.db` of the index at `data` (05 M5-4). Without it the codebook
@@ -1138,6 +1439,9 @@ impl ReaderNav {
             entered: format!("子代理 {title}"),
         };
         self.history.push(Place::Up(Box::new(up)));
+        // The panel is about the session's own events: closed, and an answer on its way dropped.
+        self.ask = None;
+        self.awaited = None;
         self.output_more = (None, 0);
         self.copy_menu = false;
         self.clear_search();

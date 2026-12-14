@@ -2,7 +2,9 @@
 // driven by key scripts with no terminal (createTestApp). Synthetic sessions only.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { copyFileSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs"
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs"
+import { createServer } from "node:http"
+import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, before, test } from "node:test"
@@ -51,8 +53,10 @@ before(() => {
 let open: { core: Rpc; t: ReturnType<typeof createTestApp>; idle: () => Promise<void> }[] = []
 after(() => open.forEach((o) => o.core.close()))
 
-async function start() {
-  const core = new Rpc(bin, ["--data", index, "--utc-offset", "+00:00"])
+// Settings come from a folder of the test's own (none there: no model), never the user's.
+async function start(opts: { config?: string; env?: NodeJS.ProcessEnv } = {}) {
+  const config = opts.config ?? join(dir, "config")
+  const core = new Rpc(bin, ["--data", index, "--utc-offset", "+00:00", "--config", config], opts.env)
   let t: ReturnType<typeof createTestApp>
   const draw = () => {
     t?.frame.redraw()
@@ -60,7 +64,7 @@ async function start() {
   }
   const made = createApp(core, draw)
   t = createTestApp({ ...made.app, columns: 120, rows: 40 })
-  const o = { core, t, idle: made.idle }
+  const o = { core: { close: () => (made.stop(), core.close()) } as Rpc, t, idle: made.idle }
   open.push(o)
   await made.idle()
   draw()
@@ -107,6 +111,11 @@ test("the reader: overview, conversation, a step's detail", async () => {
   assert.equal(a.ui.vm.screen, "reader")
   assert.equal(a.ui.vm.page.page, "overview")
   assert.match(a.screen(), /你问了什么/)
+  // No model set up: nothing of 问这条会话 shows, and a and s do nothing.
+  assert.equal(a.ui.vm.page.llm, false)
+  assert.doesNotMatch(a.screen(), /问这条会话|模型写的|回合摘要/)
+  await a.press("a", "s")
+  assert.equal(a.ui.vm.page.ask, null)
   await a.press("2")
   assert.equal(a.ui.vm.page.page, "convo")
   assert.ok(a.ui.rows.length > 0)
@@ -171,4 +180,72 @@ test("labels: a codebook key marks the focused row, the list shows it", async ()
   await a.press("b")
   assert.equal(a.ui.vm.page.marked, "去掉 失败")
   assert.doesNotMatch(a.screen(), /\[失败\]/)
+})
+
+test("asking: nothing goes before the confirm box, then the answer with its grounds", async () => {
+  // A made-up model service on this machine: it answers every request with two claims.
+  const bodies: string[] = []
+  const server = createServer((req, res) => {
+    let body = ""
+    req.on("data", (c) => (body += c))
+    req.on("end", () => {
+      bodies.push(body)
+      const text = JSON.stringify({ claims: [{ text: "解析器在空行处出错", seqs: [2] }, { text: "没有跑测试", seqs: [] }] })
+      res.setHeader("content-type", "application/json")
+      res.end(JSON.stringify({ model: "claude-opus-5-5", stop_reason: "end_turn", content: [{ type: "text", text }], usage: { input_tokens: 100, output_tokens: 20 } }))
+    })
+  })
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r))
+  const port = (server.address() as AddressInfo).port
+  const config = join(dir, "config-ask")
+  mkdirSync(config, { recursive: true })
+  writeFileSync(
+    join(config, "llm.toml"),
+    `enabled = true\n\n[provider]\nkind = "anthropic"\nbase_url = "http://127.0.0.1:${port}"\nmodel = "claude-opus-5-5"\ncontext_tokens = 1000000\nmax_output = 16000\nprice_in = 4.0\nprice_out = 20.0\n`,
+  )
+  try {
+    const a = await start({ config, env: { ...process.env, TSCOPE_LLM_KEY: "fake-key" } })
+    await a.press("j", "j", "enter")
+    assert.equal(a.ui.vm.page.llm, true)
+    assert.match(a.screen(), /a 问这条会话/)
+    assert.match(a.screen(), /s 让模型写回合摘要/)
+    await a.press("a")
+    assert.equal(a.ui.vm.page.ask.stage, "typing")
+    await a.type("哪里出错了")
+    assert.match(a.screen(), /问：哪里出错了/)
+    await a.press("enter")
+    // The confirm box: what, to whom, how much. Nothing sent yet.
+    assert.equal(a.ui.vm.page.ask.stage, "confirm")
+    assert.match(a.screen(), /发送给模型之前/)
+    assert.match(a.screen(), /claude-opus-5-5/)
+    assert.match(a.screen(), /\[ \] 这个项目以后不用再问/)
+    assert.equal(bodies.length, 0)
+    await a.press("space")
+    assert.match(a.screen(), /\[x\] 这个项目以后不用再问/)
+    await a.press("enter")
+    assert.equal(a.ui.vm.page.ask.stage, "answer", a.screen())
+    assert.equal(bodies.length, 1)
+    assert.match(bodies[0], /哪里出错了/)
+    assert.match(a.screen(), /模型写的 · claude-opus-5-5/)
+    assert.match(a.screen(), /解析器在空行处出错/)
+    assert.match(a.screen(), /没有依据/)
+    // 1 goes to the first claim's grounds in the conversation.
+    await a.press("1")
+    assert.equal(a.ui.vm.page.page, "convo")
+    await a.press("escape", "1")
+    assert.equal(a.ui.vm.page.ask, null)
+    // This project needs no box any more: the turn summaries go straight away.
+    await a.press("s")
+    assert.equal(a.ui.vm.page.ask.stage, "answer", a.screen())
+    assert.equal(bodies.length, 2)
+    await a.press("escape")
+    assert.match(a.screen(), /模型写的摘要/)
+    // The key is in none of what was kept.
+    const kept = readFileSync(join(config, "llm.toml"), "utf8") + readFileSync(join(index, "llm-cache.ndjson"), "utf8")
+    assert.match(kept, /confirmed/)
+    assert.doesNotMatch(kept, /fake-key/)
+    assert.doesNotMatch(JSON.stringify(a.ui.vm), /fake-key/)
+  } finally {
+    server.close()
+  }
 })

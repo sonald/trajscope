@@ -33,6 +33,8 @@ pub fn handle(shell: &mut Shell, req: &Value) -> Value {
     let Some(method) = req.get("method").and_then(Value::as_str) else {
         return error(&id, -32600, "不是 JSON-RPC 请求：没有 method");
     };
+    // Answers that came back from requests running on their own (05 M5-6).
+    shell.poll();
     let p = req.get("params").cloned().unwrap_or(Value::Null);
     let s = |k: &str| p.get(k).and_then(Value::as_str).map(str::to_string);
     let n = |k: &str, d: u64| p.get(k).and_then(Value::as_u64).unwrap_or(d) as usize;

@@ -8961,6 +8961,7 @@ dependencies = [
  "libc",
  "serde_json",
  "tempfile",
+ "tscope-analysis",
  "tscope-model",
  "tscope-service",
 ]

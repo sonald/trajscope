@@ -187,11 +187,36 @@ pub struct Manifest {
 impl Manifest {
     /// For the confirm box: "发给 api.anthropic.com 的 claude-opus-5-5：2 次请求，约 12,300 token，最多 $0.21".
     pub fn summary(&self) -> String {
-        let host = self.service.split("://").nth(1).unwrap_or(&self.service).split('/').next().unwrap_or("");
         let calls = self.chunks.len() + usize::from(self.combine);
         let cost = self.cost_max.map_or("价格未知".to_string(), |c| format!("最多 ${c:.2}"));
-        format!("发给 {host} 的 {}：{calls} 次请求，约 {} token（估计），{cost}", self.model, self.tokens_in)
+        format!("发给 {} 的 {}：{calls} 次请求，约 {} token（估计），{cost}", self.host(), self.model, self.tokens_in)
     }
+
+    /// The service's host: `api.anthropic.com`.
+    pub fn host(&self) -> &str {
+        self.service.split("://").nth(1).unwrap_or(&self.service).split('/').next().unwrap_or("")
+    }
+
+    /// 大小 in the confirm box: "约 12,300 token · 2 次请求 · 最多 $0.21".
+    pub fn size(&self) -> String {
+        let calls = self.chunks.len() + usize::from(self.combine);
+        let cost = self.cost_max.map_or("价格未知".to_string(), |c| format!("最多 ${c:.2}"));
+        let calls = if calls > 1 { format!(" · {calls} 次请求") } else { String::new() };
+        format!("约 {} token{calls} · {cost}", thousands(self.tokens_in))
+    }
+}
+
+/// 26700 → "26,700".
+pub fn thousands(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 pub struct Plan {
@@ -573,6 +598,13 @@ impl Cache {
             _ => Ok(()),
         }
     }
+}
+
+/// The cached answer to `job` over `pieces`, if there is one. Never sends anything.
+pub fn lookup(p: &Provider, job: &Job, pieces: &[Piece], cache: &Cache) -> Option<Answer> {
+    let Plan { texts, .. } = plan(p, job, pieces);
+    let hash = payload_hash(job, &texts);
+    cache.get(&hash, &p.model, &job.prompt_version).map(|a| Answer { cached: true, ..a.clone() })
 }
 
 /// Answer `job` over `pieces`: from the cache when the same thing was asked of the same model

@@ -19,6 +19,8 @@ use gpui_kit::component::input::{Input, InputState};
 
 use crate::theme::{Palette, Theme};
 
+mod ask;
+
 pub struct ReaderView {
     pub nav: ReaderNav,
     focus: FocusHandle,
@@ -57,6 +59,10 @@ pub struct ReaderView {
     /// The list is in tail mode: it stays at the bottom as rows are added.
     tail: bool,
     live: bool,
+    /// The model settings and the index folder, when 问这条会话 is set up (05 M5-6).
+    llm: Option<(tscope_service::shell::LlmEnv, PathBuf)>,
+    /// The ask panel's box (an input component, for input methods).
+    ask_input: Entity<InputState>,
     /// Where the back key and the 「‹ 主页」 link go when there is nothing to go back to in
     /// the reader (the app shell sets it; a reader opened on its own has none).
     on_back: Option<BackFn>,
@@ -173,6 +179,16 @@ impl ReaderView {
             _ => {}
         })
         .detach();
+        let ask_input = cx.new(|cx| InputState::new(window, cx).placeholder("问这条会话里的事"));
+        cx.subscribe_in(&ask_input, window, |this, input, ev: &InputEvent, window, cx| match ev {
+            InputEvent::Change => {
+                let q = input.read(cx).value().to_string();
+                this.nav.set_ask_draft(&q);
+            }
+            InputEvent::PressEnter { .. } => this.submit_ask(window, cx),
+            _ => {}
+        })
+        .detach();
         let mut v = ReaderView {
             nav,
             focus,
@@ -200,6 +216,8 @@ impl ReaderView {
             poll_task: None,
             tail: false,
             live: false,
+            llm: None,
+            ask_input,
             on_back: None,
         };
         v.cache();
@@ -355,6 +373,7 @@ impl ReaderView {
             self.refresh();
             self.sync_tail();
             self.flush_copy(cx);
+            self.pump(cx);
             cx.notify();
         }
         used
@@ -543,7 +562,11 @@ impl ReaderView {
                 let tz = self.nav.opts.tz_offset_min;
                 let mut nav = ReaderNav::new(traj, tscope_service::is_subagent_path(path), tz);
                 nav.carry_labels(&mut self.nav);
+                if let Some((env, data)) = &self.llm {
+                    env.attach(&mut nav, data);
+                }
                 self.nav = nav;
+                self.pump(cx);
                 self.notice = None;
                 self.depth = 0;
                 self.scrolls.clear();
@@ -656,6 +679,7 @@ impl ReaderView {
         let m = &self.nav.model;
         let trail = self.nav.trail();
         let badge = self.live.then(|| self.live_badge(p, cx));
+        let ask = self.ask_button(p, cx);
         let tab = |name: &'static str, page: Page| {
             let on = self.nav.page == page;
             div()
@@ -725,6 +749,7 @@ impl ReaderView {
                     ),
             )
             .children(badge)
+            .children(ask)
             .child(
                 div()
                     .h_full()
@@ -1660,6 +1685,7 @@ impl ReaderView {
             .flex_col()
             .gap(px(32.))
             .child(section(label("你问了什么".into()), asks, "没有你的提问"))
+            .children(self.summaries_section(p, cx))
             .child(section(
                 div()
                     .flex()
@@ -1841,7 +1867,7 @@ impl ReaderView {
     }
 
     fn help(&self, p: Palette) -> Div {
-        let keys = [
+        let mut keys = [
             ("j k / ↑ ↓", "上下移动"),
             ("Enter", "展开段 / 看详情 / 进入子代理"),
             ("Esc", "关闭详情"),
@@ -1855,7 +1881,12 @@ impl ReaderView {
             ("g b u", "标注 通过 / 失败 / 首个失败；大写标整条"),
             ("/", "在这条会话里搜索；Enter 跳到第一处，Esc 清空"),
             ("?", "帮助"),
-        ];
+        ]
+        .to_vec();
+        if self.nav.llm_ready() {
+            keys.insert(keys.len() - 1, ("a", "问这条会话（发送前先给你看发什么）"));
+            keys.insert(keys.len() - 1, ("s", "让模型写回合摘要"));
+        }
         let mut card = div()
             .w(px(440.))
             .bg(p.card)
@@ -2059,10 +2090,14 @@ impl Render for ReaderView {
         }
         let p = self.theme.palette(self.dark);
         let t = self.theme.clone();
-        let body = match self.nav.page {
+        // 问这条会话 takes the right side, where a step's detail goes (board Ask-answer).
+        let mut panel = self.ask_panel(p, cx);
+        let mut body = match self.nav.page {
             Page::Convo => {
                 let mut b = div().flex_1().flex().min_h_0().child(self.outline(p, cx)).child(self.convo(p, cx));
-                if let Some(d) = self.detail(p, cx) {
+                if let Some(a) = panel.take() {
+                    b = b.child(a);
+                } else if let Some(d) = self.detail(p, cx) {
                     b = b.child(d);
                 }
                 b
@@ -2076,6 +2111,9 @@ impl Render for ReaderView {
                 div().flex_1().flex().min_h_0().child(self.outline(p, cx)).child(self.timeline_page(p, cx))
             }
         };
+        if let Some(a) = panel {
+            body = body.child(a);
+        }
         div()
             .id("reader")
             .key_context("Reader")
@@ -2089,9 +2127,14 @@ impl Render for ReaderView {
                     this.end_search("escape", window, cx);
                     cx.stop_propagation();
                 }
+                // The ask box likewise: Esc closes the panel, the rest is typed.
+                if this.ask_focused(window, cx) && key_name(&ev.keystroke).as_deref() == Some("escape") {
+                    this.close_ask(window, cx);
+                    cx.stop_propagation();
+                }
             }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                if this.nav.searching {
+                if this.nav.searching || this.ask_focused(window, cx) {
                     return;
                 }
                 if let Some(k) = key_name(&ev.keystroke)
@@ -2110,6 +2153,9 @@ impl Render for ReaderView {
                     cx.stop_propagation();
                     if this.nav.searching {
                         this.start_search(window, cx);
+                    }
+                    if this.nav.ask_typing() {
+                        this.start_ask(window, cx);
                     }
                 }
             }))
@@ -2153,6 +2199,7 @@ impl Render for ReaderView {
             }))
             .child(body)
             .when(self.nav.help, |d| d.child(self.help(p)))
+            .children(self.send_box(p, cx))
     }
 }
 

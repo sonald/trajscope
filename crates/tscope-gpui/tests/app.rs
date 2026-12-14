@@ -37,6 +37,7 @@ fn opts(root: &Path) -> AppOpts {
         start_open: None,
         start_task: None,
         report: None,
+        llm: None,
     }
 }
 

@@ -68,6 +68,32 @@ pub struct Shell {
     pub stats: Option<crate::stats::Page>,
     // 阅读器
     pub reader: Option<ReaderNav>,
+    /// The LLM features' surroundings (config folder, keychain, network), when the front end
+    /// offers them; without it nothing LLM shows.
+    pub llm: Option<LlmEnv>,
+    /// Requests running off the key path, and where their answers arrive.
+    done_tx: std::sync::mpsc::Sender<crate::ask::Done>,
+    done_rx: std::sync::mpsc::Receiver<crate::ask::Done>,
+    running: usize,
+}
+
+/// Where the LLM features get their settings, key and network.
+#[derive(Clone)]
+pub struct LlmEnv {
+    pub config: PathBuf,
+    pub keys: std::sync::Arc<dyn crate::llm::Keys + Send + Sync>,
+    pub http: std::sync::Arc<dyn tscope_analysis::llm::Http + Send + Sync>,
+}
+
+impl LlmEnv {
+    /// Let the reader ask a model, when the settings are on and a key is set.
+    pub fn attach(&self, nav: &mut ReaderNav, data: &Path) {
+        if let Ok(settings) = crate::llm::Settings::load(&self.config)
+            && settings.ready()
+        {
+            nav.attach_llm(crate::ask::LlmCtx { settings, config: self.config.clone(), data: data.to_path_buf() });
+        }
+    }
 }
 
 fn ms_now() -> i64 {
@@ -76,6 +102,7 @@ fn ms_now() -> i64 {
 
 impl Shell {
     pub fn new(data: &Path, tz_offset_min: i32) -> Shell {
+        let (tx, rx) = std::sync::mpsc::channel();
         let mut s = Shell {
             data: data.to_path_buf(),
             tz_offset_min,
@@ -103,6 +130,10 @@ impl Shell {
             editing: false,
             stats: None,
             reader: None,
+            llm: None,
+            done_tx: tx,
+            done_rx: rx,
+            running: 0,
         };
         s.enter_home();
         s
@@ -250,6 +281,9 @@ impl Shell {
                 let mut nav = ReaderNav::new(t, crate::is_subagent_path(path), self.tz_offset_min);
                 // Labels live beside the index (05 M5-4); without them the reader still reads.
                 nav.attach_labels(&self.data);
+                if let Some(env) = &self.llm {
+                    env.attach(&mut nav, &self.data);
+                }
                 // As in the desktop app: a session written in the last two minutes is followed
                 // (its latest turn, in the conversation); a finished one opens on its 概览.
                 let live = std::fs::metadata(path)
@@ -263,6 +297,7 @@ impl Shell {
                     nav.show_page(Page::Overview);
                 }
                 self.reader = Some(nav);
+                self.pump();
                 if self.screen != Screen::Reader {
                     self.back_to = self.screen;
                 }
@@ -284,6 +319,11 @@ impl Shell {
 
     /// Typed text: the search page's query, the reader's search box, the stats query.
     pub fn type_text(&mut self, text: &str) {
+        self.type_inner(text);
+        self.pump();
+    }
+
+    fn type_inner(&mut self, text: &str) {
         match self.screen {
             Screen::Sessions => {
                 let q = self.query.clone() + text;
@@ -291,11 +331,13 @@ impl Shell {
             }
             Screen::Stats if self.editing => self.stats_query.push_str(text),
             Screen::Reader => {
-                if let Some(r) = &mut self.reader
-                    && r.searching
-                {
-                    let q = r.query.clone() + text;
-                    r.set_query(&q);
+                if let Some(r) = &mut self.reader {
+                    if r.ask_typing() {
+                        r.ask_type(text);
+                    } else if r.searching {
+                        let q = r.query.clone() + text;
+                        r.set_query(&q);
+                    }
                 }
             }
             _ => {}
@@ -304,6 +346,55 @@ impl Shell {
 
     /// A key by name (`j`, `enter`, `backspace`, `escape`, `down`…). False when nothing used it.
     pub fn key(&mut self, k: &str) -> bool {
+        let used = self.key_inner(k);
+        self.pump();
+        used
+    }
+
+    /// Start what the reader asked to run (an LLM request) on a thread.
+    fn pump(&mut self) {
+        let Some(env) = &self.llm else { return };
+        let Some(w) = self.reader.as_mut().and_then(ReaderNav::take_work) else { return };
+        let (env, tx) = (env.clone(), self.done_tx.clone());
+        self.running += 1;
+        std::thread::spawn(move || {
+            let _ = tx.send(w.run(env.http.as_ref(), env.keys.as_ref()));
+        });
+    }
+
+    /// Hand the reader what came back. True when something did.
+    pub fn poll(&mut self) -> bool {
+        let mut got = false;
+        while let Ok(d) = self.done_rx.try_recv() {
+            self.running -= 1;
+            if let Some(r) = &mut self.reader {
+                r.work_done(d);
+            }
+            got = true;
+        }
+        got
+    }
+
+    /// Requests still running (the front end keeps asking for the state while there are).
+    pub fn busy(&self) -> bool {
+        self.running > 0
+    }
+
+    /// Wait for every running request (tests).
+    pub fn settle(&mut self) {
+        while self.running > 0 {
+            if let Ok(d) = self.done_rx.recv_timeout(std::time::Duration::from_secs(30)) {
+                self.running -= 1;
+                if let Some(r) = &mut self.reader {
+                    r.work_done(d);
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn key_inner(&mut self, k: &str) -> bool {
         if self.screen == Screen::Reader {
             return self.reader_key(k);
         }
@@ -432,6 +523,9 @@ impl Shell {
 
     fn reader_key(&mut self, k: &str) -> bool {
         let Some(r) = &mut self.reader else { return false };
+        if r.ask.is_some() {
+            return r.key(k);
+        }
         if r.searching {
             match k {
                 "backspace" => {
@@ -574,7 +668,7 @@ impl Shell {
                 self.compare.as_ref().map_or(Value::Null, |c| serde_json::to_value(c).unwrap_or(Value::Null))
             }
         };
-        json!({"screen": self.screen, "cursor": self.cursor, "keyed": self.keyed, "notice": self.notice, "editing": self.editing, "page": page})
+        json!({"screen": self.screen, "cursor": self.cursor, "keyed": self.keyed, "notice": self.notice, "editing": self.editing, "busy": self.busy(), "page": page})
     }
 
     /// Rows `from..from + count` of the reader's conversation (at most 100, 02 §7.2).
@@ -631,6 +725,8 @@ fn reader_vm(r: &ReaderNav) -> Value {
         "search": {"on": r.searching, "query": r.query, "hits": hits, "at": at},
         "highlights": m.highlights.len(), "help": r.help,
         "marks": r.trajectory_marks(), "marked": r.marked,
+        "llm": r.llm_ready(), "ask": r.ask_vm(),
+        "summaries": r.summaries_vm().map(|(by, claims)| json!({"by": by, "claims": claims})),
         "codebook": r.codebook().iter().map(|c| json!({"key": c.key, "name": c.name})).collect::<Vec<_>>(),
     })
 }

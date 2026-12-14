@@ -26,6 +26,8 @@ function state(vm: any, rows: any[]): any {
         focus: p.focus_key ?? null, query: p.search.query, card: p.card?.head ?? null,
         marked: p.marked ?? null, whole: p.marks ?? [],
         marks: rows.filter((r: any) => r.marks?.length).map((r: any) => [r.key, r.marks]),
+        llm: p.llm,
+        ask: p.ask ? { kind: p.ask.kind, stage: p.ask.stage, asked: p.ask.asked, draft: p.ask.draft, send: p.ask.send ? [p.ask.send.size, p.ask.send.to] : null } : null,
       }
       break
     case "home":
@@ -58,8 +60,19 @@ function state(vm: any, rows: any[]): any {
 let failed = 0
 for (const script of scripts) {
   // Labels are written to the index folder: each run starts without any.
-  for (const f of ["labels.db", "labels.db-wal", "labels.db-shm", "labels.parquet"]) rmSync(join(index, f), { force: true })
-  const core = new Rpc(bin, ["--data", index, "--utc-offset", "+00:00"])
+  for (const f of ["labels.db", "labels.db-wal", "labels.db-shm", "labels.parquet", "llm-cache.ndjson"]) rmSync(join(index, f), { force: true })
+  // The model settings as the desktop side had them (written there): on for a script with
+  // "llm", where nothing listens; a made-up key in the environment, so no keychain is opened.
+  const config = join(root, "target", "parity", "data", "config")
+  mkdirSync(config, { recursive: true })
+  rmSync(join(config, "llm.toml"), { force: true })
+  if (script.llm) {
+    writeFileSync(
+      join(config, "llm.toml"),
+      'enabled = true\nkey_set = true\n\n[provider]\nkind = "anthropic"\nbase_url = "http://127.0.0.1:9"\nmodel = "claude-opus-5-5"\ncontext_tokens = 1000000\nmax_output = 16000\nprice_in = 4.0\nprice_out = 20.0\n',
+    )
+  }
+  const core = new Rpc(bin, ["--data", index, "--utc-offset", "+00:00", "--config", config], { ...process.env, TSCOPE_LLM_KEY: "parity-made-up" })
   let t: ReturnType<typeof createTestApp>
   const made = createApp(core, () => {
     t?.frame.redraw()

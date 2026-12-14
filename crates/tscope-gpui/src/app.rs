@@ -97,6 +97,9 @@ pub struct AppOpts {
     /// `TSCOPE_REPORT`: when the process started, and where to write the milliseconds to the
     /// first render of the window.
     pub report: Option<(std::time::Instant, PathBuf)>,
+    /// Where the reader's 问这条会话 gets its settings, key and network (05 M5-6). None: no
+    /// model features (tests).
+    pub llm: Option<tscope_service::shell::LlmEnv>,
 }
 
 pub struct AppView {
@@ -817,9 +820,13 @@ impl AppView {
         nav.attach_labels(&self.o.data);
         self.reading = Some((path.to_path_buf(), nav.model.title.clone()));
         let (theme, forced) = (self.o.theme.clone(), self.o.forced_dark);
+        let llm = self.o.llm.clone().map(|env| (env, self.o.data.clone()));
         let shell = cx.entity().downgrade();
         let reader = cx.new(|cx| {
             let mut r = ReaderView::new(nav, theme, forced, window, cx);
+            if let Some((env, data)) = llm {
+                r.set_llm(env, data, cx);
+            }
             r.follow(follower, true, window, cx);
             // A session that is not being written opens on its 概览 (board Read-overview).
             if !r.nav.following {

@@ -1,6 +1,7 @@
 //! The only API front ends use (02 §7.1). For now: open one session and build the reader.
 
 pub mod activity;
+pub mod ask;
 pub mod changes;
 pub mod compare;
 pub mod datasets;

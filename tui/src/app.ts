@@ -30,9 +30,12 @@ function typing(vm: Json): boolean {
   if (!vm) return false
   if (vm.screen === "sessions") return true
   if (vm.screen === "stats") return !!vm.editing
-  if (vm.screen === "reader") return !!vm.page?.search?.on
+  if (vm.screen === "reader") return !!vm.page?.search?.on || vm.page?.ask?.stage === "typing"
   return false
 }
+
+/** How often the state is asked for while the core is waiting on a model. */
+const POLL_MS = 250
 
 export function createApp(core: Backend, redraw: () => void = () => {}) {
   const ui: Ui = { vm: null, offset: 0, rows: [], total: 0, height: 20 }
@@ -69,6 +72,16 @@ export function createApp(core: Backend, redraw: () => void = () => {}) {
     ui.total = r.total
   }
 
+  // While a model request runs in the core, ask for the state now and then until it is done.
+  let polling: ReturnType<typeof setTimeout> | undefined
+  const poll = (vm: Json) => {
+    if (!vm?.busy || polling) return
+    polling = setTimeout(() => {
+      polling = undefined
+      run(async () => settle(await core.call("state")))
+    }, POLL_MS)
+  }
+
   const settle = async (vm: Json) => {
     const was = ui.vm
     ui.vm = vm
@@ -77,6 +90,7 @@ export function createApp(core: Backend, redraw: () => void = () => {}) {
       ui.offset = 0
     }
     await fetchRows()
+    poll(vm)
   }
 
   run(async () => settle(await core.call("state")))
@@ -100,9 +114,18 @@ export function createApp(core: Backend, redraw: () => void = () => {}) {
   return {
     app,
     ui,
-    /** Settles when every request sent so far has its answer (tests). */
+    /** Settles when every request sent so far has its answer, and no model request is still
+     *  running in the core (tests). */
     idle: async () => {
-      while (pending > 0) await queue
+      while (pending > 0 || polling) {
+        if (pending > 0) await queue
+        else await new Promise((r) => setTimeout(r, POLL_MS))
+      }
+    },
+    /** Stop asking for the state (when closing). */
+    stop: () => {
+      if (polling) clearTimeout(polling)
+      polling = undefined
     },
     open: (path: string) => run(async () => settle((await core.call("open", { path })).state)),
   }
