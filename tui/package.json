@@ -1,0 +1,12 @@
+{
+  "name": "tscope-tui",
+  "private": true,
+  "type": "module",
+  "description": "TrajScope in the terminal: draws what `tscope serve --stdio` says (05 M4)",
+  "scripts": {
+    "build": "scriptc build src/main.ts -o tscope-tui",
+    "test": "cargo build -q -p tscope-cli --manifest-path ../Cargo.toml && node --test test/"
+  },
+  "dependencies": { "tui": "0.5.0" },
+  "devDependencies": { "scriptc": "0.5.2" }
+}

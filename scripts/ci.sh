@@ -29,6 +29,13 @@ step "desktop app: clippy, key scripts on GPUI's test window (no screen needed)"
 cargo clippy -p tscope-gpui --all-targets --locked -- -D warnings
 cargo test -p tscope-gpui --locked
 
+step "terminal app: key scripts on createTestApp against tscope serve (synthetic index)"
+if [ -d tui/node_modules ]; then
+    (cd tui && npm test --silent)
+else
+    echo "tui/node_modules 不在：先 cd tui && npm install && npm install-scripts approve scriptc；这次跳过"
+fi
+
 step "bench smoke"
 cargo bench -q --locked -p tscope-payload --bench step_payload
 cargo bench -q --locked -p tscope-service --bench reader_open

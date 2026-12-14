@@ -58,6 +58,8 @@ pub struct Shell {
     // 统计
     pub stats_span: Span,
     pub stats_query: String,
+    /// The stats query is being typed (`/` on the 统计 page; Enter runs it, Esc stops).
+    pub editing: bool,
     pub stats: Option<crate::stats::Page>,
     // 阅读器
     pub reader: Option<ReaderNav>,
@@ -91,6 +93,7 @@ impl Shell {
             group: None,
             stats_span: Span::Week,
             stats_query: Span::Week.tql(),
+            editing: false,
             stats: None,
             reader: None,
         };
@@ -250,7 +253,7 @@ impl Shell {
                 let q = self.query.clone() + text;
                 self.set_query(&q);
             }
-            Screen::Stats => self.stats_query.push_str(text),
+            Screen::Stats if self.editing => self.stats_query.push_str(text),
             Screen::Reader => {
                 if let Some(r) = &mut self.reader
                     && r.searching
@@ -267,6 +270,20 @@ impl Shell {
     pub fn key(&mut self, k: &str) -> bool {
         if self.screen == Screen::Reader {
             return self.reader_key(k);
+        }
+        if self.screen == Screen::Stats && self.editing {
+            match k {
+                "enter" => {
+                    self.editing = false;
+                    self.run_stats();
+                }
+                "escape" => self.editing = false,
+                "backspace" => {
+                    self.stats_query.pop();
+                }
+                _ => return false,
+            }
+            return true;
         }
         // Page switches, on pages without a text box.
         let typing = self.screen == Screen::Sessions;
@@ -355,8 +372,8 @@ impl Shell {
                 self.set_stats_span(Span::Month);
                 true
             }
-            (Screen::Stats, "backspace") => {
-                self.stats_query.pop();
+            (Screen::Stats, "/") => {
+                self.editing = true;
                 true
             }
             _ => false,
@@ -441,9 +458,7 @@ impl Shell {
                 }
             }
             Screen::Stats => {
-                if self.cursor == 0 && self.stats.as_ref().is_none_or(|p| p.top.is_empty()) {
-                    self.run_stats();
-                } else if let Some(p) = self.stats.as_ref().and_then(|p| p.top.get(i)).map(|t| PathBuf::from(&t.0)) {
+                if let Some(p) = self.stats.as_ref().and_then(|p| p.top.get(i)).map(|t| PathBuf::from(&t.0)) {
                     self.open(&p);
                 }
             }
@@ -506,7 +521,7 @@ impl Shell {
             },
             Screen::Reader => self.reader.as_ref().map_or(Value::Null, reader_vm),
         };
-        json!({"screen": self.screen, "cursor": self.cursor, "notice": self.notice, "page": page})
+        json!({"screen": self.screen, "cursor": self.cursor, "notice": self.notice, "editing": self.editing, "page": page})
     }
 
     /// Rows `from..from + count` of the reader's conversation (at most 100, 02 §7.2).
