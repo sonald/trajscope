@@ -61,9 +61,13 @@ impl Follower {
     pub fn open(path: &Path) -> io::Result<(Trajectory, Follower)> {
         let subagent = is_subagent_path(path);
         let meta = fs::metadata(path)?;
-        if tscope_adapters::codex::is_rollout(path) || tscope_adapters::pi::is_session(path) {
+        if tscope_adapters::codex::is_rollout(path)
+            || tscope_adapters::pi::is_session(path)
+            || crate::is_dataset_file(path)
+        {
             // Read whole again on any change: a Codex rollout is compressed; in a pi session a
-            // new entry can move the route shown to another branch.
+            // new entry can move the route shown to another branch; a dataset sample is written
+            // once.
             let t = crate::open(path)?;
             let f = Follower {
                 path: path.to_path_buf(),

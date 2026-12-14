@@ -163,6 +163,28 @@ pub fn import_files(data: &Path, files: &[PathBuf], preset: Option<&str>, name: 
     Ok(Imported { name, preset: mapping.name, rows: rows.len(), trajectories: n, dir })
 }
 
+/// The file of `hf:<dataset>#<row>[#<sample>]` in the index at `data`.
+pub fn locate(data: &Path, locator: &str) -> Option<PathBuf> {
+    let rest = locator.strip_prefix("hf:")?;
+    let mut parts = rest.rsplitn(3, '#').collect::<Vec<_>>();
+    parts.reverse();
+    let (name, row, sample) = match parts.as_slice() {
+        [name, row] => (*name, row.parse::<u64>().ok()?, None),
+        [name, row, sample] => match (row.parse::<u64>(), sample.parse::<u64>()) {
+            (Ok(r), Ok(s)) => (*name, r, Some(s)),
+            // `#` inside the name: only a row.
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let file = match sample {
+        Some(s) => format!("{row:08}-{s}.jsonl"),
+        None => format!("{row:08}.jsonl"),
+    };
+    let p = root(data).join(slug(name)).join("rows").join(file);
+    p.is_file().then_some(p)
+}
+
 /// A dataset imported into the index, as its `dataset.toml` says.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 pub struct Listed {

@@ -246,3 +246,41 @@ fn a_group_and_where_it_parts() {
     assert_eq!(g.split_at, None);
     assert!(g.summary().ends_with("每一步都一样"));
 }
+
+/// 05 M3-5: one sample in the reader: the card on top, `hf:` locators, and `[` / `]` to the
+/// task's other samples.
+#[test]
+fn reading_a_sample() {
+    use tscope_service::nav::ReaderNav;
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("index");
+    let (preset, rows) = fixtures_gen::dataset_rows().remove(1);
+    import(&data, &jsonl(dir.path(), "cs", &rows), None, Some(preset)).unwrap();
+    let file = tscope_service::datasets::locate(&data, &format!("hf:{preset}#1")).unwrap();
+    assert!(file.ends_with("rows/00000001.jsonl"));
+    assert_eq!(tscope_service::datasets::locate(&data, &format!("hf:{preset}#99")), None);
+    assert_eq!(tscope_service::datasets::locate(&data, "nope"), None);
+
+    let sib = tscope_service::sample::siblings(&file);
+    assert_eq!(sib.len(), 2, "two rollouts of demo__list-1");
+    let t = tscope_service::open(&file).unwrap();
+    let card = tscope_service::sample::card(&t, &sib).unwrap();
+    let m = tscope_service::build(&t, &tscope_service::Rules::builtin(), &Default::default());
+    insta::assert_snapshot!(
+        "tscope_read_hf",
+        tscope_service::sample::dump(&card)
+            + &tscope_service::dump::dump(&m, tscope_service::dump::DumpOpts { expand_all: true, turn: None })
+    );
+    assert_eq!(card.passed, Some(false));
+
+    // [ and ] go round the group; the page stays.
+    let mut n = ReaderNav::new(t, false, 0);
+    assert_eq!(n.siblings.len(), 2);
+    n.show_page(tscope_service::nav::Page::Overview);
+    assert!(n.key("]"));
+    assert!(n.traj.path.ends_with("00000000.jsonl"), "{}", n.traj.path);
+    assert_eq!(n.card().unwrap().passed, Some(true));
+    assert_eq!(n.page, tscope_service::nav::Page::Overview);
+    assert!(n.key("["));
+    assert!(n.traj.path.ends_with("00000001.jsonl"));
+}

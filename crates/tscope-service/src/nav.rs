@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::mem;
+use std::path::Path;
 
 use serde::Serialize;
 use tscope_model::{Trajectory, TurnOrigin};
@@ -215,6 +216,8 @@ pub struct ReaderNav {
     pending: Vec<(Option<Trajectory>, Vec<tscope_model::Subagent>)>,
     /// A whole new reading that arrived while a subagent was open (it replaces `pending`).
     pending_whole: Option<Trajectory>,
+    /// A dataset sample's group (itself included), in sample order.
+    pub siblings: Vec<std::path::PathBuf>,
 }
 
 impl ReaderNav {
@@ -251,9 +254,36 @@ impl ReaderNav {
             following: false,
             pending: Vec::new(),
             pending_whole: None,
+            siblings: Vec::new(),
         };
+        if nav.traj.harness == tscope_model::Harness::Dataset {
+            nav.siblings = crate::sample::siblings(Path::new(&nav.traj.path));
+        }
         nav.focus_first();
         nav
+    }
+
+    /// A dataset sample's card (05 M3-5); None for a session.
+    pub fn card(&self) -> Option<crate::sample::Card> {
+        crate::sample::card(&self.traj, &self.siblings)
+    }
+
+    /// Another sample of the same task (`[` / `]` on a dataset sample): `delta` places on,
+    /// wrapping. False when there is no other sample or it cannot be read.
+    pub fn switch_sample(&mut self, delta: isize) -> bool {
+        if self.siblings.len() < 2 || self.depth() > 0 {
+            return false;
+        }
+        let me = self.siblings.iter().position(|p| p == Path::new(&self.traj.path)).unwrap_or(0) as isize;
+        let n = self.siblings.len() as isize;
+        let next = self.siblings[((me + delta).rem_euclid(n)) as usize].clone();
+        let Ok(t) = crate::open(&next) else { return false };
+        let (page, tz) = (self.page, self.opts.tz_offset_min);
+        let siblings = std::mem::take(&mut self.siblings);
+        *self = ReaderNav::new(t, false, tz);
+        self.siblings = siblings;
+        self.page = page;
+        true
     }
 
     /// The session grew (see [`crate::follow::Follower`]): new records read on from the last
@@ -690,6 +720,11 @@ impl ReaderNav {
         // Moving about by hand stops following the latest turn (01 LV-2); End starts it again.
         if !matches!(a, Action::Follow | Action::Help | Action::Search) {
             self.following = false;
+        }
+        // On a dataset sample, [ and ] go to the group's other samples, on the same page (05 M3-5).
+        if matches!(a, Action::PrevTurn | Action::NextTurn) && self.siblings.len() > 1 && self.depth() == 0 {
+            self.switch_sample(if a == Action::NextTurn { 1 } else { -1 });
+            return;
         }
         if self.page == Page::Changes {
             match a {

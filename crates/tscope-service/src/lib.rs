@@ -15,6 +15,7 @@ pub mod nav;
 pub mod overview;
 pub mod reader;
 pub mod remote;
+pub mod sample;
 pub mod search;
 pub mod sources;
 pub mod stats;

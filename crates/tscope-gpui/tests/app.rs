@@ -277,6 +277,12 @@ fn the_task_table_opens_a_sample_and_comes_back(cx: &mut TestAppContext) {
     assert_eq!(summary, "2 条采样，通过 1 条 · 每一步都一样");
     let path = app.read_with(cx, |v, _| v.group.as_ref().unwrap().samples[1].path.clone());
     app.update_in(cx, |v, window, cx| v.open_session(&path, window, cx));
+    // 05 M3-5: ] goes to the task's other sample, and the card says which.
+    let reader = app.read_with(cx, |v, _| v.reader().cloned()).unwrap();
+    cx.simulate_keystrokes("]");
+    let (now, head) = reader.read_with(cx, |r, _| (r.nav.traj.path.clone(), r.nav.card().unwrap().head));
+    assert_ne!(std::path::PathBuf::from(&now), path);
+    assert_eq!(head, "题目 demo__list-1 · 采样 1 / 2");
     cx.simulate_keystrokes("backspace");
     cx.run_until_parked();
     assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Group);

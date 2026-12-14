@@ -1,0 +1,14 @@
+---
+source: crates/tscope-service/tests/datasets.rs
+expression: "tscope_service::sample::dump(&card) +\n&tscope_service::dump::dump(&m, tscope_service::dump::DumpOpts\n{ expand_all: true, turn: None })"
+---
+题目 demo__list-1 · 采样 2 / 2
+评测未通过：奖励 1.5（entity 0、file 1、module 0.5、multilevel_localization_f1 0.5、multiturn 0），通过线 3。
+会话：Task demo__list-1: the list endpoint is slow.
+dataset · 1 个回合 · 2 步 · UTC
+
+══ 第 1 回合 · 你 · 1 段 · 2 步
+> Task demo__list-1: the list endpoint is slow.
+  ▾ 查看和运行命令 · 运行 1 条命令 · 2 步
+      1  命令  rg -n 'fn list' src  ✓
+      2  其他  localization_finish  ✓

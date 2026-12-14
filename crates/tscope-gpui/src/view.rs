@@ -36,6 +36,8 @@ pub struct ReaderView {
     /// The 改动 page, read back from the files: kept while the same session (and the same
     /// number of events) is shown.
     changes: Option<(String, usize, Rc<tscope_service::changes::Changes>)>,
+    /// A dataset sample's card (05 M3-5).
+    card: Option<tscope_service::sample::Card>,
     outline: Rc<Vec<OutlineItem>>,
     /// The 复制 menu's entries while it is open, and what was copied last.
     copy_items: Vec<CopyItem>,
@@ -180,6 +182,7 @@ impl ReaderView {
             raw: None,
             overview: None,
             changes: None,
+            card: None,
             outline: Rc::new(Vec::new()),
             copy_items: Vec::new(),
             copied: None,
@@ -514,6 +517,7 @@ impl ReaderView {
             Page::Convo | Page::Overview | Page::Changes => None,
         };
         self.overview = (self.nav.page == Page::Overview).then(|| Rc::new(self.nav.overview()));
+        self.card = self.nav.card();
         if self.nav.page == Page::Changes {
             let key = (self.nav.traj.path.clone(), self.nav.traj.events.len());
             if self.changes.as_ref().is_none_or(|(p, n, _)| (p, *n) != (&key.0, key.1)) {
@@ -895,13 +899,18 @@ impl ReaderView {
             row_element(r, ix, &t, p, header.clone(), view.clone()).into_any_element()
         })
         .size_full();
-        div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .justify_center()
-            .child(div().w_full().max_w(px(self.theme.body_max)).h_full().pl(px(20.)).pr(px(40.)).child(list))
+        div().flex_1().min_w_0().h_full().flex().justify_center().child(
+            div()
+                .w_full()
+                .max_w(px(self.theme.body_max))
+                .h_full()
+                .pl(px(20.))
+                .pr(px(40.))
+                .flex()
+                .flex_col()
+                .children(self.card.as_ref().map(|c| card_element(c, p)))
+                .child(div().flex_1().min_h_0().child(list)),
+        )
     }
 
     fn detail(&self, p: Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
@@ -1952,4 +1961,32 @@ impl Render for ReaderView {
             .child(body)
             .when(self.nav.help, |d| d.child(self.help(p)))
     }
+}
+
+/// The card on top of a dataset sample (board Data-rollout): which task and sample, how it
+/// was scored.
+fn card_element(c: &tscope_service::sample::Card, p: Palette) -> Div {
+    div()
+        .flex_none()
+        .pt(px(28.))
+        .pb(px(8.))
+        .pl(px(20.))
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(div().text_size(px(13.)).text_color(p.faint).child(c.head.clone()))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(6.))
+                .text_color(p.muted)
+                .child(
+                    div()
+                        .text_color(if c.passed == Some(false) { p.bad } else { p.ink })
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(c.verdict.clone() + "："),
+                )
+                .child(c.detail.clone()),
+        )
 }

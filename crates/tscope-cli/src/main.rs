@@ -209,7 +209,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
             outline,
             tab,
         } => {
+            // hf:<dataset>#<row>[#<sample>]: a dataset sample in the index.
+            let file = match file.to_str().filter(|f| f.starts_with("hf:")) {
+                Some(loc) => {
+                    let data = tscope_service::index::default_root().context("找不到索引的目录")?;
+                    tscope_service::datasets::locate(&data, loc)
+                        .with_context(|| format!("索引里没有 {loc}（先 tscope dataset add 或 get）"))?
+                }
+                None => file,
+            };
             let t = open(&file).with_context(|| format!("读不了 {}", file.display()))?;
+            let card = tscope_service::sample::card(&t, &tscope_service::sample::siblings(&file));
             let offset = utc_offset.or_else(|| std::env::var("TSCOPE_UTC_OFFSET").ok());
             let tz_offset_min = match offset {
                 Some(s) => parse_offset(&s).with_context(|| format!("时区偏移要写成 +08:00 这样，不是 {s}"))?,
@@ -250,6 +260,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 println!("{}", serde_json::to_string_pretty(&m)?);
             } else {
                 let o = DumpOpts { expand_all: expand.as_deref() == Some("all"), turn };
+                if let Some(c) = &card {
+                    print!("{}", tscope_service::sample::dump(c));
+                }
                 print!("{}", dump(&m, o));
             }
             Ok(ExitCode::SUCCESS)
