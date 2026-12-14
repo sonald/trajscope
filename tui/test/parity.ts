@@ -2,7 +2,7 @@
 // against what the desktop app ended in (target/parity/gpui/, written by the GPUI side of
 // scripts/parity.sh on the same synthetic index). Run by scripts/parity.sh.
 import assert from "node:assert/strict"
-import { readFileSync, writeFileSync, mkdirSync } from "node:fs"
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { createTestApp } from "tui"
 import { createApp } from "../src/app.ts"
@@ -16,7 +16,7 @@ const out = join(root, "target", "parity", "tui")
 mkdirSync(out, { recursive: true })
 
 /** What both front ends show, from the terminal app's last state. */
-function state(vm: any): any {
+function state(vm: any, rows: any[]): any {
   const s: any = { screen: vm.screen }
   const p = vm.page
   switch (vm.screen) {
@@ -24,6 +24,8 @@ function state(vm: any): any {
       s.reader = {
         title: p.title, page: p.page, turn: p.turn, selected: p.selected ?? null,
         focus: p.focus_key ?? null, query: p.search.query, card: p.card?.head ?? null,
+        marked: p.marked ?? null, whole: p.marks ?? [],
+        marks: rows.filter((r: any) => r.marks?.length).map((r: any) => [r.key, r.marks]),
       }
       break
     case "home":
@@ -55,6 +57,8 @@ function state(vm: any): any {
 
 let failed = 0
 for (const script of scripts) {
+  // Labels are written to the index folder: each run starts without any.
+  for (const f of ["labels.db", "labels.db-wal", "labels.db-shm", "labels.parquet"]) rmSync(join(index, f), { force: true })
   const core = new Rpc(bin, ["--data", index, "--utc-offset", "+00:00"])
   let t: ReturnType<typeof createTestApp>
   const made = createApp(core, () => {
@@ -74,7 +78,7 @@ for (const script of scripts) {
       await made.idle()
     }
   }
-  const got = state(made.ui.vm)
+  const got = state(made.ui.vm, made.ui.rows ?? [])
   writeFileSync(join(out, `${script.name}.json`), JSON.stringify(got, null, 2))
   const want = JSON.parse(readFileSync(join(root, "target", "parity", "gpui", `${script.name}.json`), "utf8"))
   try {

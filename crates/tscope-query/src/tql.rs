@@ -20,7 +20,7 @@
 //! - `x ~ /re/` matches a regular expression; `x ~ "text"` contains the text, ignoring case.
 //! - `steps.any(p)`, `steps.all(p)`, `steps.count(p)` look at the trajectory's tool calls
 //!   (columns of `tool_calls`; `tool` is `tool_name`); `labels.any(p)`, `labels.all(p)` and
-//!   `labels.count(p)` look at what people marked on it (`code`, `seq`, `note`, `at`).
+//!   `labels.count(p)` look at what people marked on it (`code`, `seq`, `note`, `at`), by `traj_id`.
 //! - Names kept from 02: `started_at`, `ended_at`, `n_steps`, `cost`.
 
 use std::collections::BTreeSet;
@@ -225,7 +225,7 @@ fn columns_of(source: &str) -> BTreeSet<String> {
             .map(|s| s.to_string())
             .collect()
         }
-        "labels" => c = ["path", "seq", "code", "note", "at"].iter().map(|s| s.to_string()).collect(),
+        "labels" => c = ["traj_id", "path", "seq", "code", "note", "at"].iter().map(|s| s.to_string()).collect(),
         "turns" => {
             c = [
                 "traj_id",
@@ -446,7 +446,7 @@ impl Parser<'_> {
                 let from = if w == "steps" {
                     "FROM tool_calls s WHERE s.traj_id = t.traj_id"
                 } else {
-                    "FROM labels s WHERE s.path = t.path"
+                    "FROM labels s WHERE s.traj_id = t.traj_id"
                 };
                 match f.as_str() {
                     "any" => Ok(format!("EXISTS (SELECT 1 {from} AND {p})")),

@@ -226,3 +226,19 @@ fn similar_steps_across_sessions() {
     assert!(s.found.iter().all(|f| f.0.ends_with("-work-b/basic-copy.jsonl")));
     assert_eq!(s.found[0].2, "第 1 回合 · 第 3 步");
 }
+
+/// 05 M5-4: a reader works out the same traj_id the index stored (labels join by it).
+#[test]
+fn a_reader_knows_its_traj_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = indexed(dir.path());
+    let store = tscope_service::index::open_store_reader(&data).unwrap();
+    let q = Query::open(&store).unwrap();
+    let rows = q.table("select traj_id, path, parent_traj_id is not null from trajectories").unwrap().rows;
+    assert!(rows.iter().any(|r| r[2].as_deref() == Some("true")), "a subagent is among them");
+    for r in rows {
+        let path = r[1].clone().unwrap();
+        let t = tscope_service::open(Path::new(&path)).unwrap();
+        assert_eq!(tscope_service::index::traj_id_of(&t).to_string(), r[0].clone().unwrap(), "{path}");
+    }
+}

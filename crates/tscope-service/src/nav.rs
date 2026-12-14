@@ -226,8 +226,10 @@ pub struct ReaderNav {
     pending_whole: Option<Trajectory>,
     /// A dataset sample's group (itself included), in sample order.
     pub siblings: Vec<std::path::PathBuf>,
-    /// Labels (05 M5-4): open once the front end knows the index; a codebook key marks.
-    labels: Option<tscope_store::labels::Labels>,
+    /// Labels (05 M5-4): the index folder once the front end knows it. `labels.db` is made
+    /// by the first mark, not by opening a reader.
+    labels_dir: Option<std::path::PathBuf>,
+    labels: std::cell::RefCell<Option<tscope_store::labels::Labels>>,
     /// What the last mark did, for the status line: "标了 通过", "去掉 通过".
     pub marked: Option<String>,
 }
@@ -267,7 +269,8 @@ impl ReaderNav {
             pending: Vec::new(),
             pending_whole: None,
             siblings: Vec::new(),
-            labels: None,
+            labels_dir: None,
+            labels: Default::default(),
             marked: None,
         };
         if nav.traj.harness == tscope_model::Harness::Dataset {
@@ -299,10 +302,10 @@ impl ReaderNav {
         let Ok(t) = crate::open(&next) else { return false };
         let (page, tz) = (self.page, self.opts.tz_offset_min);
         let siblings = std::mem::take(&mut self.siblings);
-        let labels = self.labels.take();
+        let labels = (self.labels_dir.take(), self.labels.take());
         *self = ReaderNav::new(t, false, tz);
         self.siblings = siblings;
-        self.labels = labels;
+        (self.labels_dir, self.labels) = (labels.0, labels.1.into());
         self.page = page;
         true
     }
@@ -745,22 +748,37 @@ impl ReaderNav {
 
     /// Keep labels in `labels.db` of the index at `data` (05 M5-4). Without it the codebook
     /// keys do nothing.
-    pub fn attach_labels(&mut self, data: &Path) -> anyhow::Result<()> {
-        self.labels = Some(tscope_store::labels::Labels::open(data)?);
-        Ok(())
+    pub fn attach_labels(&mut self, data: &Path) {
+        self.labels_dir = Some(data.to_path_buf());
+        *self.labels.get_mut() = None;
     }
 
     /// Keep the labels of the reader this one replaces (a file dropped on the window).
     pub fn carry_labels(&mut self, from: &mut ReaderNav) {
-        self.labels = from.labels.take();
+        self.labels_dir = from.labels_dir.take();
+        *self.labels.get_mut() = from.labels.take();
+    }
+
+    /// Run `f` on the labels file; with `make`, make it if there is none yet.
+    fn with_labels<R>(&self, make: bool, f: impl FnOnce(&tscope_store::labels::Labels) -> R) -> Option<R> {
+        use tscope_store::labels::Labels;
+        let dir = self.labels_dir.as_ref()?;
+        let mut held = self.labels.borrow_mut();
+        if held.is_none() && (make || Labels::exists(dir)) {
+            *held = Labels::open(dir).ok();
+        }
+        held.as_ref().map(f)
     }
 
     pub fn codebook(&self) -> Vec<tscope_store::labels::Code> {
-        self.labels.as_ref().and_then(|l| l.codebook().ok()).unwrap_or_default()
+        if self.labels_dir.is_none() {
+            return Vec::new();
+        }
+        self.with_labels(false, |l| l.codebook().unwrap_or_default())
+            .unwrap_or_else(tscope_store::labels::default_codebook)
     }
 
-    /// What a mark on `key` would be on: the focused step, else the open one, else the turn's
-    /// message.
+    /// What a mark would be on: the focused step, else the open one, else the turn's message.
     fn mark_target(&self) -> Option<u32> {
         let t = self.current()?;
         let steps = crate::reader::steps_in(t);
@@ -771,38 +789,43 @@ impl ReaderNav {
         self.focus.as_deref().and_then(by_key).or_else(|| self.selected_step().map(|s| s.seq)).or(t.prompt_seq)
     }
 
-    /// A codebook key: its code goes on (or off) the target; the same letter in capitals marks
-    /// the whole trajectory.
+    /// A codebook key on the 对话 page: its code goes on (or off) the focused row; the same
+    /// letter in capitals marks the whole trajectory, on any page.
     fn mark(&mut self, key: &str) -> bool {
-        let Some(db) = &self.labels else { return false };
         let lower = key.to_lowercase();
-        let Some(code) = db.codebook().ok().and_then(|cb| cb.into_iter().find(|c| c.key == lower)) else {
-            return false;
-        };
+        let Some(code) = self.codebook().into_iter().find(|c| c.key == lower) else { return false };
         let whole = key != lower;
+        if !whole && self.page != Page::Convo {
+            return false;
+        }
         let seq = if whole { None } else { self.mark_target() };
         if !whole && seq.is_none() {
             return false;
         }
         let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
-        let db = self.labels.as_ref().expect("checked");
-        match db.toggle(&self.traj.path, seq, &code.code, at) {
-            Ok(on) => {
+        let traj = crate::index::traj_id_of(&self.traj);
+        let path = self.traj.path.clone();
+        let done = self.with_labels(true, |l| l.toggle(traj, &path, seq, &code.code, at));
+        self.marked = Some(match done {
+            Some(Ok(on)) => {
                 let what = if whole { "整条" } else { "" };
-                self.marked = Some(format!("{}{what} {}", if on { "标了" } else { "去掉" }, code.name));
+                format!("{}{what} {}", if on { "标了" } else { "去掉" }, code.name)
             }
-            Err(e) => self.marked = Some(format!("标不上：{e}")),
-        }
+            Some(Err(e)) => format!("标不上：{e}"),
+            None => "标不上：打不开标注文件".into(),
+        });
         true
     }
 
     /// The labels of this trajectory by event (None: the whole trajectory), shown by name.
     pub fn marks(&self) -> HashMap<Option<u32>, Vec<String>> {
         let mut out: HashMap<Option<u32>, Vec<String>> = HashMap::new();
-        let Some(db) = &self.labels else { return out };
-        let names: HashMap<String, String> =
-            db.codebook().unwrap_or_default().into_iter().map(|c| (c.code, c.name)).collect();
-        for l in db.list(Some(&self.traj.path)).unwrap_or_default() {
+        let traj = crate::index::traj_id_of(&self.traj);
+        let got =
+            self.with_labels(false, |db| (db.codebook().unwrap_or_default(), db.list(Some(traj)).unwrap_or_default()));
+        let Some((codebook, labels)) = got else { return out };
+        let names: HashMap<String, String> = codebook.into_iter().map(|c| (c.code, c.name)).collect();
+        for l in labels {
             let name = names.get(&l.code).cloned().unwrap_or(l.code);
             out.entry(l.seq).or_default().push(name);
         }
@@ -1167,7 +1190,7 @@ impl ReaderNav {
                 r.focused = r.focusable && &r.key == f;
             }
         }
-        if self.labels.is_some() {
+        if self.labels_dir.is_some() {
             let marks = self.marks();
             for r in out.iter_mut().filter(|r| r.seq.is_some()) {
                 if let Some(m) = marks.get(&r.seq) {

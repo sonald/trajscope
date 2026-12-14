@@ -73,6 +73,11 @@ fn every_shape_imports_indexes_and_reads_back() {
         q.number("select count(distinct group_id) from trajectories where dataset like 'OpenHands%'").unwrap(),
         2
     );
+    // 05 M5-4: reading a sample gives the traj_id the index stored.
+    for r in q.table("select traj_id, path from trajectories").unwrap().rows {
+        let t = tscope_service::open(Path::new(r[1].as_deref().unwrap())).unwrap();
+        assert_eq!(Some(tscope_service::index::traj_id_of(&t).to_string()), r[0]);
+    }
     // They are not this machine's sessions: not on the home page, not in the session list.
     assert!(tscope_service::home::recent(&data, 100, 0).unwrap().is_empty());
     // Tool calls are counted like a session's.

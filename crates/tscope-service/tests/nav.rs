@@ -579,7 +579,14 @@ fn codebook_keys_label_the_focused_row() {
     // Without the index's labels the keys are not the reader's.
     assert!(!n.key("b"));
     let data = tempfile::tempdir().unwrap();
-    n.attach_labels(data.path()).unwrap();
+    n.attach_labels(data.path());
+    // Opening and reading do not make the labels file; the first mark does.
+    assert!(n.rows().iter().all(|r| r.marks.is_empty()));
+    assert!(!tscope_store::labels::Labels::exists(data.path()));
+    // Off the 对话 page a lowercase key labels nothing (the row is not on screen).
+    n.show_page(Page::Overview);
+    assert!(!n.key("b"));
+    n.show_page(Page::Convo);
     // Focus is on a segment: the mark goes on the turn's message.
     keys(&mut n, "b");
     assert_eq!(n.marked.as_deref(), Some("标了 失败"));
@@ -592,8 +599,10 @@ fn codebook_keys_label_the_focused_row() {
         on,
         [("t1.p".to_string(), vec!["失败".to_string()]), ("t1.n2".to_string(), vec!["首个失败".to_string()])]
     );
+    n.show_page(Page::Overview);
     keys(&mut n, "G");
     assert_eq!(n.trajectory_marks(), ["通过"]);
+    n.show_page(Page::Convo);
     keys(&mut n, "G");
     assert_eq!(n.marked.as_deref(), Some("去掉整条 通过"));
     assert!(n.trajectory_marks().is_empty());
@@ -602,4 +611,5 @@ fn codebook_keys_label_the_focused_row() {
     assert_eq!(n.marked, None);
     let all = tscope_store::labels::Labels::open(data.path()).unwrap().list(None).unwrap();
     assert_eq!(all.len(), 2);
+    assert!(all.iter().all(|l| l.traj == tscope_service::index::traj_id_of(&n.traj)));
 }

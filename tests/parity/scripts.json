@@ -6,5 +6,6 @@
   {"name": "back-from-group", "steps": [{"keys": ["d", "enter", "enter", "j", "enter", "backspace", "backspace"]}]},
   {"name": "compare", "steps": [{"keys": ["d", "enter", "enter", "j", "c"]}]},
   {"name": "timeline", "steps": [{"keys": ["j", "enter", "4", "n"]}]},
-  {"name": "stats", "steps": [{"keys": ["t", "j", "escape"]}]}
+  {"name": "stats", "steps": [{"keys": ["t", "j", "escape"]}]},
+  {"name": "labels", "steps": [{"keys": ["j", "enter", "2", "[", "b", "enter", "j", "u", "G"]}]}
 ]

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
-use arrow::array::{ArrayRef, Int64Array, StringArray, UInt32Array};
+use arrow::array::{ArrayRef, Int64Array, StringArray, UInt32Array, UInt64Array};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -25,7 +25,10 @@ pub struct Code {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Label {
-    /// The trajectory's file.
+    /// The trajectory (02 §3.2 `traj_id`): from the harness and its own id, so the same on
+    /// another machine or in another index folder.
+    pub traj: u64,
+    /// Its file where it was labelled, for people to read; joins go by `traj`.
     pub path: String,
     /// The event it is on: a step (a tool call), a turn's prompt; None for the whole trajectory.
     pub seq: Option<u32>,
@@ -48,9 +51,8 @@ pub struct Labels {
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS codebook (code TEXT PRIMARY KEY, name TEXT NOT NULL, key TEXT NOT NULL UNIQUE, pos INTEGER NOT NULL);
 -- seq -1: the whole trajectory (a NULL would never be equal to itself in UNIQUE).
-CREATE TABLE IF NOT EXISTS labels (path TEXT NOT NULL, seq INTEGER NOT NULL, code TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL,
-  UNIQUE (path, seq, code));
-CREATE INDEX IF NOT EXISTS labels_path ON labels(path);
+CREATE TABLE IF NOT EXISTS labels (traj INTEGER NOT NULL, path TEXT NOT NULL, seq INTEGER NOT NULL, code TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL, UNIQUE (traj, seq, code));
 ";
 
 /// The codebook a new labels file starts with (01 L-1): pass / fail, and the step where it
@@ -63,6 +65,24 @@ pub fn default_codebook() -> Vec<Code> {
 }
 
 impl Labels {
+    /// Whether `dir` has a labels file yet.
+    pub fn exists(dir: &Path) -> bool {
+        dir.join("labels.db").is_file()
+    }
+
+    /// Open `labels.db` in `dir` to read; when there is none, an empty one in memory with the
+    /// default codebook (nothing is written to `dir`).
+    pub fn read(dir: &Path) -> Result<Labels> {
+        if Labels::exists(dir) {
+            return Labels::open(dir);
+        }
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(SCHEMA)?;
+        let l = Labels { conn, dir: dir.to_path_buf() };
+        l.set_codebook(&default_codebook())?;
+        Ok(l)
+    }
+
     /// Open (or make) `labels.db` in the index folder `dir`.
     pub fn open(dir: &Path) -> Result<Labels> {
         std::fs::create_dir_all(dir)?;
@@ -96,22 +116,22 @@ impl Labels {
     }
 
     /// Mark, or take the mark off if it is there. True when it is now on.
-    pub fn toggle(&self, path: &str, seq: Option<u32>, code: &str, at: i64) -> Result<bool> {
+    pub fn toggle(&self, traj: u64, path: &str, seq: Option<u32>, code: &str, at: i64) -> Result<bool> {
         let there: Option<i64> = self
             .conn
             .query_row(
-                "SELECT 1 FROM labels WHERE path = ?1 AND seq = ?2 AND code = ?3",
-                params![path, key(seq), code],
+                "SELECT 1 FROM labels WHERE traj = ?1 AND seq = ?2 AND code = ?3",
+                params![traj as i64, key(seq), code],
                 |r| r.get(0),
             )
             .optional()?;
         if there.is_some() {
             self.conn.execute(
-                "DELETE FROM labels WHERE path = ?1 AND seq = ?2 AND code = ?3",
-                params![path, key(seq), code],
+                "DELETE FROM labels WHERE traj = ?1 AND seq = ?2 AND code = ?3",
+                params![traj as i64, key(seq), code],
             )?;
         } else {
-            self.add(&Label { path: path.into(), seq, code: code.into(), note: String::new(), at })?;
+            self.add(&Label { traj, path: path.into(), seq, code: code.into(), note: String::new(), at })?;
         }
         self.snapshot()?;
         Ok(there.is_none())
@@ -119,23 +139,24 @@ impl Labels {
 
     pub fn add(&self, l: &Label) -> Result<()> {
         self.conn.execute(
-            "INSERT OR REPLACE INTO labels (path, seq, code, note, at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![l.path, key(l.seq), l.code, l.note, l.at],
+            "INSERT OR REPLACE INTO labels (traj, path, seq, code, note, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![l.traj as i64, l.path, key(l.seq), l.code, l.note, l.at],
         )?;
         Ok(())
     }
 
-    /// Labels of one trajectory, or of all when `path` is None, oldest first.
-    pub fn list(&self, path: Option<&str>) -> Result<Vec<Label>> {
-        let sql = "SELECT path, seq, code, note, at FROM labels WHERE ?1 IS NULL OR path = ?1 ORDER BY at, path, seq";
+    /// Labels of one trajectory, or of all when `traj` is None, oldest first.
+    pub fn list(&self, traj: Option<u64>) -> Result<Vec<Label>> {
+        let sql = "SELECT traj, path, seq, code, note, at FROM labels WHERE ?1 IS NULL OR traj = ?1 ORDER BY at, traj, seq, code";
         let mut st = self.conn.prepare(sql)?;
-        let rows = st.query_map(params![path], |r| {
+        let rows = st.query_map(params![traj.map(|t| t as i64)], |r| {
             Ok(Label {
-                path: r.get(0)?,
-                seq: Some(r.get::<_, i64>(1)?).filter(|s| *s >= 0).map(|s| s as u32),
-                code: r.get(2)?,
-                note: r.get(3)?,
-                at: r.get(4)?,
+                traj: r.get::<_, i64>(0)? as u64,
+                path: r.get(1)?,
+                seq: Some(r.get::<_, i64>(2)?).filter(|s| *s >= 0).map(|s| s as u32),
+                code: r.get(3)?,
+                note: r.get(4)?,
+                at: r.get(5)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -177,6 +198,7 @@ impl Labels {
         let all = self.list(None)?;
         let schema = Arc::new(label_schema());
         let cols: Vec<ArrayRef> = vec![
+            Arc::new(UInt64Array::from(all.iter().map(|l| l.traj).collect::<Vec<_>>())),
             Arc::new(StringArray::from(all.iter().map(|l| l.path.as_str()).collect::<Vec<_>>())),
             Arc::new(UInt32Array::from(all.iter().map(|l| l.seq).collect::<Vec<_>>())),
             Arc::new(StringArray::from(all.iter().map(|l| l.code.as_str()).collect::<Vec<_>>())),
@@ -190,6 +212,7 @@ impl Labels {
 /// The columns of `labels.parquet`.
 pub fn label_schema() -> Schema {
     Schema::new(vec![
+        Field::new("traj_id", DataType::UInt64, false),
         Field::new("path", DataType::Utf8, false),
         Field::new("seq", DataType::UInt32, true),
         Field::new("code", DataType::Utf8, false),
@@ -207,12 +230,12 @@ mod tests {
         let a = tempfile::tempdir().unwrap();
         let l = Labels::open(a.path()).unwrap();
         assert_eq!(l.codebook().unwrap(), default_codebook());
-        assert!(l.toggle("/s/a.jsonl", Some(7), "fail", 1).unwrap());
-        assert!(l.toggle("/s/a.jsonl", None, "pass", 2).unwrap());
-        assert!(l.toggle("/s/b.jsonl", Some(3), "first_fail", 3).unwrap());
+        assert!(l.toggle(1, "/s/a.jsonl", Some(7), "fail", 1).unwrap());
+        assert!(l.toggle(1, "/s/a.jsonl", None, "pass", 2).unwrap());
+        assert!(l.toggle(2, "/s/b.jsonl", Some(3), "first_fail", 3).unwrap());
         // Toggling again takes it off.
-        assert!(l.toggle("/s/b.jsonl", Some(4), "fail", 4).unwrap());
-        assert!(!l.toggle("/s/b.jsonl", Some(4), "fail", 5).unwrap());
+        assert!(l.toggle(2, "/s/b.jsonl", Some(4), "fail", 4).unwrap());
+        assert!(!l.toggle(2, "/s/b.jsonl", Some(4), "fail", 5).unwrap());
         let mut own = default_codebook();
         own.push(Code { code: "flaky".into(), name: "不稳定".into(), key: "f".into() });
         l.set_codebook(&own).unwrap();

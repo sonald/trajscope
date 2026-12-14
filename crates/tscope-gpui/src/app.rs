@@ -814,7 +814,7 @@ impl AppView {
             }
         };
         let mut nav = ReaderNav::new(traj, tscope_service::is_subagent_path(path), self.o.tz_offset_min);
-        let _ = nav.attach_labels(&self.o.data);
+        nav.attach_labels(&self.o.data);
         self.reading = Some((path.to_path_buf(), nav.model.title.clone()));
         let (theme, forced) = (self.o.theme.clone(), self.o.forced_dark);
         let shell = cx.entity().downgrade();

@@ -7,7 +7,7 @@
 //!   which points at its call with `pair_seq`;
 //! - `tool_calls`: each call with its result's status beside it;
 //! - `turns`: per turn of each file (turn 0, before the first prompt, is left out);
-//! - `labels`: what people marked (05 M5-4), from the index's `labels.parquet`: `path`, `seq`
+//! - `labels`: what people marked (05 M5-4), from the index's `labels.parquet`: `traj_id`, `path`, `seq`
 //!   (NULL: the whole trajectory), `code`, `note`, `at`.
 //!
 //! DuckDB never reaches the network: parquet is built in and extensions are not installed or

@@ -249,7 +249,7 @@ impl Shell {
             Ok(t) => {
                 let mut nav = ReaderNav::new(t, crate::is_subagent_path(path), self.tz_offset_min);
                 // Labels live beside the index (05 M5-4); without them the reader still reads.
-                let _ = nav.attach_labels(&self.data);
+                nav.attach_labels(&self.data);
                 // As in the desktop app: a session written in the last two minutes is followed
                 // (its latest turn, in the conversation); a finished one opens on its 概览.
                 let live = std::fs::metadata(path)

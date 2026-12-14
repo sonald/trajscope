@@ -83,6 +83,9 @@ fn reader_state(n: &tscope_service::nav::ReaderNav) -> Value {
     json!({
         "title": n.model.title, "page": page, "turn": n.current().map(|t| t.index), "selected": n.selected(),
         "focus": n.focus_key(), "query": n.query, "card": n.card().map(|c| c.head),
+        // 05 M5-4: what was just marked, and the rows that carry labels.
+        "marked": n.marked, "whole": n.trajectory_marks(),
+        "marks": n.rows().into_iter().filter(|r| !r.marks.is_empty()).map(|r| json!([r.key, r.marks])).collect::<Vec<_>>(),
     })
 }
 
@@ -193,24 +196,40 @@ fn the_desktop_app_and_the_core_agree(cx: &mut TestAppContext) {
         }
         app.update(vcx, |v, _| v.filter = tscope_service::filter::Filter::everything());
         settle(&app, vcx);
-        // The core.
-        let mut sh = Shell::new(&dir.join("index"), 0);
-        sh.filter = tscope_service::filter::Filter::everything();
+        // Labels are written to the index folder: each side starts without any.
+        let no_labels = || {
+            for f in ["labels.db", "labels.db-wal", "labels.db-shm", "labels.parquet"] {
+                let _ = fs::remove_file(dir.join("index").join(f));
+            }
+        };
+        no_labels();
         for step in script["steps"].as_array().unwrap() {
             if let Some(keys) = step.get("keys").and_then(Value::as_array) {
                 for k in keys.iter().filter_map(Value::as_str) {
                     vcx.simulate_keystrokes(&gpui_key(k));
                     settle(&app, vcx);
-                    sh.key(k);
                 }
             }
             if let Some(t) = step.get("type").and_then(Value::as_str) {
                 vcx.simulate_input(t);
                 settle(&app, vcx);
+            }
+        }
+        let g = gpui_state(&app, vcx);
+        no_labels();
+        // The core.
+        let mut sh = Shell::new(&dir.join("index"), 0);
+        sh.filter = tscope_service::filter::Filter::everything();
+        for step in script["steps"].as_array().unwrap() {
+            for k in step.get("keys").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+                sh.key(k);
+            }
+            if let Some(t) = step.get("type").and_then(Value::as_str) {
                 sh.type_text(t);
             }
         }
-        let (g, s) = (gpui_state(&app, vcx), shell_state(&sh));
+        let s = shell_state(&sh);
+        no_labels();
         fs::write(out.join(format!("{name}.json")), serde_json::to_vec_pretty(&g).unwrap()).unwrap();
         assert_eq!(g, s, "{name}: the desktop app (left) and the core (right) differ");
     }

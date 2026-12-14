@@ -88,6 +88,23 @@ pub fn claude_parse(path: &Path, input: Input<'_>) -> Result<Parsed> {
     Ok(Parsed { docs: vec![claude_doc(path, traj, numbers)], resume: Some(resume) })
 }
 
+/// The id the index gives a trajectory read from its file (02 §3.2 `traj_id`): the same
+/// as in `trajectories.traj_id`, and the same on any machine.
+pub fn traj_id_of(t: &Trajectory) -> u64 {
+    let native = if t.harness == Harness::ClaudeCode { claude_native_id(Path::new(&t.path)) } else { t.id.clone() };
+    tscope_store::traj_id(t.harness.id(), &native)
+}
+
+fn claude_native_id(path: &Path) -> String {
+    let stem = |p: &Path| p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    if is_subagent_path(path) {
+        let session = path.parent().and_then(Path::parent).map(stem).unwrap_or_default();
+        format!("{session}/{}", stem(path))
+    } else {
+        stem(path)
+    }
+}
+
 /// The document for one Claude Code file, with its reader numbering.
 pub fn claude_doc(path: &Path, traj: Trajectory, numbering: Vec<(u32, u32)>) -> Doc {
     let stem = |p: &Path| p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -98,13 +115,13 @@ pub fn claude_doc(path: &Path, traj: Trajectory, numbering: Vec<(u32, u32)>) -> 
         let agent = file.strip_prefix("agent-").unwrap_or(&file).to_string();
         Doc {
             traj,
-            native_id: format!("{session}/{file}"),
+            native_id: claude_native_id(path),
             parent_native_id: Some(session),
             agent_id: Some(agent),
             numbering,
         }
     } else {
-        Doc { traj, native_id: stem(path), parent_native_id: None, agent_id: None, numbering }
+        Doc { traj, native_id: claude_native_id(path), parent_native_id: None, agent_id: None, numbering }
     }
 }
 

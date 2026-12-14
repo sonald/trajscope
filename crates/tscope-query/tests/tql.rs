@@ -159,11 +159,12 @@ fn labels_are_queried() {
     let q = query(dir.path());
     // No labels yet: the view is there and empty.
     assert!(q.tql("| where labels.any(code == fail) | select traj_id", NOW).unwrap().rows.is_empty());
+    // Joined by traj_id: a label made where the file had another path still counts.
     let l = tscope_store::labels::Labels::open(dir.path()).unwrap();
-    l.toggle("/x/t1.jsonl", Some(3), "fail", 1).unwrap();
-    l.toggle("/x/t3.jsonl", None, "fail", 2).unwrap();
-    l.toggle("/x/t3.jsonl", Some(1), "first_fail", 3).unwrap();
-    l.toggle("/x/t2.jsonl", None, "pass", 4).unwrap();
+    l.toggle(1, "/elsewhere/t1.jsonl", Some(3), "fail", 1).unwrap();
+    l.toggle(3, "/x/t3.jsonl", None, "fail", 2).unwrap();
+    l.toggle(3, "/x/t3.jsonl", Some(1), "first_fail", 3).unwrap();
+    l.toggle(2, "/x/t2.jsonl", None, "pass", 4).unwrap();
     q.load_labels(dir.path()).unwrap();
     let ids =
         |t: &str| -> Vec<String> { q.tql(t, NOW).unwrap().rows.into_iter().map(|r| r[0].clone().unwrap()).collect() };

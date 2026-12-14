@@ -550,7 +550,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Labels { cmd, code, data } => {
             use tscope_store::labels::Labels;
             let data = data.or_else(tscope_service::index::default_root).context("找不到索引的目录，用 --data 指定")?;
-            let l = Labels::open(&data)?;
+            // Only `add` and `import` make the labels file; reading it does not.
+            let writes = matches!(cmd, Some(LabelsCmd::Add { .. } | LabelsCmd::Import { .. }));
+            let l = if writes { Labels::open(&data)? } else { Labels::read(&data)? };
             match cmd {
                 None => {
                     let all: Vec<_> =
@@ -580,7 +582,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         }
                     };
                     let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
-                    l.add(&tscope_store::labels::Label { path: t.path.clone(), seq, code, note, at })?;
+                    let traj = tscope_service::index::traj_id_of(&t);
+                    l.add(&tscope_store::labels::Label { traj, path: t.path.clone(), seq, code, note, at })?;
                     l.snapshot()?;
                     println!("标好了");
                 }
