@@ -333,3 +333,53 @@ fn literal_forms_and_copy_items() {
     let span = d.call;
     assert_eq!(items[4].text.as_bytes(), &file[span.offset as usize..span.offset as usize + span.len as usize]);
 }
+
+/// A session with a rewind: turn 4 is sent again from where turn 2 was sent.
+fn rewound(with_parent: bool) -> Vec<Fixture> {
+    let mut s = Session::new("rw", "/w", START);
+    s.prompt("开始");
+    s.text("好的，从哪里开始？");
+    let from = s.last_uuid().unwrap();
+    let send = |s: &mut Session, text: &str| {
+        if with_parent {
+            s.prompt_from(&from, text);
+        } else {
+            s.prompt(text);
+        }
+    };
+    send(&mut s, "先试办法 A");
+    s.bash("./try-a.sh", "Try A", "boom\n", 1);
+    s.prompt("再改一下 A");
+    s.bash("./try-a.sh", "Try A", "boom\n", 1);
+    send(&mut s, "换办法 B");
+    s.bash("./try-b.sh", "Try B", "ok\n", 0);
+    vec![Fixture { path: "rw.jsonl".into(), body: s.finish() }]
+}
+
+/// 01 RDR-5: the card at the prompt sent again, tags on the turns left; nothing renumbered.
+#[test]
+fn a_rewind_gets_a_card() {
+    let o = write(rewound(true));
+    let t = open_one(&o, "rw.jsonl");
+    let m = model(&t, &ReaderOpts::default());
+    let headlines: Vec<_> = m.turns.iter().map(|tv| (tv.index, tv.headline.as_str(), tv.tags.clone())).collect();
+    assert_eq!(headlines[1], (2, "先试办法 A", vec!["没接着走".to_string()]));
+    assert!(headlines[2].2.contains(&"没接着走".to_string()));
+    assert_eq!(headlines[3].1, "换办法 B");
+    assert!(headlines[3].2.contains(&"回头重来".to_string()));
+    let Block::Note { text, .. } = &m.turns[3].blocks[0] else { panic!("no card: {:?}", m.turns[3].blocks[0]) };
+    assert_eq!(
+        text,
+        "回头重来：这一句是退回到第 2 回合之前重新发的。上面第 2–3 回合那条路线（6 行记录，2 步）没有接着走；它的第一句是“先试办法 A”"
+    );
+    assert_eq!(m.turns.iter().filter(|tv| tv.blocks.iter().any(|b| matches!(b, Block::Note { .. }))).count(), 1);
+    // The same session written without parentUuid: the same events, and no card.
+    let plain = write(rewound(false));
+    let p = open_one(&plain, "rw.jsonl");
+    // (Byte offsets differ: the lines with parentUuid are longer.)
+    let kinds = |t: &Trajectory| {
+        t.events.iter().map(|e| (e.seq, std::mem::discriminant(&e.kind), e.span.line)).collect::<Vec<_>>()
+    };
+    assert_eq!(kinds(&t), kinds(&p));
+    assert!(model(&p, &ReaderOpts::default()).turns.iter().all(|tv| !tv.tags.iter().any(|x| x == "回头重来")));
+}

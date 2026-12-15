@@ -578,6 +578,7 @@ pub fn build(t: &Trajectory, rules: &Rules, opts: &ReaderOpts) -> ReaderModel {
         n_steps += vm.n_steps;
         turns.push(vm);
     }
+    mark_rewinds(t, &mut turns);
     // Mark the last agent text of each turn: it is always shown.
     for turn in &mut turns {
         if let Some(Block::Text { last, .. }) = turn.blocks.iter_mut().rev().find(|b| matches!(b, Block::Text { .. })) {
@@ -602,6 +603,69 @@ pub fn build(t: &Trajectory, rules: &Rules, opts: &ReaderOpts) -> ReaderModel {
         highlights,
         subagent: opts.subagent,
         tz_offset_min: opts.tz_offset_min,
+    }
+}
+
+/// 01 RDR-5 for Claude Code: a prompt sent again from an earlier point (a rewind, or a
+/// message edited and sent again) has the same `parentUuid` as the prompt that was sent from
+/// there before. Claude Code writes both routes into the file one after the other, so both are
+/// shown, in file order; the later prompt's turn gets a card saying which turns were left,
+/// and those turns a tag. Only the prompts' own lines are read; no event is added, so the
+/// events' numbers (which labels and answers point at) stay as they are.
+fn mark_rewinds(t: &Trajectory, turns: &mut [TurnVm]) {
+    if t.harness != tscope_model::Harness::ClaudeCode {
+        return;
+    }
+    let path = std::path::Path::new(&t.path);
+    let mut by_parent: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut order = Vec::new();
+    for (pos, tv) in turns.iter().enumerate() {
+        if tv.origin != TurnOrigin::Human {
+            continue;
+        }
+        let Some(ev) = tv.prompt_seq.and_then(|s| s.checked_sub(t.first_seq)).and_then(|i| t.events.get(i as usize))
+        else {
+            continue;
+        };
+        let Ok(bytes) = tscope_payload::record::read_at(path, ev.span.offset, ev.span.len) else { return };
+        let parent = serde_json::from_slice::<serde_json::Value>(&bytes)
+            .ok()
+            .and_then(|v| v.get("parentUuid").and_then(|p| p.as_str()).map(str::to_string));
+        if let Some(p) = parent {
+            if !by_parent.contains_key(&p) {
+                order.push(p.clone());
+            }
+            by_parent.entry(p).or_default().push(pos);
+        }
+    }
+    for p in order {
+        let sent = &by_parent[&p];
+        for w in sent.windows(2) {
+            let (left, again) = (w[0], w[1]);
+            let line = |pos: usize| {
+                turns[pos]
+                    .prompt_seq
+                    .and_then(|s| s.checked_sub(t.first_seq))
+                    .and_then(|i| t.events.get(i as usize))
+                    .map_or(0, |e| e.span.line)
+            };
+            let records = line(again).saturating_sub(line(left));
+            let steps: usize = turns[left..again].iter().map(|tv| tv.n_steps).sum();
+            let (a, b) = (turns[left].index, turns[again - 1].index);
+            let which = if a == b { format!("第 {a} 回合") } else { format!("第 {a}–{b} 回合") };
+            let first = first_line(&turns[left].prompt, 60);
+            let text = format!(
+                "回头重来：这一句是退回到第 {a} 回合之前重新发的。上面{which}那条路线（{records} 行记录，{steps} 步）没有接着走；它的第一句是“{first}”"
+            );
+            let seq = turns[again].prompt_seq.unwrap_or_default();
+            turns[again].blocks.insert(0, Block::Note { seq, kind: NoteKind::Branch, text });
+            turns[again].tags.push("回头重来".into());
+            for tv in &mut turns[left..again] {
+                if !tv.tags.iter().any(|x| x == "没接着走") {
+                    tv.tags.push("没接着走".into());
+                }
+            }
+        }
     }
 }
 

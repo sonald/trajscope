@@ -73,6 +73,8 @@ pub struct Session {
     msg: u64,
     /// Set by `half_line`: the file then ends without a newline.
     tail: Option<String>,
+    /// The `uuid` of the last record written.
+    last: Option<String>,
 }
 
 impl Session {
@@ -86,6 +88,7 @@ impl Session {
             next_id: 0,
             msg: 0,
             tail: None,
+            last: None,
         }
     }
 
@@ -108,6 +111,7 @@ impl Session {
 
     fn base(&mut self, kind: &str) -> serde_json::Map<String, Value> {
         let uuid = self.uid("u");
+        self.last = Some(uuid.clone());
         let mut m = serde_json::Map::new();
         m.insert("type".into(), kind.into());
         m.insert("uuid".into(), uuid.into());
@@ -131,6 +135,22 @@ impl Session {
     pub fn prompt(&mut self, text: &str) -> &mut Self {
         self.advance(1_000);
         let mut m = self.base("user");
+        m.insert("message".into(), json!({"role": "user", "content": text}));
+        self.push(m);
+        self
+    }
+
+    /// The `uuid` of the last record written (to send a later prompt from there again).
+    pub fn last_uuid(&self) -> Option<String> {
+        self.last.clone()
+    }
+
+    /// A prompt sent from an earlier point (Claude Code's rewind, or editing a message and
+    /// sending it again): its `parentUuid` is that record.
+    pub fn prompt_from(&mut self, parent: &str, text: &str) -> &mut Self {
+        self.advance(1_000);
+        let mut m = self.base("user");
+        m.insert("parentUuid".into(), parent.into());
         m.insert("message".into(), json!({"role": "user", "content": text}));
         self.push(m);
         self
