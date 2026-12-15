@@ -642,16 +642,24 @@ fn mark_rewinds(t: &Trajectory, turns: &mut [TurnVm]) {
         let sent = &by_parent[&p];
         for w in sent.windows(2) {
             let (left, again) = (w[0], w[1]);
-            let line = |pos: usize| {
+            let span = |pos: usize| {
                 turns[pos]
                     .prompt_seq
                     .and_then(|s| s.checked_sub(t.first_seq))
                     .and_then(|i| t.events.get(i as usize))
-                    .map_or(0, |e| e.span.line)
+                    .map(|e| e.span)
             };
-            let records = line(again).saturating_sub(line(left));
-            let steps: usize = turns[left..again].iter().map(|tv| tv.n_steps).sum();
-            let (a, b) = (turns[left].index, turns[again - 1].index);
+            let (Some(from), Some(to)) = (span(left), span(again)) else { continue };
+            // The route left: the records that hang off the first prompt (by parentUuid), read
+            // once from the stretch of file between the two prompts. Other records in that
+            // stretch (snapshots, commands spliced out of the chain) are not counted.
+            let Some(route) = route_lines(path, from, to) else { continue };
+            let records = route.len();
+            let on_route: Vec<usize> =
+                (left..again).filter(|&pos| span(pos).is_some_and(|s| route.contains(&s.line))).collect();
+            let steps: usize = on_route.iter().map(|&pos| turns[pos].n_steps).sum();
+            let last = *on_route.last().unwrap_or(&left);
+            let (a, b) = (turns[left].index, turns[last].index);
             let which = if a == b { format!("第 {a} 回合") } else { format!("第 {a}–{b} 回合") };
             let first = first_line(&turns[left].prompt, 60);
             let text = format!(
@@ -660,13 +668,35 @@ fn mark_rewinds(t: &Trajectory, turns: &mut [TurnVm]) {
             let seq = turns[again].prompt_seq.unwrap_or_default();
             turns[again].blocks.insert(0, Block::Note { seq, kind: NoteKind::Branch, text });
             turns[again].tags.push("回头重来".into());
-            for tv in &mut turns[left..again] {
+            for pos in on_route {
+                let tv = &mut turns[pos];
                 if !tv.tags.iter().any(|x| x == "没接着走") {
                     tv.tags.push("没接着走".into());
                 }
             }
         }
     }
+}
+
+/// The lines of the records that descend from the prompt at `from` (it included), among the
+/// lines from it up to the prompt at `to`. None when the file cannot be read there.
+fn route_lines(path: &std::path::Path, from: tscope_model::Span, to: tscope_model::Span) -> Option<HashSet<u32>> {
+    let len = u32::try_from(to.offset.checked_sub(from.offset)?).ok()?;
+    let bytes = tscope_payload::record::read_at(path, from.offset, len).ok()?;
+    let mut ids: HashSet<String> = HashSet::new();
+    let mut lines = HashSet::new();
+    for (i, line) in bytes.split(|b| *b == b'\n').enumerate() {
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(line) else { continue };
+        let (Some(id), parent) = (v.get("uuid").and_then(|u| u.as_str()), v.get("parentUuid").and_then(|p| p.as_str()))
+        else {
+            continue;
+        };
+        if i == 0 || parent.is_some_and(|p| ids.contains(p)) {
+            ids.insert(id.to_string());
+            lines.insert(from.line + i as u32);
+        }
+    }
+    (!lines.is_empty()).then_some(lines)
 }
 
 fn build_turn<'a>(
@@ -1371,17 +1401,68 @@ pub fn duration_text(ms: i64) -> String {
 pub const MARKDOWN_MAX: usize = 2 * 1024 * 1024;
 
 /// A reply's text made safe to draw as Markdown (01 RDR-3, RDR-8): each image becomes a note
-/// with its alt text (nothing is loaded), and an `<img>` tag is shown as text. None when the
+/// with its alt text (nothing is loaded), and HTML is shown as its source (every `<` outside
+/// code is written as `&lt;`). Code blocks and code spans are left as they are. None when the
 /// text is too big to draw as Markdown.
 pub fn markdown_safe(text: &str) -> Option<String> {
-    static IMAGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!\[([^\]]*)\]\([^)]*\)").unwrap());
-    static IMG_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<img\b").unwrap());
     if text.len() > MARKDOWN_MAX {
         return None;
     }
-    let t = IMAGE.replace_all(text, |c: &regex::Captures| {
-        let alt = c[1].trim();
-        if alt.is_empty() { "〔图片〕".to_string() } else { format!("〔图片：{alt}〕") }
-    });
-    Some(IMG_TAG.replace_all(&t, "&lt;img").into_owned())
+    let mut out = String::with_capacity(text.len());
+    // The fence that opened the code block we are in: its character and length.
+    let mut fence: Option<(char, usize)> = None;
+    for line in text.split_inclusive('\n') {
+        let t = line.trim_start();
+        let run = |c: char| t.chars().take_while(|x| *x == c).count();
+        let opens = ['`', '~'].into_iter().map(|c| (c, run(c))).find(|(_, n)| *n >= 3);
+        match (fence, opens) {
+            (Some((c, n)), Some((c2, n2))) if c == c2 && n2 >= n && t[n2..].trim().is_empty() => {
+                fence = None;
+                out.push_str(line);
+            }
+            (Some(_), _) => out.push_str(line),
+            (None, Some(f)) => {
+                fence = Some(f);
+                out.push_str(line);
+            }
+            (None, None) => out.push_str(&outside_code(line)),
+        }
+    }
+    Some(out)
+}
+
+/// One line outside code blocks: code spans kept, the rest made safe.
+fn outside_code(line: &str) -> String {
+    static IMAGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!\[([^\]]*)\](\([^)]*\)|\[[^\]]*\])?").unwrap());
+    let safe = |part: &str| {
+        let t = IMAGE.replace_all(part, |c: &regex::Captures| {
+            let alt = c[1].trim();
+            if alt.is_empty() { "〔图片〕".to_string() } else { format!("〔图片：{alt}〕") }
+        });
+        t.replace('<', "&lt;")
+    };
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(i) = rest.find('`') {
+        let ticks = rest[i..].chars().take_while(|c| *c == '`').count();
+        let after = &rest[i + ticks..];
+        let close = "`".repeat(ticks);
+        // A span closes on a run of exactly as many backticks.
+        let end = after
+            .match_indices(&close)
+            .find(|(j, _)| !after[j + ticks..].starts_with('`') && (*j == 0 || !after[..*j].ends_with('`')));
+        match end {
+            Some((j, _)) => {
+                out.push_str(&safe(&rest[..i]));
+                out.push_str(&rest[i..i + ticks + j + ticks]);
+                rest = &after[j + ticks..];
+            }
+            None => {
+                out.push_str(&safe(&rest[..i + ticks]));
+                rest = after;
+            }
+        }
+    }
+    out.push_str(&safe(rest));
+    out
 }

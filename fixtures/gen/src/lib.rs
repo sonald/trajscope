@@ -75,6 +75,8 @@ pub struct Session {
     tail: Option<String>,
     /// The `uuid` of the last record written.
     last: Option<String>,
+    /// Set by `chain`: each record's `parentUuid` is the one before it, as Claude Code writes.
+    chained: bool,
 }
 
 impl Session {
@@ -89,6 +91,7 @@ impl Session {
             msg: 0,
             tail: None,
             last: None,
+            chained: false,
         }
     }
 
@@ -109,12 +112,22 @@ impl Session {
         format!("{prefix}{:06}", self.next_id)
     }
 
+    /// From here on every record carries `parentUuid`, the record before it (off by default
+    /// so that older fixtures keep their bytes).
+    pub fn chain(&mut self) -> &mut Self {
+        self.chained = true;
+        self
+    }
+
     fn base(&mut self, kind: &str) -> serde_json::Map<String, Value> {
         let uuid = self.uid("u");
-        self.last = Some(uuid.clone());
+        let parent = self.last.replace(uuid.clone());
         let mut m = serde_json::Map::new();
         m.insert("type".into(), kind.into());
         m.insert("uuid".into(), uuid.into());
+        if self.chained {
+            m.insert("parentUuid".into(), parent.map_or(Value::Null, Value::from));
+        }
         m.insert("sessionId".into(), self.id.clone().into());
         m.insert("cwd".into(), self.cwd.clone().into());
         m.insert("gitBranch".into(), "main".into());

@@ -17,6 +17,9 @@ use crate::reader::{Block, NoteKind, ReaderModel, ReaderOpts, StepStatus, StepVm
 
 pub const BUILTIN_KEYMAP: &str = include_str!("../../../shared/keymap.toml");
 
+/// How much of a note shows beside its step or in the header (a cut one ends in …).
+pub const NOTE_SHOWN: usize = 24;
+
 /// The note box: a note on one step, or on the whole trajectory (`seq` None).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct NoteBox {
@@ -1228,7 +1231,9 @@ impl ReaderNav {
         let names: HashMap<String, String> = codebook.into_iter().map(|c| (c.code, c.name)).collect();
         for l in labels {
             let name = if l.code == tscope_store::labels::NOTE {
-                format!("笔记：{}", l.note)
+                // Kept short beside the step: the whole note is in the note box (m).
+                let flat = l.note.split_whitespace().collect::<Vec<_>>().join(" ");
+                format!("笔记：{}", crate::reader::first_line(&flat, NOTE_SHOWN))
             } else {
                 names.get(&l.code).cloned().unwrap_or(l.code)
             };

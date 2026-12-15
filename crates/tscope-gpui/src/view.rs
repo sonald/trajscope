@@ -2090,9 +2090,10 @@ fn row_element(
             .text_size(px(13.5))
             .text_color(if r.failed { p.bad } else { p.faint })
             .child(div().flex_none().child(r.tag.clone()))
-            // A route card (分支) says what was left; it wraps rather than being cut.
+            // A route card (分支) says what was left; it wraps rather than being cut, up to
+            // three lines (a pi branch can quote a long first message).
             .child(if r.tag == "分支" {
-                div().min_w_0().child(r.title.clone())
+                div().min_w_0().line_clamp(3).child(r.title.clone())
             } else {
                 div().truncate().child(r.title.clone())
             }),

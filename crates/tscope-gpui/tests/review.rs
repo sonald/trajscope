@@ -75,9 +75,15 @@ fn the_review_queue(cx: &mut TestAppContext) {
     assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Review, "Enter ran the query, it did not open a row");
     assert_eq!(titles(cx), ["s02.jsonl"]);
     assert_eq!(vm(cx).0.progress, "已标 0 / 1 · 还有 1 条");
-    // An edit dropped with Esc: the page stays, the box shows the query that ran.
+    // Backspace and arrows in the box are the box's: the page stays, one character goes.
     cx.simulate_keystrokes("/");
-    cx.simulate_input("x");
+    cx.simulate_input("xy");
+    cx.simulate_keystrokes("backspace left");
+    cx.run_until_parked();
+    assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Review, "backspace in the box does not go home");
+    let typed = app.read_with(cx, |v, cx| v.review_query_input().read(cx).value().to_string());
+    assert_eq!(typed, "| where path ~ \"s02\" | select traj_id, pathx");
+    // An edit dropped with Esc: the page stays, the box shows the query that ran.
     cx.simulate_keystrokes("escape");
     assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Review);
     let shown = app.read_with(cx, |v, cx| v.review_query_input().read(cx).value().to_string());

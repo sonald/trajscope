@@ -171,6 +171,10 @@ struct PendingCall {
     ts: Option<Millis>,
     name: String,
     kind: ToolKind,
+    /// Lines added and removed as the call's input says (kept when the result has no patch).
+    /// Absent in checkpoints written before it was kept.
+    #[serde(default)]
+    lines: (Option<u32>, Option<u32>),
 }
 
 /// Read `bytes`, which follow the point `from` stopped at (or start the file when `from` is
@@ -443,8 +447,9 @@ impl Builder {
                 Some("tool_use") => {
                     let call = tool_call(block);
                     let (id, name, kind) = (call.id.clone(), call.name.clone(), call.kind);
+                    let lines = (call.lines_added, call.lines_removed);
                     let seq = self.push(ts, span, EventKind::ToolCall(call));
-                    self.calls.insert(id, PendingCall { seq, ts, name, kind });
+                    self.calls.insert(id, PendingCall { seq, ts, name, kind, lines });
                 }
                 _ => {}
             }
@@ -543,7 +548,8 @@ impl Builder {
         let tail = if text.lines().count() > 6 { tail_lines(&text, 6, 600) } else { String::new() };
         let result =
             ToolResult { ts, span, is_error, exit_code, interrupted, len: text.len() as u32, head, tail, agent_id };
-        let (added, removed) = patch_counts.map_or((None, None), |(a, r)| (Some(a), Some(r)));
+        // Without a patch the call's own counts stand (as when the call is in this part).
+        let (added, removed) = patch_counts.map_or(pending.lines, |(a, r)| (Some(a), Some(r)));
         let here = call_seq.checked_sub(self.t.first_seq).and_then(|i| self.t.events.get_mut(i as usize));
         if let Some(Event { kind: EventKind::ToolCall(call), .. }) = here {
             if patch_counts.is_some() {

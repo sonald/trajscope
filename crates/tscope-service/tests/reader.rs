@@ -337,6 +337,9 @@ fn literal_forms_and_copy_items() {
 /// A session with a rewind: turn 4 is sent again from where turn 2 was sent.
 fn rewound(with_parent: bool) -> Vec<Fixture> {
     let mut s = Session::new("rw", "/w", START);
+    if with_parent {
+        s.chain();
+    }
     s.prompt("开始");
     s.text("好的，从哪里开始？");
     let from = s.last_uuid().unwrap();
@@ -351,6 +354,8 @@ fn rewound(with_parent: bool) -> Vec<Fixture> {
     s.bash("./try-a.sh", "Try A", "boom\n", 1);
     s.prompt("再改一下 A");
     s.bash("./try-a.sh", "Try A", "boom\n", 1);
+    // Not on the route (no uuid): a line in between that the card does not count.
+    s.raw(serde_json::json!({"type": "file-history-snapshot", "messageId": "m"}));
     send(&mut s, "换办法 B");
     s.bash("./try-b.sh", "Try B", "ok\n", 0);
     vec![Fixture { path: "rw.jsonl".into(), body: s.finish() }]
@@ -396,7 +401,19 @@ fn markdown_is_made_safe() {
         markdown_safe("看图 ![流程图](https://x.test/a.png) 和 ![](b.png)").unwrap(),
         "看图 〔图片：流程图〕 和 〔图片〕"
     );
+    // HTML is shown as its source.
     assert_eq!(markdown_safe("<img src=\"https://x.test/t.gif\">").unwrap(), "&lt;img src=\"https://x.test/t.gif\">");
+    assert_eq!(markdown_safe("用 <details> 折叠").unwrap(), "用 &lt;details> 折叠");
+    assert_eq!(
+        markdown_safe("![参考图][r]\n\n[r]: https://x.test/r.png").unwrap(),
+        "〔图片：参考图〕\n\n[r]: https://x.test/r.png"
+    );
+    // Code is left as written: fenced blocks and code spans.
+    let code = "看这段：\n```html\n<img src=\"a.png\"> ![x](y)\n```\n还有 `Vec<String>` 和 ``a ` <b>`` 以及 <i>";
+    assert_eq!(
+        markdown_safe(code).unwrap(),
+        "看这段：\n```html\n<img src=\"a.png\"> ![x](y)\n```\n还有 `Vec<String>` 和 ``a ` <b>`` 以及 &lt;i>"
+    );
     assert!(markdown_safe(&"a".repeat(MARKDOWN_MAX + 1)).is_none());
 }
 

@@ -661,4 +661,12 @@ fn notes_on_a_step_and_on_the_trajectory() {
     let all = tscope_store::labels::Labels::open(data.path()).unwrap().list(None).unwrap();
     assert_eq!(all.len(), 1);
     assert_eq!((all[0].code.as_str(), all[0].note.as_str(), all[0].seq), ("note", "值得复盘", None));
+    // A long note is cut beside its step; the box opens it whole.
+    let long = "这一步其实没有失败，是测试本身写错了断言，后面那次修改才是真正的问题所在";
+    keys(&mut n, "M");
+    n.set_note_draft(long);
+    keys(&mut n, "enter");
+    assert_eq!(n.trajectory_marks(), [format!("笔记：{}…", long.chars().take(24).collect::<String>())]);
+    keys(&mut n, "M");
+    assert_eq!(n.note.as_ref().unwrap().draft, long);
 }

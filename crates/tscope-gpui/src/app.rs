@@ -2536,11 +2536,18 @@ impl Render for AppView {
                 if in_box && key_name(&ev.keystroke).is_some_and(|k| k.chars().count() == 1) {
                     return;
                 }
-                // Enter in the review queue's box runs the query (its own handler), and the keys
-                // go back to the page; it does not open a row.
-                if this.review_query_focused(window, cx) && key_name(&ev.keystroke).as_deref() == Some("enter") {
-                    window.focus(&this.focus, cx);
-                    return;
+                // Every key in the review queue's box is the box's (backspace, arrows), except Esc,
+                // which leaves it. Enter runs the query (its own handler) and gives the keys back
+                // to the page; it does not open a row.
+                if this.review_query_focused(window, cx) {
+                    match key_name(&ev.keystroke).as_deref() {
+                        Some("escape") => {}
+                        Some("enter") => {
+                            window.focus(&this.focus, cx);
+                            return;
+                        }
+                        _ => return,
+                    }
                 }
                 if let Some(k) = key_name(&ev.keystroke)
                     && this.press(&k, window, cx)

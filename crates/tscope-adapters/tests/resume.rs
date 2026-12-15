@@ -103,3 +103,32 @@ fn split_responses_and_late_results_survive_any_cut() {
         }
     }
 }
+
+/// An Edit whose result has no patch and is read after the checkpoint: the line counts from the
+/// call's input stand, in the part read and in the joined whole.
+#[test]
+fn an_edit_split_from_its_result_keeps_its_counts() {
+    let lines = [
+        r#"{"type":"user","uuid":"u1","sessionId":"s","timestamp":"2026-12-12T10:00:00Z","message":{"role":"user","content":"改一下"}}"#,
+        r#"{"type":"assistant","uuid":"u2","sessionId":"s","timestamp":"2026-12-12T10:00:01Z","message":{"id":"m1","role":"assistant","model":"claude-synthetic-1","content":[{"type":"tool_use","id":"t1","name":"Edit","input":{"file_path":"/w/a.rs","old_string":"a\nb","new_string":"c"}}]}}"#,
+        r#"{"type":"user","uuid":"u3","sessionId":"s","timestamp":"2026-12-12T10:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}"#,
+    ];
+    let body = lines.join("\n") + "\n";
+    let bytes = body.as_bytes();
+    let path = Path::new("/x/s.jsonl");
+    let whole = parse(path, bytes, false);
+    let counts = |t: &tscope_model::Trajectory| {
+        t.events.iter().find_map(|e| match &e.kind {
+            tscope_model::EventKind::ToolCall(c) => Some((c.lines_added, c.lines_removed)),
+            _ => None,
+        })
+    };
+    assert_eq!(counts(&whole), Some((Some(1), Some(2))));
+    let cut = lines[0].len() + lines[1].len() + 2;
+    let (mut t, r) = parse_from(path, &bytes[..cut], false, None);
+    let (d, _) = parse_from(path, &bytes[cut..], false, Some(&r));
+    let carried = &d.earlier_calls[0].call;
+    assert_eq!((carried.lines_added, carried.lines_removed), (Some(1), Some(2)));
+    t.extend(d);
+    assert_eq!(json(&t), json(&whole));
+}
