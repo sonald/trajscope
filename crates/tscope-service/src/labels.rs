@@ -176,3 +176,137 @@ impl Review {
         ReviewVm { query: self.query.clone(), progress, rows, more, failed: self.failed.clone(), empty }
     }
 }
+
+/// One code's agreement between two people (01 L-4).
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct CodeAgreement {
+    pub code: String,
+    /// On whole trajectories (else on steps).
+    pub whole: bool,
+    /// Places compared: trajectories both labelled (whole), or the steps either put any
+    /// label on in those trajectories (steps).
+    pub n: usize,
+    pub both: usize,
+    pub only_a: usize,
+    pub only_b: usize,
+    pub neither: usize,
+    /// Share of places where both said the same.
+    pub agree: f64,
+    /// Cohen's kappa; None when chance agreement is total (both always or never used it).
+    pub kappa: Option<f64>,
+}
+
+/// How two people's labels compare (01 L-4): over the trajectories both labelled.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct Agreement {
+    pub common: usize,
+    pub only_a: usize,
+    pub only_b: usize,
+    pub codes: Vec<CodeAgreement>,
+}
+
+/// Compare two people's labels (each, say, read from what `tscope labels export` wrote).
+/// Notes are not compared. Per code: on the whole trajectories both labelled, and on the steps
+/// either labelled in them.
+pub fn agree(a: &[Label], b: &[Label], codebook: &[Code]) -> Agreement {
+    use std::collections::BTreeSet;
+    let is_code = |l: &&Label| l.code != tscope_store::labels::NOTE;
+    let trajs = |x: &[Label]| x.iter().filter(is_code).map(|l| l.traj).collect::<BTreeSet<_>>();
+    let (ta, tb) = (trajs(a), trajs(b));
+    let common: BTreeSet<u64> = ta.intersection(&tb).copied().collect();
+    let set = |x: &[Label]| {
+        x.iter()
+            .filter(is_code)
+            .filter(|l| common.contains(&l.traj))
+            .map(|l| (l.traj, l.seq, l.code.clone()))
+            .collect::<HashSet<_>>()
+    };
+    let (sa, sb) = (set(a), set(b));
+    let steps: BTreeSet<(u64, u32)> = sa.iter().chain(sb.iter()).filter_map(|(t, s, _)| s.map(|s| (*t, s))).collect();
+    // Codes in the codebook's order, then any others either used.
+    let mut codes: Vec<String> = codebook.iter().map(|c| c.code.clone()).collect();
+    for (_, _, c) in sa.iter().chain(sb.iter()) {
+        if !codes.contains(c) {
+            codes.push(c.clone());
+        }
+    }
+    let mut out = Vec::new();
+    for code in &codes {
+        for whole in [true, false] {
+            let places: Vec<(u64, Option<u32>)> = if whole {
+                common.iter().map(|t| (*t, None)).collect()
+            } else {
+                steps.iter().map(|(t, s)| (*t, Some(*s))).collect()
+            };
+            let used = |s: &HashSet<(u64, Option<u32>, String)>| {
+                places.iter().any(|(t, q)| s.contains(&(*t, *q, code.clone())))
+            };
+            if places.is_empty() || !(used(&sa) || used(&sb)) {
+                continue;
+            }
+            let (mut both, mut only_a, mut only_b, mut neither) = (0, 0, 0, 0);
+            for (t, q) in &places {
+                let k = (*t, *q, code.clone());
+                match (sa.contains(&k), sb.contains(&k)) {
+                    (true, true) => both += 1,
+                    (true, false) => only_a += 1,
+                    (false, true) => only_b += 1,
+                    (false, false) => neither += 1,
+                }
+            }
+            let n = places.len();
+            let nf = n as f64;
+            let po = (both + neither) as f64 / nf;
+            let (pa, pb) = ((both + only_a) as f64 / nf, (both + only_b) as f64 / nf);
+            let pe = pa * pb + (1.0 - pa) * (1.0 - pb);
+            let kappa = if (1.0 - pe).abs() < 1e-12 { None } else { Some((po - pe) / (1.0 - pe)) };
+            out.push(CodeAgreement { code: code.clone(), whole, n, both, only_a, only_b, neither, agree: po, kappa });
+        }
+    }
+    Agreement {
+        common: common.len(),
+        only_a: ta.difference(&tb).count(),
+        only_b: tb.difference(&ta).count(),
+        codes: out,
+    }
+}
+
+/// Labels from what `tscope labels export` wrote, and its codebook.
+pub fn read_export(text: &str) -> Result<(Vec<Label>, Vec<Code>)> {
+    let (mut labels, mut codebook) = (Vec::new(), Vec::new());
+    for (i, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
+        let v: serde_json::Value = serde_json::from_str(line).with_context(|| format!("第 {} 行不是 JSON", i + 1))?;
+        if let Some(cb) = v.get("codebook") {
+            codebook = serde_json::from_value(cb.clone())?;
+        } else {
+            labels.push(serde_json::from_value(v).with_context(|| format!("第 {} 行不是一条标注", i + 1))?);
+        }
+    }
+    Ok((labels, codebook))
+}
+
+/// The comparison for the terminal.
+pub fn dump_agreement(g: &Agreement, codebook: &[Code]) -> String {
+    let name = |c: &str| codebook.iter().find(|x| x.code == c).map_or(c.to_string(), |x| x.name.clone());
+    let mut out =
+        format!("两人都标过的轨迹 {} 条（只有前一份标过 {} 条，只有后一份标过 {} 条）\n", g.common, g.only_a, g.only_b);
+    if g.codes.is_empty() {
+        out += "没有可以比的：两份没有共同标过的轨迹\n";
+    }
+    for c in &g.codes {
+        let at = if c.whole { "整条" } else { "步上" };
+        let kappa =
+            c.kappa.map_or("κ —（有人从不用或总在用，算不出）".to_string(), |k| format!("κ {k:.2}"));
+        out += &format!(
+            "{at}  {}  一致 {}/{}（{:.0}%）  {kappa}  都标 {} · 只有前一份 {} · 只有后一份 {}\n",
+            name(&c.code),
+            c.both + c.neither,
+            c.n,
+            c.agree * 100.0,
+            c.both,
+            c.only_a,
+            c.only_b
+        );
+    }
+    out
+}

@@ -256,6 +256,9 @@ enum LabelsCmd {
     Export { file: PathBuf },
     /// Read what export wrote: its codebook replaces this one, its labels are added.
     Import { file: PathBuf },
+    /// How two people's labels agree (each exported with `export`): per code, on the
+    /// trajectories both labelled — share agreeing and Cohen's kappa.
+    Agree { a: PathBuf, b: PathBuf },
     /// What still needs a label: the trajectories a TQL query picks (it must give `path`)
     /// that carry none yet.
     Queue {
@@ -887,6 +890,23 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        Cmd::Labels { cmd: Some(LabelsCmd::Agree { a, b }), .. } => {
+            use tscope_service::labels::{agree, dump_agreement, read_export};
+            let read = |p: &PathBuf| {
+                std::fs::read_to_string(p).with_context(|| format!("读不了 {}", p.display())).and_then(|t| {
+                    read_export(&t).with_context(|| format!("{} 不是 tscope labels export 写的", p.display()))
+                })
+            };
+            let ((la, mut cb), (lb, cb_b)) = (read(&a)?, read(&b)?);
+            if cb.is_empty() {
+                cb = cb_b;
+            }
+            if cb.is_empty() {
+                cb = tscope_store::labels::default_codebook();
+            }
+            print!("{}", dump_agreement(&agree(&la, &lb, &cb), &cb));
+            Ok(ExitCode::SUCCESS)
+        }
         Cmd::Labels { cmd, code, data } => {
             use tscope_store::labels::Labels;
             let data = data.or_else(tscope_service::index::default_root).context("找不到索引的目录，用 --data 指定")?;
@@ -901,6 +921,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     println!("共 {} 条", all.len());
                 }
                 Some(LabelsCmd::Codebook) => print!("{}", tscope_service::labels::dump_codebook(&l.codebook()?)),
+                Some(LabelsCmd::Agree { .. }) => unreachable!("handled above"),
                 Some(LabelsCmd::Add { file, code, step, note }) => {
                     let t = open(&file).with_context(|| format!("读不了 {}", file.display()))?;
                     let is_note = code == tscope_store::labels::NOTE;
