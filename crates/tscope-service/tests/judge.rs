@@ -370,3 +370,131 @@ fn answers_cut_off_stop_the_run() {
     assert!(d.stopped.unwrap().contains("连着 3 条回答都被截断"));
     assert!(d.calibration.is_none(), "a trial cut short is not a calibration");
 }
+
+/// A judge column on the task table: only answers a passed trial vouches for, per task.
+#[test]
+fn the_task_table_carries_passed_judge_columns() {
+    use tscope_store::judges::{Calibrated, Judge, Judges, Verdict as V};
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("index");
+    let row = |task: &str, ok: bool| {
+        json!({"instance_id": task, "model_name": "m", "target": ok, "exit_status": "submitted", "generated_patch": "", "eval_logs": "",
+               "trajectory": [{"role": "system", "text": "s"}, {"role": "user", "text": format!("Fix {task}.")}, {"role": "ai", "text": "Done.\n```\nsubmit\n```"}]})
+        .to_string()
+    };
+    let rows = [row("demo__a", true), row("demo__a", false), row("demo__b", false)];
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(dir.path().join("rows.jsonl"), rows.join("\n") + "\n").unwrap();
+    tscope_service::datasets::import(&data, &dir.path().join("rows.jsonl"), None, Some("demo/x")).unwrap();
+    let mut store = tscope_service::index::open_store(&data).unwrap();
+    let ds = tscope_service::datasets::source(&data);
+    tscope_service::index::index_scan(&mut store, &tscope_service::index::scan(&ds), &mut |_| {}).unwrap();
+    drop(store);
+    let all = tscope_service::index::open_store_reader(&data).unwrap().all_trajectories().unwrap();
+    assert_eq!(all.len(), 3);
+    let j = Judges::open(&data).unwrap();
+    for name in ["改测试", "没过线"] {
+        j.add(&Judge {
+            name: name.into(),
+            question: "?".into(),
+            yes_code: "fail".into(),
+            no_code: "pass".into(),
+            at: 1,
+            calibration: None,
+        })
+        .unwrap();
+        j.set_calibration(
+            name,
+            &Calibrated {
+                model: "m".into(),
+                prompt_version: "judge-1".into(),
+                passed: name == "改测试",
+                detail: "{}".into(),
+                at: 2,
+            },
+        )
+        .unwrap();
+        for (i, t) in all.iter().enumerate() {
+            j.put(&V {
+                judge: name.into(),
+                traj: t.traj_id,
+                path: t.path.clone(),
+                verdict: if i == 0 { "yes".into() } else { "no".into() },
+                seqs: vec![],
+                why: String::new(),
+                model: "m".into(),
+                prompt_version: "judge-1".into(),
+                cost: None,
+                at: 3,
+            })
+            .unwrap();
+        }
+    }
+    j.snapshot().unwrap();
+    let t = tscope_service::tasks::tasks_at(&data, "demo/x", tscope_service::tasks::Verdict::All).unwrap();
+    assert_eq!(t.judges, ["改测试"], "a column below the line is not on the table");
+    let cells: Vec<_> = t.rows.iter().map(|r| (r.task_id.clone(), r.judged.clone())).collect();
+    let first = all[0].task_id.clone().unwrap();
+    for (task, v) in cells {
+        assert_eq!(
+            v,
+            [if task == first {
+                if task == "demo__a" { "是 1 / 2" } else { "是 1 / 1" }
+            } else if task == "demo__a" {
+                "是 0 / 2"
+            } else {
+                "是 0 / 1"
+            }]
+        );
+    }
+    assert!(tscope_service::tasks::dump(&t, tscope_service::tasks::Verdict::All).contains("改测试 是"));
+}
+
+/// 加一列 on the page: the question typed, then the labels for 是 and 否.
+#[test]
+fn writing_a_judge_on_the_page() {
+    use tscope_service::shell::{Screen, Shell};
+    let dir = tempfile::tempdir().unwrap();
+    let (data, _) = setup(dir.path());
+    let mut sh = Shell::new(&data, 0);
+    sh.key("p");
+    sh.key("n");
+    assert_eq!(sh.screen, Screen::Judges);
+    // Letters are typed, not page keys.
+    sh.type_text("hj，改过测试吗？");
+    sh.key("backspace");
+    let vm = sh.vm();
+    assert_eq!(vm["page"]["new"]["step"], "question");
+    assert_eq!(vm["page"]["new"]["draft"], "hj，改过测试吗");
+    sh.key("enter");
+    assert_eq!(sh.vm()["page"]["new"]["step"], "yes");
+    assert_eq!(sh.vm()["page"]["new"]["codes"][1], "失败 · fail");
+    sh.key("j");
+    sh.key("enter");
+    let vm = sh.vm();
+    assert_eq!(vm["page"]["new"]["step"], "no");
+    assert_eq!(vm["page"]["new"]["yes"], "失败");
+    // The same label for both is refused; 通过 for 否.
+    sh.key("j");
+    sh.key("enter");
+    assert!(sh.vm()["page"]["failed"].as_str().unwrap().contains("两个不同的标注"));
+    sh.key("k");
+    sh.key("k");
+    sh.key("enter");
+    let vm = sh.vm();
+    assert_eq!(vm["page"]["stage"], "idle", "{vm}");
+    assert_eq!(vm["page"]["name"], "hj");
+    assert_eq!(vm["page"]["question"], "hj，改过测试吗");
+    assert_eq!(vm["page"]["judges"][0]["state"], "没试跑");
+    let j = judge::get(&data, "hj").unwrap();
+    assert_eq!((j.yes_code.as_str(), j.no_code.as_str()), ("fail", "pass"));
+    // Esc while writing goes back a step, then away; nothing made.
+    sh.key("n");
+    sh.type_text("x");
+    sh.key("enter");
+    sh.key("escape");
+    sh.key("escape");
+    assert_eq!(sh.vm()["page"]["stage"], "idle");
+    assert_eq!(judge::name_for("改过测试吗？", &["改过测试吗".into()]), "改过测试吗2");
+    assert_eq!(tscope_store::judges::Judges::read(&data).unwrap().list().unwrap().len(), 1);
+}

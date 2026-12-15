@@ -127,8 +127,10 @@ function hints(vm: Json): string {
       if (p?.stage === "confirm") return "Enter 发送 · Esc 取消"
       if (p?.stage === "running") return "正在运行 · Esc 停下（已有的回答会留着，再运行会接着做）"
       if (p?.stage === "planning") return "正在算要发多少 · Esc 不做了"
+      if (p?.stage === "new")
+        return p.new?.step === "question" ? "写一个是非问题 · Enter 下一步 · Esc 不加了" : "j/k 选标注 · Enter 选定 · Esc 上一步"
       const next = p?.next ? ` · Enter ${p.next}` : ""
-      return `j/k 换判定列 · Tab 换页签${next} · Esc 回主页`
+      return `j/k 换判定列 · Tab 换页签${next} · n 加一列 · Esc 回主页`
     }
     case "stats":
       return vm.editing ? "改查询 · Enter 运行 · Esc 不改了" : "/ 改查询 · w 周 · m 月 · j/k 移动 · Enter 打开"
@@ -207,11 +209,16 @@ function settings(frame: Frame, r: Rect, vm: Json, st: Styles) {
 function judges(frame: Frame, r: Rect, vm: Json, st: Styles) {
   const p = vm.page
   let y = r.y
+  if (p?.new) {
+    newJudge(frame, r, p, st)
+    return
+  }
   if (!p || p.judges.length === 0) {
     title(frame, r, y++, "判定列", st)
     y++
     put(frame, r.x, y++, "还没有判定列。一列是一个是非问题，先在人工标过的轨迹上试跑，过线才能对全部运行。", r.columns, st.muted)
-    put(frame, r.x, y++, "加一列：tscope judge new 名字 问题 --yes-code 标注 --no-code 标注", r.columns, st.muted)
+    put(frame, r.x, y++, "按 n 加一列", r.columns, st.muted)
+    if (p?.failed) put(frame, r.x, y++, p.failed, r.columns, st.bad)
     return
   }
   title(frame, r, y++, `判定列：${p.name}`, st)
@@ -276,6 +283,29 @@ function judges(frame: Frame, r: Rect, vm: Json, st: Styles) {
   for (const [m, style] of [[p.last, st.muted], [p.failed, st.bad]] as [string, any][])
     if (m) for (const l of wrap(m, right.columns - 2).slice(0, 3)) put(frame, right.x + 2, ry++, l, right.columns - 2, style)
   if (p.stage === "confirm" && p.send) judgeBox(frame, r, p.send, st)
+}
+
+/** 加一列: the question, then which label means 是 and which 否. */
+function newJudge(frame: Frame, r: Rect, p: Json, st: Styles) {
+  const n = p.new
+  let y = r.y
+  title(frame, r, y++, "加一列判定", st)
+  y++
+  put(frame, r.x, y++, "问题", r.columns, st.bold)
+  const q = n.step === "question" ? `${n.draft}▏` : n.draft
+  for (const l of wrap(q, r.columns - 2).slice(0, 3)) put(frame, r.x + 2, y++, l, r.columns - 2)
+  put(frame, r.x + 2, y++, "回答是、否或说不清，并写出依据的步骤。", r.columns - 2, st.muted)
+  y++
+  if (n.step !== "question") {
+    put(frame, r.x, y++, n.step === "yes" ? "人工标了哪个标注，算“是”" : `“是”= ${n.yes}；哪个标注算“否”`, r.columns, st.bold)
+    n.codes.forEach((c: string, i: number) => {
+      const on = i === n.pick
+      put(frame, r.x, y++, `${on ? "›" : " "} ${c}`, r.columns, on ? st.sel : undefined)
+    })
+    y++
+    put(frame, r.x, y++, "试跑用整条轨迹上标了这两个标注的会话，“是”“否”各至少 5 条。", r.columns, st.muted)
+  }
+  if (p.failed) put(frame, r.x, y++, p.failed, r.columns, st.bad)
 }
 
 function judgeBox(frame: Frame, area: Rect, s: Json, st: Styles) {
@@ -412,11 +442,16 @@ function tasks(frame: Frame, r: Rect, vm: Json, st: Styles) {
     x += widthOf(label) + 1
   }
   y += 2
-  const w = [Math.floor(r.columns * 0.5), 10, 10]
-  cols(frame, r, y++, ["题目", "通过", "平均步数", "结束方式"], w, st.muted, [false, true, true, false])
+  // 05 M5-7: judge columns (passed trials only), at most two.
+  const judges: string[] = (p.judges ?? []).slice(0, 2)
+  const jw = judges.map((j) => Math.max(12, widthOf(j) + 2))
+  const w = [Math.floor(r.columns * 0.5) - jw.reduce((a, b) => a + b, 0), 10, 10, ...jw]
+  const right = [false, true, true, ...judges.map(() => false), false]
+  cols(frame, r, y++, ["题目", "通过", "平均步数", ...judges, "结束方式"], w, st.muted, right)
   p.rows.forEach((t: Json, i: number) => {
     if (y >= r.y + r.rows) return
-    cols(frame, r, y++, [t.task, t.passed, String(t.steps), t.ending], w, i === vm.cursor ? st.sel : undefined, [false, true, true, false])
+    const js = judges.map((_, k) => t.judged?.[k] ?? "")
+    cols(frame, r, y++, [t.task, t.passed, String(t.steps), ...js, t.ending], w, i === vm.cursor ? st.sel : undefined, right)
   })
   if (!p.rows.length) put(frame, r.x, y, "这一类没有题", r.columns, st.muted)
 }

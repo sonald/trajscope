@@ -147,6 +147,20 @@ fn the_judges_page(cx: &mut TestAppContext) {
     assert_eq!(v.rows.len(), 10);
     assert!(v.rows.iter().all(|r| r.agree == "一致"));
     assert!(stub.0.lock().unwrap().iter().all(|b| !b.contains("test-key-9")));
+
+    // 加一列: the question box takes the letters (j, h stay text), Enter goes on to the labels.
+    cx.simulate_keystrokes("n");
+    cx.simulate_input("hj 改过吗");
+    let n = vm(cx).new.unwrap();
+    assert_eq!(n.draft, "hj 改过吗");
+    assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Judges);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(vm(cx).new.unwrap().step, tscope_service::judge::NewStep::Yes);
+    cx.simulate_keystrokes("j enter enter");
+    let v = vm(cx);
+    assert!(v.new.is_none(), "{:?}", v.failed);
+    assert_eq!(v.name, "hj 改过吗");
+    assert_eq!(v.judges.len(), 2);
     cx.simulate_keystrokes("escape");
     assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Home);
 }

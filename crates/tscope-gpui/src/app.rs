@@ -181,6 +181,7 @@ pub struct AppView {
     pub settings: Option<SettingsUi>,
     /// 判定列: the page, and its plan or run going off the main thread.
     pub judges: Option<tscope_service::judge::JudgePage>,
+    judge_input: Entity<InputState>,
     judge_work: Option<Task<()>>,
     judge_tick: Option<Task<()>>,
 }
@@ -246,6 +247,19 @@ impl AppView {
             }
         })
         .detach();
+        let judge_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("例如：这条采样有没有改动题目自带的测试文件？"));
+        cx.subscribe_in(&judge_input, window, |this, input, ev: &InputEvent, window, cx| match ev {
+            InputEvent::Change => {
+                let q = input.read(cx).value().to_string();
+                if let Some(p) = &mut this.judges {
+                    p.set_draft(&q);
+                }
+            }
+            InputEvent::PressEnter { .. } => this.judge_question_done(window, cx),
+            _ => {}
+        })
+        .detach();
         let mut v = AppView {
             o,
             dark,
@@ -281,6 +295,7 @@ impl AppView {
             open_when_indexed: None,
             settings: None,
             judges: None,
+            judge_input,
             judge_work: None,
             judge_tick: None,
             found_every: Vec::new(),
@@ -883,6 +898,7 @@ impl AppView {
         }
         use tscope_service::tasks::Verdict;
         if self.screen == Screen::Judges && self.judge_key(key, cx) {
+            self.judge_focus(window, cx);
             return true;
         }
         let no_box = matches!(
@@ -1800,6 +1816,9 @@ impl AppView {
             }));
         let cell =
             |w: f32, right: bool| div().flex_none().w(relative(w)).px(px(14.)).when(right, |d| d.flex().justify_end());
+        // 05 M5-7: judge columns whose trial passed, at most two.
+        let judges: Vec<String> = t.judges.iter().take(2).cloned().collect();
+        let jn = judges.len();
         let head = div()
             .flex()
             .py(px(10.))
@@ -1808,9 +1827,12 @@ impl AppView {
             .text_size(px(13.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(p.faint)
-            .child(cell(0.52, false).child("题目"))
+            .child(cell(0.52 - 0.14 * jn as f32, false).child("题目"))
             .child(cell(0.14, true).child("通过"))
             .child(cell(0.14, true).child("平均步数"))
+            .children(
+                judges.iter().map(|j| cell(0.14, false).child(div().truncate().text_color(p.ink).child(j.clone()))),
+            )
             .child(cell(0.20, false).child("结束方式"));
         let rows = t.rows.iter().enumerate().map(|(i, r)| {
             let task = r.task_id.clone();
@@ -1826,9 +1848,10 @@ impl AppView {
                 .when(i == self.cursor, |d| d.bg(p.sel))
                 .hover(|s| s.bg(p.sel))
                 .on_click(cx.listener(move |this, _, _, cx| this.show_group(&task, cx)))
-                .child(cell(0.52, false).child(div().truncate().child(r.task_id.clone())))
+                .child(cell(0.52 - 0.14 * jn as f32, false).child(div().truncate().child(r.task_id.clone())))
                 .child(cell(0.14, true).child(r.passed_text()))
                 .child(cell(0.14, true).child(format!("{:.0}", r.avg_steps)))
+                .children(r.judged.iter().take(jn).map(|v| cell(0.14, false).child(v.clone())))
                 .child(cell(0.20, false).text_color(p.muted).child(div().truncate().child(r.ending_text())))
         });
         let empty = t.rows.is_empty().then(|| div().py(px(24.)).text_color(p.faint).child("这一类没有题"));
@@ -2459,12 +2482,18 @@ impl Render for AppView {
                 let Some(k) = key_name(&ev.keystroke) else { return };
                 let page_key = this.screen == Screen::Sessions && matches!(k.as_str(), "up" | "down" | "escape");
                 let dialog_key = this.opening.is_some() && k == "escape";
+                if k == "escape" && this.judge_typing(window, cx) {
+                    this.judge_key("escape", cx);
+                    window.focus(&this.focus, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if (page_key || dialog_key) && this.press(&k, window, cx) {
                     cx.stop_propagation();
                 }
             }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                if this.settings_typing(window, cx) {
+                if this.settings_typing(window, cx) || this.judge_typing(window, cx) {
                     return;
                 }
                 // A letter typed into a search or query box is the box's, not a page key.

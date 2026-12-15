@@ -378,6 +378,11 @@ impl Shell {
                 self.set_query(&q);
             }
             Screen::Stats if self.editing => self.stats_query.push_str(text),
+            Screen::Judges => {
+                if let Some(p) = &mut self.judges {
+                    p.type_text(text);
+                }
+            }
             Screen::Reader => {
                 if let Some(r) = &mut self.reader {
                     if r.ask_typing() {
@@ -730,7 +735,8 @@ impl Shell {
                     "dataset": t.dataset, "tasks": t.tasks, "trajectories": t.trajectories, "per_task": t.per_task,
                     "tab": self.task_tab.text(),
                     "tabs": Verdict::TABS.iter().zip(t.counts).map(|(v, n)| json!({"name": v.text(), "count": n})).collect::<Vec<_>>(),
-                    "rows": t.rows.iter().map(|r| json!({"task": r.task_id, "passed": r.passed_text(), "steps": (r.avg_steps).round() as i64, "ending": r.ending_text()})).collect::<Vec<_>>(),
+                    "judges": t.judges,
+                    "rows": t.rows.iter().map(|r| json!({"task": r.task_id, "passed": r.passed_text(), "steps": (r.avg_steps).round() as i64, "ending": r.ending_text(), "judged": r.judged})).collect::<Vec<_>>(),
                 }),
                 None => Value::Null,
             },

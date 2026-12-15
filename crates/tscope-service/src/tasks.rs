@@ -49,6 +49,9 @@ pub struct TaskRow {
     pub verdict: Verdict,
     /// The task's first sample, to open.
     pub first_path: String,
+    /// Per judge column of [`TaskTable::judges`]: "是 2 / 4" (of the samples it answered), or
+    /// empty. Only answers a passed trial vouches for (05 M5-7).
+    pub judged: Vec<String>,
 }
 
 impl TaskRow {
@@ -77,6 +80,8 @@ pub struct TaskTable {
     pub counts: [usize; 5],
     /// The tasks under the chosen tab.
     pub rows: Vec<TaskRow>,
+    /// Judge columns with answers on this dataset (passed trials only).
+    pub judges: Vec<String>,
 }
 
 /// Whether a sample passed: true, false, or NULL when it was not evaluated (SQL).
@@ -134,7 +139,20 @@ pub fn tasks(q: &Query, dataset: &str, tab: Verdict) -> Result<TaskTable> {
         quote(dataset)
     ))?;
     let n = |v: &Option<String>| v.as_deref().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+    // The judge columns: the `judged` view holds only vouched answers.
+    let judged = q.table(&format!(
+        "SELECT coalesce(t.task_id, t.native_id), j.judge, count(*) FILTER (WHERE j.verdict = 'yes'), count(*)
+         FROM trajectories t JOIN judged j ON j.traj_id = t.traj_id
+         WHERE t.harness = 'dataset' AND t.dataset = {} GROUP BY 1, 2 ORDER BY 2",
+        quote(dataset)
+    ))?;
     let mut table = TaskTable { dataset: dataset.to_string(), ..Default::default() };
+    for r in &judged.rows {
+        let j = r[1].clone().unwrap_or_default();
+        if !table.judges.contains(&j) {
+            table.judges.push(j);
+        }
+    }
     let mut all = Vec::new();
     for r in &t.rows {
         let (samples, evaluated, passed) = (n(&r[1]) as usize, n(&r[2]) as usize, n(&r[3]) as usize);
@@ -162,6 +180,17 @@ pub fn tasks(q: &Query, dataset: &str, tab: Verdict) -> Result<TaskTable> {
             endings,
             verdict,
             first_path: r[5].clone().unwrap_or_default(),
+            judged: table
+                .judges
+                .iter()
+                .map(|j| {
+                    judged
+                        .rows
+                        .iter()
+                        .find(|x| x[0] == r[0] && x[1].as_deref() == Some(j.as_str()))
+                        .map_or(String::new(), |x| format!("是 {} / {}", n(&x[2]) as usize, n(&x[3]) as usize))
+                })
+                .collect(),
         });
     }
     table.tasks = all.len();
@@ -190,7 +219,11 @@ pub fn dump(t: &TaskTable, tab: Verdict) -> String {
     s += &tabs.join("  ");
     s.push('\n');
     for r in &t.rows {
-        s += &format!("{}  通过 {}  平均 {:.0} 步  {}\n", r.task_id, r.passed_text(), r.avg_steps, r.ending_text());
+        s += &format!("{}  通过 {}  平均 {:.0} 步  {}", r.task_id, r.passed_text(), r.avg_steps, r.ending_text());
+        for (j, v) in t.judges.iter().zip(&r.judged).filter(|(_, v)| !v.is_empty()) {
+            s += &format!("  {j} {v}");
+        }
+        s.push('\n');
     }
     s
 }

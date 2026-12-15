@@ -603,6 +603,42 @@ pub enum Stage {
     /// The send box: [`JudgePage::plan`] is what goes.
     Confirm,
     Running,
+    /// Writing a new judge: its question, then the labels that mean 是 and 否.
+    New,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NewStep {
+    Question,
+    Yes,
+    No,
+}
+
+/// A judge being written on the page.
+#[derive(Clone, Debug)]
+pub struct NewJudge {
+    pub step: NewStep,
+    pub draft: String,
+    /// The codebook, to choose from.
+    pub codes: Vec<tscope_store::labels::Code>,
+    pub pick: usize,
+    pub yes: Option<String>,
+}
+
+/// A short name from a question: up to its first stop, at most 12 characters, not one
+/// already taken.
+pub fn name_for(question: &str, taken: &[String]) -> String {
+    let head: String = question.trim().chars().take_while(|c| !"？?，,。.：:；;！!".contains(*c)).take(12).collect();
+    let head = head.trim();
+    let base = if head.is_empty() { "判定".to_string() } else { head.to_string() };
+    let mut name = base.clone();
+    let mut n = 2;
+    while taken.contains(&name) {
+        name = format!("{base}{n}");
+        n += 1;
+    }
+    name
 }
 
 /// The 判定列 page: the judges, one of them open, its trial and its answers; Enter takes the
@@ -619,6 +655,7 @@ pub struct JudgePage {
     pub plan: Option<(BatchPlan, Vec<Target>)>,
     pub last: Option<BatchDone>,
     pub failed: Option<String>,
+    pub new: Option<NewJudge>,
     awaited: Option<u64>,
     work: Option<JudgeWork>,
     progress: std::sync::Arc<Progress>,
@@ -642,6 +679,7 @@ impl JudgePage {
             plan: None,
             last: None,
             failed: None,
+            new: None,
             awaited: None,
             work: None,
             progress: Default::default(),
@@ -736,7 +774,12 @@ impl JudgePage {
                 }
                 _ => false,
             },
+            Stage::New => self.new_key(k),
             Stage::Idle => match k {
+                "n" => {
+                    self.start_new();
+                    true
+                }
                 "j" | "down" if self.at + 1 < self.judges.len() => {
                     self.select(self.at + 1);
                     true
@@ -762,6 +805,109 @@ impl JudgePage {
                 }
                 _ => false,
             },
+        }
+    }
+
+    /// 加一列: write the question first.
+    pub fn start_new(&mut self) {
+        let codes = Labels::read(&self.data).and_then(|l| l.codebook()).unwrap_or_default();
+        self.new = Some(NewJudge { step: NewStep::Question, draft: String::new(), codes, pick: 0, yes: None });
+        self.stage = Stage::New;
+        self.failed = None;
+        self.last = None;
+    }
+
+    /// Whether the question is being typed (text goes to [`JudgePage::type_text`]).
+    pub fn typing(&self) -> bool {
+        self.new.as_ref().is_some_and(|n| n.step == NewStep::Question)
+    }
+
+    pub fn type_text(&mut self, text: &str) {
+        if let Some(n) = self.new.as_mut().filter(|n| n.step == NewStep::Question) {
+            n.draft.push_str(text);
+        }
+    }
+
+    /// The question's text as a whole (the desktop's box).
+    pub fn set_draft(&mut self, text: &str) {
+        if let Some(n) = self.new.as_mut().filter(|n| n.step == NewStep::Question) {
+            n.draft = text.to_string();
+        }
+    }
+
+    fn new_key(&mut self, k: &str) -> bool {
+        let Some(n) = self.new.as_mut() else { return false };
+        match (n.step, k) {
+            (_, "escape") => {
+                match n.step {
+                    NewStep::Question => {
+                        self.new = None;
+                        self.stage = Stage::Idle;
+                    }
+                    NewStep::Yes => n.step = NewStep::Question,
+                    NewStep::No => {
+                        n.step = NewStep::Yes;
+                        n.yes = None;
+                    }
+                }
+                true
+            }
+            (NewStep::Question, "backspace") => {
+                n.draft.pop();
+                true
+            }
+            (NewStep::Question, "enter") => {
+                if n.draft.trim().is_empty() {
+                    return true;
+                }
+                if n.codes.len() < 2 {
+                    self.failed = Some("编码本里至少要有两个标注（tscope labels codebook）".into());
+                    return true;
+                }
+                n.step = NewStep::Yes;
+                n.pick = 0;
+                true
+            }
+            (NewStep::Question, _) => false,
+            (_, "j" | "down") => {
+                n.pick = (n.pick + 1).min(n.codes.len().saturating_sub(1));
+                true
+            }
+            (_, "k" | "up") => {
+                n.pick = n.pick.saturating_sub(1);
+                true
+            }
+            (NewStep::Yes, "enter") => {
+                n.yes = n.codes.get(n.pick).map(|c| c.code.clone());
+                n.step = NewStep::No;
+                n.pick = usize::from(n.pick == 0);
+                true
+            }
+            (NewStep::No, "enter") => {
+                let (Some(yes), Some(no)) = (n.yes.clone(), n.codes.get(n.pick).map(|c| c.code.clone())) else {
+                    return true;
+                };
+                if yes == no {
+                    self.failed = Some("“是”和“否”要用两个不同的标注".into());
+                    return true;
+                }
+                let question = n.draft.trim().to_string();
+                let taken: Vec<String> = self.judges.iter().map(|j| j.name.clone()).collect();
+                let name = name_for(&question, &taken);
+                match new(&self.data, &name, &question, &yes, &no) {
+                    Ok(_) => {
+                        self.new = None;
+                        self.stage = Stage::Idle;
+                        self.failed = None;
+                        self.reload();
+                        let at = self.judges.iter().position(|j| j.name == name).unwrap_or(0);
+                        self.select(at);
+                    }
+                    Err(e) => self.failed = Some(format!("{e:#}")),
+                }
+                true
+            }
+            _ => true,
         }
     }
 
@@ -899,6 +1045,16 @@ impl JudgePage {
             model: model.clone().unwrap_or_default(),
             stage: self.stage,
             failed: self.failed.clone(),
+            new: self.new.as_ref().map(|n| NewVm {
+                step: n.step,
+                draft: n.draft.clone(),
+                codes: n.codes.iter().map(|c| format!("{} · {}", c.name, c.code)).collect(),
+                pick: n.pick,
+                yes: n
+                    .yes
+                    .as_ref()
+                    .map(|y| n.codes.iter().find(|c| &c.code == y).map_or(y.clone(), |c| c.name.clone())),
+            }),
             ..JudgeVm::default()
         };
         let Some(j) = self.judge() else { return vm };
@@ -1068,6 +1224,19 @@ pub struct JudgeVm {
     pub progress: Option<(usize, usize)>,
     pub last: Option<String>,
     pub failed: Option<String>,
+    /// 加一列, while it is being written.
+    pub new: Option<NewVm>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct NewVm {
+    pub step: NewStep,
+    pub draft: String,
+    /// "失败 · fail".
+    pub codes: Vec<String>,
+    pub pick: usize,
+    /// The label chosen for 是, by its name.
+    pub yes: Option<String>,
 }
 
 impl Default for JudgeVm {
@@ -1091,6 +1260,7 @@ impl Default for JudgeVm {
             progress: None,
             last: None,
             failed: None,
+            new: None,
         }
     }
 }

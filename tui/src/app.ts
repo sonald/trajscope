@@ -31,6 +31,7 @@ function typing(vm: Json): boolean {
   if (vm.screen === "sessions") return true
   if (vm.screen === "stats") return !!vm.editing
   if (vm.screen === "reader") return !!vm.page?.search?.on || vm.page?.ask?.stage === "typing"
+  if (vm.screen === "judges") return vm.page?.new?.step === "question"
   return false
 }
 

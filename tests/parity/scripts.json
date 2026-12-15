@@ -10,6 +10,7 @@
   {"name": "labels", "steps": [{"keys": ["j", "enter", "2", "[", "b", "enter", "j", "u", "G"]}]},
   {"name": "settings", "steps": [{"keys": [",", "enter", "j", "j", "enter", "j", "enter", "k"]}]},
   {"name": "judges-off", "steps": [{"keys": ["p", "enter", "tab"]}]},
+  {"name": "judges-new", "steps": [{"keys": ["p", "n"]}, {"type": "hj 改过"}, {"keys": ["enter", "j"]}]},
   {"name": "judges", "llm": true, "steps": [{"keys": ["p", "tab", "enter"]}]},
   {"name": "ask", "llm": true, "steps": [{"keys": ["j", "enter", "a"]}, {"type": "哪里出错"}, {"keys": ["enter"]}]}
 ]

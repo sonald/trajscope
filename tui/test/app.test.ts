@@ -314,6 +314,25 @@ test("judge columns: the page, and a trial refused without enough labels (nothin
     assert.equal(bodies.length, 0)
     await press("tab")
     assert.equal(made.ui.vm.page.tab, "disagree")
+    // 加一列: the question typed (letters are not page keys), then the labels.
+    await press("n")
+    for (const ch of "hj 改过吗") {
+      t.type(ch)
+      await made.idle()
+    }
+    t.frame.redraw()
+    t.settle()
+    assert.match(screen(), /加一列判定/)
+    assert.match(screen(), /hj 改过吗/)
+    await press("enter")
+    assert.match(screen(), /人工标了哪个标注，算“是”/)
+    await press("j")
+    await press("enter")
+    assert.match(screen(), /“是”= 失败；哪个标注算“否”/)
+    await press("enter")
+    assert.equal(made.ui.vm.page.stage, "idle", screen())
+    assert.match(screen(), /判定列：hj/)
+    assert.equal(made.ui.vm.page.judges.length, 2)
     await press("escape")
     assert.equal(made.ui.vm.screen, "home")
   } finally {

@@ -3,10 +3,11 @@
 //! steps on the right (问题, 试跑, 对全部运行). Enter takes the next step: it is planned off
 //! the main thread, shown in the send box, and only sent from there.
 
+use gpui_kit::component::input::Input;
 use gpui_kit::component::{Icon, IconName};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use tscope_service::judge::{JudgePage, JudgeVm, Stage, Tab};
+use tscope_service::judge::{JudgePage, JudgeVm, NewStep, NewVm, Stage, Tab};
 use tscope_service::llm::Settings;
 
 use super::{AppView, Screen};
@@ -75,6 +76,35 @@ impl AppView {
         }));
     }
 
+    /// The question box has the keys.
+    pub(super) fn judge_typing(&self, window: &Window, cx: &App) -> bool {
+        self.judge_input.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    /// While a question is being written its box has the keys; else the page has them.
+    pub(super) fn judge_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typing = self.judges.as_ref().is_some_and(JudgePage::typing);
+        if typing && !self.judge_typing(window, cx) {
+            let draft = self.judges.as_ref().and_then(|p| p.new.as_ref()).map(|n| n.draft.clone()).unwrap_or_default();
+            self.judge_input.update(cx, |s, cx| {
+                s.set_value(draft, window, cx);
+                s.focus(window, cx);
+            });
+        } else if !typing && self.judge_typing(window, cx) {
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    /// Enter in the question box: on to the labels.
+    pub(super) fn judge_question_done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let q = self.judge_input.read(cx).value().to_string();
+        if let Some(p) = &mut self.judges {
+            p.set_draft(&q);
+        }
+        self.judge_key("enter", cx);
+        self.judge_focus(window, cx);
+    }
+
     /// A plan or a run is going (tests wait for it).
     pub fn is_judging(&self) -> bool {
         self.judges.as_ref().is_some_and(JudgePage::busy)
@@ -82,6 +112,9 @@ impl AppView {
 
     pub(super) fn judges_page(&self, p: Palette, cx: &mut Context<Self>) -> Div {
         let vm = self.judges.as_ref().map(JudgePage::vm).unwrap_or_default();
+        if let Some(n) = vm.new.clone() {
+            return self.new_judge(n, vm.failed.clone(), p, cx);
+        }
         let title =
             |s: String| div().text_size(px(24.)).font_weight(FontWeight::SEMIBOLD).line_height(relative(1.3)).child(s);
         if vm.judges.is_empty() {
@@ -91,7 +124,26 @@ impl AppView {
                 .child(div().text_color(p.muted).child(
                     "一列是一个是非问题，例如“它有没有改测试文件让测试通过”。先在人工标过的轨迹上试跑，和人工比一致率过线了，才能对全部运行；结果是查询里的一列（judged）。",
                 ))
-                .child(div().text_color(p.faint).child("还没有判定列。加一列：tscope judge new 名字 问题 --yes-code 标注 --no-code 标注"));
+                .child(
+                    div().flex().child(
+                        div()
+                            .id("judge-new")
+                            .h(px(40.))
+                            .px(px(18.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(8.))
+                            .cursor_pointer()
+                            .font_weight(FontWeight::MEDIUM)
+                            .bg(p.ink)
+                            .text_color(p.bg)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.judge_key("n", cx);
+                                this.judge_focus(window, cx);
+                            }))
+                            .child("加一列判定"),
+                    ),
+                );
             return div().flex_1().min_h_0().flex().justify_center().child(col);
         }
         let left = div()
@@ -105,7 +157,7 @@ impl AppView {
             .flex_col()
             .gap(px(24.))
             .child(title(format!("判定列：{}", vm.name)))
-            .when(vm.judges.len() > 1, |d| d.child(self.judge_chips(&vm, p, cx)))
+            .child(self.judge_chips(&vm, p, cx))
             .child(self.judge_tabs(&vm, p, cx))
             .child(judge_table(&vm, p));
         let body = div().flex_1().min_h_0().flex().relative().child(left).child(self.judge_panel(&vm, p, cx));
@@ -115,29 +167,123 @@ impl AppView {
         }
     }
 
+    /// 加一列: the question in its box, then which label means 是 and which 否.
+    fn new_judge(&self, n: NewVm, failed: Option<String>, p: Palette, cx: &mut Context<Self>) -> Div {
+        let mut col = Self::column(720.)
+            .gap(px(20.))
+            .child(div().text_size(px(24.)).font_weight(FontWeight::SEMIBOLD).child("加一列判定"))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("问题"))
+                    .child(if n.step == NewStep::Question {
+                        div().child(Input::new(&self.judge_input)).into_any_element()
+                    } else {
+                        div().child(n.draft.clone()).into_any_element()
+                    })
+                    .child(
+                        div().text_size(px(14.)).text_color(p.muted).child("回答是、否或说不清，并写出依据的步骤。"),
+                    ),
+            );
+        if n.step != NewStep::Question {
+            let head = match (&n.step, &n.yes) {
+                (NewStep::No, Some(y)) => format!("“是”= {y}；哪个标注算“否”"),
+                _ => "人工标了哪个标注，算“是”".into(),
+            };
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(head))
+                    .children(n.codes.iter().enumerate().map(|(i, c)| {
+                        let on = i == n.pick;
+                        div()
+                            .id(("judge-code", i))
+                            .h(px(40.))
+                            .px(px(12.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(8.))
+                            .cursor_pointer()
+                            .when(on, |d| d.bg(p.sel).font_weight(FontWeight::MEDIUM))
+                            .hover(|s| s.bg(p.sel))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(pg) = &mut this.judges
+                                    && let Some(nj) = &mut pg.new
+                                {
+                                    nj.pick = i;
+                                }
+                                this.judge_key("enter", cx);
+                            }))
+                            .child(c.clone())
+                    }))
+                    .child(
+                        div()
+                            .pt(px(8.))
+                            .text_size(px(14.))
+                            .text_color(p.faint)
+                            .child("试跑用整条轨迹上标了这两个标注的会话，“是”“否”各至少 5 条。"),
+                    ),
+            );
+        }
+        if let Some(f) = failed {
+            col = col.child(div().text_color(p.bad).child(f));
+        }
+        col = col.child(div().text_size(px(13.)).text_color(p.faint).child(if n.step == NewStep::Question {
+            "Enter 下一步 · Esc 不加了"
+        } else {
+            "j/k 选标注 · Enter 选定 · Esc 上一步"
+        }));
+        div().flex_1().min_h_0().flex().justify_center().child(col)
+    }
+
     fn judge_chips(&self, vm: &JudgeVm, p: Palette, cx: &mut Context<Self>) -> Div {
-        div().flex().flex_wrap().gap(px(8.)).children(vm.judges.iter().enumerate().map(|(i, j)| {
-            let on = i == vm.at;
-            div()
-                .id(("judge", i))
-                .cursor_pointer()
-                .h(px(32.))
-                .px(px(12.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .rounded(px(8.))
-                .when(on, |d| d.bg(p.sel).font_weight(FontWeight::MEDIUM))
-                .when(!on, |d| d.text_color(p.muted).hover(|s| s.text_color(p.ink)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(pg) = &mut this.judges {
-                        pg.select(i);
-                        cx.notify();
-                    }
-                }))
-                .child(j.name.clone())
-                .child(div().text_size(px(13.)).text_color(p.faint).child(j.state.clone()))
-        }))
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(8.))
+            .children(vm.judges.iter().enumerate().map(|(i, j)| {
+                let on = i == vm.at;
+                div()
+                    .id(("judge", i))
+                    .cursor_pointer()
+                    .h(px(32.))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .rounded(px(8.))
+                    .when(on, |d| d.bg(p.sel).font_weight(FontWeight::MEDIUM))
+                    .when(!on, |d| d.text_color(p.muted).hover(|s| s.text_color(p.ink)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(pg) = &mut this.judges {
+                            pg.select(i);
+                            cx.notify();
+                        }
+                    }))
+                    .child(j.name.clone())
+                    .child(div().text_size(px(13.)).text_color(p.faint).child(j.state.clone()))
+            }))
+            .child(
+                div()
+                    .id("judge-add")
+                    .cursor_pointer()
+                    .h(px(32.))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(8.))
+                    .text_color(p.muted)
+                    .hover(|s| s.text_color(p.ink).bg(p.sel))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.judge_key("n", cx);
+                        this.judge_focus(window, cx);
+                    }))
+                    .child("+ 加一列"),
+            )
     }
 
     fn judge_tabs(&self, vm: &JudgeVm, p: Palette, cx: &mut Context<Self>) -> Div {
