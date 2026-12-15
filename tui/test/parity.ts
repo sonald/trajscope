@@ -25,6 +25,7 @@ function state(vm: any, rows: any[]): any {
         title: p.title, page: p.page, turn: p.turn, selected: p.selected ?? null,
         focus: p.focus_key ?? null, query: p.search.query, card: p.card?.head ?? null,
         marked: p.marked ?? null, whole: p.marks ?? [],
+        note: p.note ? [p.note.what, p.note.draft] : null,
         marks: rows.filter((r: any) => r.marks?.length).map((r: any) => [r.key, r.marks]),
         llm: p.llm,
         ask: p.ask ? { kind: p.ask.kind, stage: p.ask.stage, asked: p.ask.asked, draft: p.ask.draft, send: p.ask.send ? [p.ask.send.size, p.ask.send.to] : null } : null,
@@ -51,6 +52,10 @@ function state(vm: any, rows: any[]): any {
       s.settings = { enabled: m.enabled, kind: m.kind, model: m.model, confirm_first: m.confirm_first, key: m.key }
       break
     }
+    case "review":
+      s.cursor = vm.cursor
+      s.review = p
+      break
     case "judges":
       s.judges = p
       break

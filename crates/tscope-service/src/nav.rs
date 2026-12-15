@@ -17,6 +17,17 @@ use crate::reader::{Block, NoteKind, ReaderModel, ReaderOpts, StepStatus, StepVm
 
 pub const BUILTIN_KEYMAP: &str = include_str!("../../../shared/keymap.toml");
 
+/// The note box: a note on one step, or on the whole trajectory (`seq` None).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct NoteBox {
+    pub seq: Option<u32>,
+    /// What it is on, for the box's title: "第 2.3 步", "整条会话".
+    pub what: String,
+    pub draft: String,
+    /// The note that was there when the box opened.
+    pub had: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
@@ -232,6 +243,8 @@ pub struct ReaderNav {
     labels: std::cell::RefCell<Option<tscope_store::labels::Labels>>,
     /// What the last mark did, for the status line: "标了 通过", "去掉 通过".
     pub marked: Option<String>,
+    /// The note box (01 L-1), while open: `m` on a step, `M` on the whole trajectory.
+    pub note: Option<NoteBox>,
     /// The LLM features, when they are on (05 M5-6).
     llm: Option<crate::ask::LlmCtx>,
     /// 问这条会话 / 回合摘要, while open.
@@ -284,6 +297,7 @@ impl ReaderNav {
             labels_dir: None,
             labels: Default::default(),
             marked: None,
+            note: None,
             llm: None,
             ask: None,
             summaries: None,
@@ -731,6 +745,11 @@ impl ReaderNav {
     /// Handle a key by its name. Returns false for keys the reader does not use.
     pub fn key(&mut self, key: &str) -> bool {
         self.marked = None;
+        // The note box is modal: Enter keeps the note, Esc drops the edit, other keys are its.
+        if self.note.is_some() {
+            self.note_key(key);
+            return true;
+        }
         // The panel's box and buttons take the keys first (before search, the keymap and
         // the codebook): typing "bug" types, it does not label.
         // The send box is modal; otherwise keys the panel does not use move the reader, so
@@ -783,12 +802,91 @@ impl ReaderNav {
             }
             return true;
         }
+        if matches!(key, "m" | "M") && self.ask.is_none() && self.open_note(key == "M") {
+            return true;
+        }
         match self.keys.get(key).copied() {
             Some(a) => {
                 self.act(a);
                 true
             }
             None => self.mark(key),
+        }
+    }
+
+    /// Open the note box on the focused step (on the 对话 page), or on the whole trajectory,
+    /// with the note that is there already.
+    fn open_note(&mut self, whole: bool) -> bool {
+        if self.labels_dir.is_none() || (!whole && self.page != Page::Convo) {
+            return false;
+        }
+        let seq = if whole { None } else { self.mark_target() };
+        if !whole && seq.is_none() {
+            return false;
+        }
+        let traj = crate::index::traj_id_of(&self.traj);
+        let had = self.with_labels(false, |l| l.note(traj, seq).ok().flatten()).flatten().unwrap_or_default();
+        let what = match seq {
+            None => "整条会话".to_string(),
+            Some(_) => match self.focus.as_deref().and_then(|k| k.strip_prefix('t')).and_then(|k| k.split_once('.')) {
+                Some((turn, "p")) => format!("第 {turn} 回合的消息"),
+                Some((turn, n)) if n.starts_with('n') => format!("第 {turn}.{} 步", &n[1..]),
+                // As in mark_target: the open step, else the turn's message.
+                _ => match self.selected() {
+                    Some((turn, n)) => format!("第 {turn}.{n} 步"),
+                    None => self.current().map_or("这一步".into(), |t| format!("第 {} 回合的消息", t.index)),
+                },
+            },
+        };
+        self.note = Some(NoteBox { seq, what, draft: had.clone(), had });
+        true
+    }
+
+    fn note_key(&mut self, key: &str) {
+        let Some(b) = &mut self.note else { return };
+        match key {
+            "escape" => self.note = None,
+            "backspace" => {
+                b.draft.pop();
+            }
+            "enter" => {
+                let b = self.note.take().expect("open");
+                if b.draft.trim() == b.had.trim() {
+                    return;
+                }
+                let at = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as i64);
+                let traj = crate::index::traj_id_of(&self.traj);
+                let path = self.traj.path.clone();
+                let done = self.with_labels(true, |l| l.set_note(traj, &path, b.seq, &b.draft, at));
+                self.marked = Some(match done {
+                    Some(Ok(())) if b.draft.trim().is_empty() => format!("删了{}的笔记", b.what),
+                    Some(Ok(())) => format!("记下了{}的笔记", b.what),
+                    Some(Err(e)) => format!("记不下：{e}"),
+                    None => "记不下：打不开标注文件".into(),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    /// The note box has the keys (front ends send typed text, not keys).
+    pub fn note_typing(&self) -> bool {
+        self.note.is_some()
+    }
+
+    /// Text typed into the note box.
+    pub fn note_type(&mut self, text: &str) {
+        if let Some(b) = &mut self.note {
+            b.draft.push_str(text);
+        }
+    }
+
+    /// What the box holds now (a front end with its own text box sends it all).
+    pub fn set_note_draft(&mut self, text: &str) {
+        if let Some(b) = &mut self.note {
+            b.draft = text.to_string();
         }
     }
 
@@ -1127,7 +1225,11 @@ impl ReaderNav {
         let Some((codebook, labels)) = got else { return out };
         let names: HashMap<String, String> = codebook.into_iter().map(|c| (c.code, c.name)).collect();
         for l in labels {
-            let name = names.get(&l.code).cloned().unwrap_or(l.code);
+            let name = if l.code == tscope_store::labels::NOTE {
+                format!("笔记：{}", l.note)
+            } else {
+                names.get(&l.code).cloned().unwrap_or(l.code)
+            };
             out.entry(l.seq).or_default().push(name);
         }
         out

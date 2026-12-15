@@ -36,6 +36,8 @@ pub enum Screen {
     Settings,
     /// 判定列 (05 M5-7): judge columns, their trials and runs.
     Judges,
+    /// 审查队列 (01 L-3): what a query picks that has no label yet, one after another.
+    Review,
 }
 
 pub use crate::llm::SETTING_ROWS;
@@ -80,6 +82,7 @@ pub struct Shell {
     pub llm: Option<LlmEnv>,
     // 判定列
     pub judges: Option<crate::judge::JudgePage>,
+    pub review: Option<crate::labels::Review>,
     /// Requests running off the key path, and where their answers arrive.
     done_tx: std::sync::mpsc::Sender<crate::ask::Done>,
     done_rx: std::sync::mpsc::Receiver<crate::ask::Done>,
@@ -144,6 +147,7 @@ impl Shell {
             reader: None,
             llm: None,
             judges: None,
+            review: None,
             done_tx: tx,
             done_rx: rx,
             judge_tx,
@@ -299,6 +303,26 @@ impl Shell {
         self.notice = None;
     }
 
+    /// 审查队列: the query kept from the last visit, worked out again.
+    pub fn enter_review(&mut self) {
+        self.screen = Screen::Review;
+        self.cursor = 0;
+        self.editing = false;
+        self.run_review(false);
+    }
+
+    /// The queue again: from the query in the box (`edited`), else from the one it came from.
+    fn run_review(&mut self, edited: bool) {
+        let now = self.now();
+        match &mut self.review {
+            Some(r) if edited => r.run(&self.data, now),
+            Some(r) => r.refresh(&self.data, now),
+            None => self.review = Some(crate::labels::Review::open(&self.data, now)),
+        }
+        let len = self.review.as_ref().map_or(0, |r| r.len());
+        self.cursor = self.cursor.min(len.saturating_sub(1));
+    }
+
     pub fn enter_stats(&mut self) {
         self.screen = Screen::Stats;
         self.cursor = 0;
@@ -361,6 +385,11 @@ impl Shell {
         match self.back_to {
             Screen::Home | Screen::Reader => self.enter_home(),
             Screen::Sessions => self.screen = Screen::Sessions,
+            // What was just labelled drops off; the cursor stays, on the next one.
+            Screen::Review => {
+                self.screen = Screen::Review;
+                self.run_review(false);
+            }
             s => self.screen = s,
         }
     }
@@ -378,6 +407,11 @@ impl Shell {
                 self.set_query(&q);
             }
             Screen::Stats if self.editing => self.stats_query.push_str(text),
+            Screen::Review if self.editing => {
+                if let Some(r) = &mut self.review {
+                    r.query.push_str(text);
+                }
+            }
             Screen::Judges => {
                 if let Some(p) = &mut self.judges {
                     p.type_text(text);
@@ -385,7 +419,9 @@ impl Shell {
             }
             Screen::Reader => {
                 if let Some(r) = &mut self.reader {
-                    if r.ask_typing() {
+                    if r.note_typing() {
+                        r.note_type(text);
+                    } else if r.ask_typing() {
                         r.ask_type(text);
                     } else if r.searching {
                         let q = r.query.clone() + text;
@@ -490,6 +526,28 @@ impl Shell {
             }
             return true;
         }
+        if self.screen == Screen::Review
+            && self.editing
+            && let Some(r) = &mut self.review
+        {
+            match k {
+                "enter" => {
+                    self.editing = false;
+                    self.cursor = 0;
+                    self.run_review(true);
+                }
+                // The edit is dropped: the box shows the query the queue is from.
+                "escape" => {
+                    self.editing = false;
+                    r.query = r.ran.clone();
+                }
+                "backspace" => {
+                    r.query.pop();
+                }
+                _ => return false,
+            }
+            return true;
+        }
         // Page switches, on pages without a text box.
         let typing = self.screen == Screen::Sessions;
         if !typing {
@@ -516,6 +574,10 @@ impl Shell {
                 }
                 "p" => {
                     self.enter_judges();
+                    return true;
+                }
+                "r" => {
+                    self.enter_review();
                     return true;
                 }
                 _ => {}
@@ -611,13 +673,21 @@ impl Shell {
                 self.editing = true;
                 true
             }
+            (Screen::Review, "/") => {
+                self.editing = true;
+                true
+            }
+            (Screen::Review, "escape" | "backspace") => {
+                self.enter_home();
+                true
+            }
             _ => false,
         }
     }
 
     fn reader_key(&mut self, k: &str) -> bool {
         let Some(r) = &mut self.reader else { return false };
-        if r.ask.is_some() {
+        if r.ask.is_some() || r.note_typing() {
             return r.key(k);
         }
         if r.searching {
@@ -649,6 +719,7 @@ impl Shell {
             Screen::Group => self.group.as_ref().map_or(0, |g| g.samples.len()),
             Screen::Stats => self.stats.as_ref().map_or(0, |p| p.top.len()),
             Screen::Settings => SETTING_ROWS.len(),
+            Screen::Review => self.review.as_ref().map_or(0, |r| r.len()),
             Screen::Reader | Screen::Compare | Screen::Judges => 0,
         }
     }
@@ -698,6 +769,11 @@ impl Shell {
             }
             Screen::Stats => {
                 if let Some(p) = self.stats.as_ref().and_then(|p| p.top.get(i)).map(|t| PathBuf::from(&t.0)) {
+                    self.open(&p);
+                }
+            }
+            Screen::Review => {
+                if let Some(p) = self.review.as_ref().and_then(|r| r.path(i)).map(PathBuf::from) {
                     self.open(&p);
                 }
             }
@@ -773,6 +849,9 @@ impl Shell {
             Screen::Judges => {
                 self.judges.as_ref().map_or(Value::Null, |p| serde_json::to_value(p.vm()).unwrap_or(Value::Null))
             }
+            Screen::Review => {
+                self.review.as_ref().map_or(Value::Null, |r| serde_json::to_value(r.vm()).unwrap_or(Value::Null))
+            }
         };
         json!({"screen": self.screen, "cursor": self.cursor, "keyed": self.keyed, "notice": self.notice, "editing": self.editing, "busy": self.busy(), "page": page})
     }
@@ -831,6 +910,7 @@ fn reader_vm(r: &ReaderNav) -> Value {
         "search": {"on": r.searching, "query": r.query, "hits": hits, "at": at},
         "highlights": m.highlights.len(), "help": r.help,
         "marks": r.trajectory_marks(), "marked": r.marked,
+        "note": r.note.as_ref().map(|b| json!({"what": b.what, "draft": b.draft, "had": !b.had.is_empty()})),
         "llm": r.llm_ready(), "ask": r.ask_vm(),
         "summaries": r.summaries_vm().map(|(by, claims)| json!({"by": by, "claims": claims})),
         "codebook": r.codebook().iter().map(|c| json!({"key": c.key, "name": c.name})).collect::<Vec<_>>(),

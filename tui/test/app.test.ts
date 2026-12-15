@@ -54,9 +54,9 @@ let open: { core: Rpc; t: ReturnType<typeof createTestApp>; idle: () => Promise<
 after(() => open.forEach((o) => o.core.close()))
 
 // Settings come from a folder of the test's own (none there: no model), never the user's.
-async function start(opts: { config?: string; env?: NodeJS.ProcessEnv } = {}) {
+async function start(opts: { config?: string; env?: NodeJS.ProcessEnv; data?: string } = {}) {
   const config = opts.config ?? join(dir, "config")
-  const core = new Rpc(bin, ["--data", index, "--utc-offset", "+00:00", "--config", config], opts.env)
+  const core = new Rpc(bin, ["--data", opts.data ?? index, "--utc-offset", "+00:00", "--config", config], opts.env)
   let t: ReturnType<typeof createTestApp>
   const draw = () => {
     t?.frame.redraw()
@@ -180,6 +180,38 @@ test("labels: a codebook key marks the focused row, the list shows it", async ()
   await a.press("b")
   assert.equal(a.ui.vm.page.marked, "去掉 失败")
   assert.doesNotMatch(a.screen(), /\[失败\]/)
+})
+
+test("notes and the review queue: a note on a step, a label from the queue drops it off", async () => {
+  // Labels are written: a copy of the index, so the other tests see none.
+  const data = mkdtempSync(join(tmpdir(), "tscope-tui-review-"))
+  execFileSync("cp", ["-r", index, join(data, "index")])
+  const a = await start({ data: join(data, "index") })
+  await a.press("j", "j", "enter", "2", "m")
+  assert.ok(a.ui.vm.page.note, "the box is open")
+  // Letters are typed into it, not reader keys.
+  await a.type("jb 没重试")
+  assert.match(a.screen(), /笔记 · .*：jb 没重试▏/)
+  await a.press("enter")
+  assert.equal(a.ui.vm.page.note, null)
+  assert.match(a.screen(), /笔记：jb 没重试/)
+  // The queue: the session just noted is labelled, so it is not there.
+  await a.press("backspace", "r")
+  assert.equal(a.ui.vm.screen, "review")
+  assert.match(a.screen(), /审查队列/)
+  const before = a.ui.vm.page.rows.length
+  assert.match(a.ui.vm.page.progress, /^已标 1 \/ /)
+  await a.press("enter", "G", "backspace")
+  assert.equal(a.ui.vm.screen, "review")
+  assert.equal(a.ui.vm.page.rows.length, before - 1)
+  assert.match(a.ui.vm.page.progress, /^已标 2 \/ /)
+  // / edits the query: letters go to it (r is not a page key there).
+  await a.press("/")
+  await a.type("r")
+  assert.equal(a.ui.vm.screen, "review")
+  assert.match(a.ui.vm.page.query, /r$/)
+  await a.press("escape", "escape")
+  assert.equal(a.ui.vm.screen, "home")
 })
 
 test("asking: nothing goes before the confirm box, then the answer with its grounds", async () => {

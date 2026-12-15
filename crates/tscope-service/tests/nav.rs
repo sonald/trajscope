@@ -613,3 +613,52 @@ fn codebook_keys_label_the_focused_row() {
     assert_eq!(all.len(), 2);
     assert!(all.iter().all(|l| l.traj == tscope_service::index::traj_id_of(&n.traj)));
 }
+
+/// 01 L-1: `m` writes a note on the focused step, `M` on the whole trajectory; the box is
+/// modal, Esc drops the edit, an empty note takes it off.
+#[test]
+fn notes_on_a_step_and_on_the_trajectory() {
+    let f = fx(fixtures_gen::basic(), "basic.jsonl");
+    let mut n = nav(&f);
+    // Without the index's labels there is nowhere to keep a note.
+    assert!(!n.key("m"));
+    let data = tempfile::tempdir().unwrap();
+    n.attach_labels(data.path());
+    n.show_page(Page::Convo);
+    keys(&mut n, "enter j j m");
+    let b = n.note.clone().expect("open");
+    assert_eq!((b.what.as_str(), b.draft.as_str()), ("第 1.2 步", ""));
+    // Keys are the box's: j does not move, b does not label.
+    n.note_type("超时没重试");
+    keys(&mut n, "j b backspace");
+    assert_eq!(n.note.as_ref().unwrap().draft, "超时没重");
+    keys(&mut n, "enter");
+    assert_eq!(n.marked.as_deref(), Some("记下了第 1.2 步的笔记"));
+    let on: Vec<_> = n.rows().into_iter().filter(|r| !r.marks.is_empty()).map(|r| (r.key, r.marks)).collect();
+    assert_eq!(on, [("t1.n2".to_string(), vec!["笔记：超时没重".to_string()])]);
+    // Opening again shows the note; Esc keeps it as it was.
+    keys(&mut n, "m");
+    assert_eq!(n.note.as_ref().unwrap().draft, "超时没重");
+    n.set_note_draft("别的");
+    keys(&mut n, "escape");
+    assert!(n.note.is_none());
+    assert_eq!(n.rows().iter().filter(|r| !r.marks.is_empty()).count(), 1);
+    // On the whole trajectory, from any page.
+    n.show_page(Page::Overview);
+    keys(&mut n, "M");
+    n.note_type("值得复盘");
+    keys(&mut n, "enter");
+    assert_eq!(n.trajectory_marks(), ["笔记：值得复盘"]);
+    assert_eq!(n.marked.as_deref(), Some("记下了整条会话的笔记"));
+    // Lowercase m off the 对话 page notes nothing.
+    assert!(!n.key("m"));
+    // Emptied, the note goes.
+    n.show_page(Page::Convo);
+    keys(&mut n, "m");
+    n.set_note_draft("  ");
+    keys(&mut n, "enter");
+    assert_eq!(n.marked.as_deref(), Some("删了第 1.2 步的笔记"));
+    let all = tscope_store::labels::Labels::open(data.path()).unwrap().list(None).unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!((all[0].code.as_str(), all[0].note.as_str(), all[0].seq), ("note", "值得复盘", None));
+}

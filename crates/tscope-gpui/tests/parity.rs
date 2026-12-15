@@ -153,6 +153,7 @@ fn screen_name(s: Screen) -> &'static str {
         Screen::Compare => "compare",
         Screen::Settings => "settings",
         Screen::Judges => "judges",
+        Screen::Review => "review",
     }
 }
 
@@ -170,6 +171,7 @@ fn reader_state(n: &tscope_service::nav::ReaderNav) -> Value {
         "focus": n.focus_key(), "query": n.query, "card": n.card().map(|c| c.head),
         // 05 M5-4: what was just marked, and the rows that carry labels.
         "marked": n.marked, "whole": n.trajectory_marks(),
+        "note": n.note.as_ref().map(|b| json!([b.what, b.draft])),
         "marks": n.rows().into_iter().filter(|r| !r.marks.is_empty()).map(|r| json!([r.key, r.marks])).collect::<Vec<_>>(),
         // 05 M5-6: whether 问这条会话 is there, and the panel (the send box: how much, to whom).
         "llm": n.llm_ready(),
@@ -209,6 +211,10 @@ fn shell_state(s: &Shell) -> Value {
         tscope_service::shell::Screen::Judges => {
             v["judges"] = s.judges.as_ref().map_or(Value::Null, |p| serde_json::to_value(p.vm()).unwrap());
         }
+        tscope_service::shell::Screen::Review => {
+            v["cursor"] = json!(s.cursor);
+            v["review"] = s.review.as_ref().map_or(Value::Null, |r| serde_json::to_value(r.vm()).unwrap());
+        }
         _ => {}
     }
     v
@@ -245,6 +251,12 @@ fn gpui_state(app: &Entity<AppView>, cx: &mut VisualTestContext) -> Value {
             out["settings"] = settings_state(&root().join("target/parity/data/config"));
         }
         // 05 M5-7: the whole page (both draw the service's view model).
+        // 01 L-3: the queue and where the cursor is.
+        Screen::Review => {
+            out["cursor"] = json!(cursor);
+            out["review"] = app
+                .read_with(cx, |v, _| v.review.as_ref().map_or(Value::Null, |r| serde_json::to_value(r.vm()).unwrap()));
+        }
         Screen::Judges => {
             out["judges"] = app
                 .read_with(cx, |v, _| v.judges.as_ref().map_or(Value::Null, |p| serde_json::to_value(p.vm()).unwrap()));

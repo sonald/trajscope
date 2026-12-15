@@ -25,12 +25,12 @@ export function keyName(key: Key): string | undefined {
 }
 
 /** Whether typed text goes to a text box now: the search page, the stats query, the reader's
- *  search. */
+ *  search, its note box. */
 function typing(vm: Json): boolean {
   if (!vm) return false
   if (vm.screen === "sessions") return true
-  if (vm.screen === "stats") return !!vm.editing
-  if (vm.screen === "reader") return !!vm.page?.search?.on || vm.page?.ask?.stage === "typing"
+  if (vm.screen === "stats" || vm.screen === "review") return !!vm.editing
+  if (vm.screen === "reader") return !!vm.page?.search?.on || !!vm.page?.note || vm.page?.ask?.stage === "typing"
   if (vm.screen === "judges") return vm.page?.new?.step === "question"
   return false
 }

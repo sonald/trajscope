@@ -903,7 +903,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 Some(LabelsCmd::Codebook) => print!("{}", tscope_service::labels::dump_codebook(&l.codebook()?)),
                 Some(LabelsCmd::Add { file, code, step, note }) => {
                     let t = open(&file).with_context(|| format!("读不了 {}", file.display()))?;
-                    if !l.codebook()?.iter().any(|c| c.code == code) {
+                    let is_note = code == tscope_store::labels::NOTE;
+                    if is_note && note.trim().is_empty() {
+                        anyhow::bail!("笔记要写 --note");
+                    }
+                    if !is_note && !l.codebook()?.iter().any(|c| c.code == code) {
                         anyhow::bail!("编码本里没有 {code}（tscope labels codebook 看有哪些）");
                     }
                     let seq = match step {

@@ -48,6 +48,7 @@ const SCREENS: [string, string, string][] = [
   ["datasets", "数据集", "d"],
   ["stats", "统计", "t"],
   ["judges", "判定列", "p"],
+  ["review", "审查", "r"],
   ["settings", "设置", ","],
 ]
 
@@ -99,6 +100,9 @@ export function draw(frame: Frame, ui: Ui) {
     case "judges":
       judges(frame, inner, vm, st)
       break
+    case "review":
+      review(frame, inner, vm, st)
+      break
     case "reader":
       reader(frame, { x: body.x, y: top.y, columns: body.columns, rows: body.rows + 1 }, ui, st)
       break
@@ -132,13 +136,16 @@ function hints(vm: Json): string {
       const next = p?.next ? ` · Enter ${p.next}` : ""
       return `j/k 换判定列 · Tab 换页签${next} · n 加一列 · Esc 回主页`
     }
+    case "review":
+      return vm.editing ? "改查询（要有 traj_id 列）· Enter 运行 · Esc 不改了" : "j/k 移动（往下就是跳过）· Enter 打开去标 · / 改查询 · Esc 回主页"
     case "stats":
       return vm.editing ? "改查询 · Enter 运行 · Esc 不改了" : "/ 改查询 · w 周 · m 月 · j/k 移动 · Enter 打开"
     case "reader": {
+      if (vm.page?.note) return "打字写笔记 · Enter 记下（清空再 Enter 就删掉）· Esc 不改了"
       const a = vm.page?.ask
       if (a) return ASK_HINTS[a.stage] ?? ""
       const ask = vm.page?.llm ? " · a 问这条会话" : ""
-      return `j/k 移动 · Enter 展开或看这一步 · [ ] 回合 · n/p 值得看的地方 · 1–5 换页 · g/b/u 标注${ask}`
+      return `j/k 移动 · Enter 展开或看这一步 · [ ] 回合 · n/p 值得看的地方 · 1–5 换页 · g/b/u 标注 · m 笔记${ask}`
     }
     default:
       return "j/k 移动 · Enter 打开 · Esc 回主页"
@@ -540,6 +547,30 @@ function stats(frame: Frame, r: Rect, vm: Json, st: Styles) {
   })
 }
 
+/** 审查队列: what a query picks that has no label yet; labelled ones drop off on the way back. */
+function review(frame: Frame, r: Rect, vm: Json, st: Styles) {
+  const p = vm.page
+  if (!p) return
+  let y = r.y
+  title(frame, r, y, "审查队列", st)
+  put(frame, r.x + 10, y, p.progress, r.columns - 10, st.muted)
+  y += 2
+  put(frame, r.x, y, "查询 ", 5, st.muted)
+  put(frame, r.x + 5, y++, p.query + (vm.editing ? "▏" : ""), r.columns - 5, vm.editing ? undefined : st.muted)
+  if (p.failed) for (const l of wrap(p.failed, r.columns)) put(frame, r.x, y++, l, r.columns, st.bad)
+  y++
+  if (p.empty) {
+    put(frame, r.x, y, p.empty, r.columns, st.muted)
+    return
+  }
+  const room = r.y + r.rows - y - (p.more ? 1 : 0)
+  const from = Math.max(0, vm.cursor - room + 1)
+  p.rows.slice(from, from + room).forEach((row: Json, i: number) => {
+    cols(frame, r, y++, [row.title, row.path], [Math.floor(r.columns * 0.45)], from + i === vm.cursor ? st.sel : undefined, [false, false])
+  })
+  if (p.more) put(frame, r.x, y, `另有 ${p.more} 条没列出`, r.columns, st.muted)
+}
+
 const TABS: [string, string][] = [
   ["overview", "概览"],
   ["convo", "对话"],
@@ -571,6 +602,7 @@ function reader(frame: Frame, area: Rect, ui: Ui, st: Styles) {
     const s = p.search
     put(frame, body.x, y++, `/ ${s.query}${s.on ? "▏" : ""}   ${s.hits ? `第 ${s.at ?? "-"} / ${s.hits} 处` : s.query ? "没有找到" : ""}`, body.columns, st.muted)
   }
+  if (p.note) put(frame, body.x, y++, `笔记 · ${p.note.what}：${p.note.draft}▏`, body.columns, st.accent)
   // The ask panel on the right, but for the confirm box, which goes over the page.
   const a = p.ask
   const side = a && a.stage !== "confirm" ? Math.max(30, Math.floor(body.columns * 0.4)) : 0

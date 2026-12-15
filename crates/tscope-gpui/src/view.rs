@@ -20,6 +20,7 @@ use gpui_kit::component::input::{Input, InputState};
 use crate::theme::{Palette, Theme};
 
 mod ask;
+mod note;
 
 pub struct ReaderView {
     pub nav: ReaderNav,
@@ -63,6 +64,7 @@ pub struct ReaderView {
     llm: Option<(tscope_service::shell::LlmEnv, PathBuf)>,
     /// The ask panel's box (an input component, for input methods).
     ask_input: Entity<InputState>,
+    note_input: Entity<InputState>,
     /// Where the back key and the 「‹ 主页」 link go when there is nothing to go back to in
     /// the reader (the app shell sets it; a reader opened on its own has none).
     on_back: Option<BackFn>,
@@ -189,6 +191,16 @@ impl ReaderView {
             _ => {}
         })
         .detach();
+        let note_input = cx.new(|cx| InputState::new(window, cx).placeholder("写点什么；清空再 Enter 就删掉"));
+        cx.subscribe_in(&note_input, window, |this, input, ev: &InputEvent, window, cx| match ev {
+            InputEvent::Change => {
+                let text = input.read(cx).value().to_string();
+                this.nav.set_note_draft(&text);
+            }
+            InputEvent::PressEnter { .. } => this.end_note("enter", window, cx),
+            _ => {}
+        })
+        .detach();
         let mut v = ReaderView {
             nav,
             focus,
@@ -218,6 +230,7 @@ impl ReaderView {
             live: false,
             llm: None,
             ask_input,
+            note_input,
             on_back: None,
         };
         v.cache();
@@ -1879,6 +1892,7 @@ impl ReaderView {
             ("1 2 3 4 5", "概览 / 对话 / 改动 / 时间线 / 原文"),
             ("c", "复制菜单，再按数字选"),
             ("g b u", "标注 通过 / 失败 / 首个失败；大写标整条"),
+            ("m", "给这一步写笔记；M 给整条写"),
             ("/", "在这条会话里搜索；Enter 跳到第一处，Esc 清空"),
             ("?", "帮助"),
         ]
@@ -2127,6 +2141,11 @@ impl Render for ReaderView {
                     this.end_search("escape", window, cx);
                     cx.stop_propagation();
                 }
+                // The note box: Esc drops the edit.
+                if this.note_focused(window, cx) && key_name(&ev.keystroke).as_deref() == Some("escape") {
+                    this.end_note("escape", window, cx);
+                    cx.stop_propagation();
+                }
                 // The ask box likewise: Esc closes the panel, the rest is typed.
                 if this.ask_focused(window, cx) && key_name(&ev.keystroke).as_deref() == Some("escape") {
                     this.close_ask(window, cx);
@@ -2134,7 +2153,7 @@ impl Render for ReaderView {
                 }
             }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                if this.nav.searching || this.ask_focused(window, cx) {
+                if this.nav.searching || this.ask_focused(window, cx) || this.note_focused(window, cx) {
                     return;
                 }
                 if let Some(k) = key_name(&ev.keystroke)
@@ -2157,6 +2176,9 @@ impl Render for ReaderView {
                     if this.nav.ask_typing() {
                         this.start_ask(window, cx);
                     }
+                    if this.nav.note_typing() {
+                        this.start_note(window, cx);
+                    }
                 }
             }))
             .size_full()
@@ -2175,6 +2197,7 @@ impl Render for ReaderView {
             }))
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(p.sel))
             .child(self.top_bar(p, cx))
+            .children(self.note_band(p))
             .children(self.nav.marked.clone().filter(|_| self.notice.is_none()).map(|m| {
                 div()
                     .flex_none()

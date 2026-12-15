@@ -57,6 +57,9 @@ CREATE TABLE IF NOT EXISTS labels (traj INTEGER NOT NULL, path TEXT NOT NULL, se
 
 /// The codebook a new labels file starts with (01 L-1): pass / fail, and the step where it
 /// first went wrong upstream.
+/// The code a free-text note is stored under (not in the codebook: it has no key).
+pub const NOTE: &str = "note";
+
 pub fn default_codebook() -> Vec<Code> {
     [("pass", "通过", "g"), ("fail", "失败", "b"), ("first_fail", "首个失败", "u")]
         .into_iter()
@@ -135,6 +138,32 @@ impl Labels {
         }
         self.snapshot()?;
         Ok(there.is_none())
+    }
+
+    /// A free-text note (code [`NOTE`]) on an event or the whole trajectory; empty text takes it off.
+    pub fn set_note(&self, traj: u64, path: &str, seq: Option<u32>, text: &str, at: i64) -> Result<()> {
+        let text = text.trim();
+        if text.is_empty() {
+            self.conn.execute(
+                "DELETE FROM labels WHERE traj = ?1 AND seq = ?2 AND code = ?3",
+                params![traj as i64, key(seq), NOTE],
+            )?;
+        } else {
+            self.add(&Label { traj, path: path.into(), seq, code: NOTE.into(), note: text.into(), at })?;
+        }
+        self.snapshot()
+    }
+
+    /// The note on an event (or on the whole trajectory), if there is one.
+    pub fn note(&self, traj: u64, seq: Option<u32>) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT note FROM labels WHERE traj = ?1 AND seq = ?2 AND code = ?3",
+                params![traj as i64, key(seq), NOTE],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     pub fn add(&self, l: &Label) -> Result<()> {

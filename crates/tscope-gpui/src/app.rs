@@ -3,6 +3,7 @@
 //! 05 M2-6), and the reader. Started without a file.
 
 mod judges;
+mod review;
 mod settings;
 pub use settings::SettingsUi;
 use std::path::{Path, PathBuf};
@@ -50,6 +51,8 @@ pub enum Screen {
     Settings,
     /// 判定列 (05 M5-7, board Data-judge).
     Judges,
+    /// 审查队列 (01 L-3).
+    Review,
 }
 
 /// The 打开 HuggingFace 数据集 dialog (board Data-open).
@@ -164,6 +167,8 @@ pub struct AppView {
     /// The 统计 page: its span, the query box, the page, while working it out.
     pub stats_span: tscope_service::stats::Span,
     stats_query: Entity<InputState>,
+    pub review: Option<tscope_service::labels::Review>,
+    review_query: Entity<InputState>,
     pub stats: Option<tscope_service::stats::Page>,
     loading_stats: Option<Task<()>>,
     /// The task whose samples are shown.
@@ -247,6 +252,13 @@ impl AppView {
             }
         })
         .detach();
+        let review_query = cx.new(|cx| InputState::new(window, cx).default_value(tscope_service::labels::ALL));
+        cx.subscribe_in(&review_query, window, |this, _, ev: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = ev {
+                this.run_review(window, cx);
+            }
+        })
+        .detach();
         let judge_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("例如：这条采样有没有改动题目自带的测试文件？"));
         cx.subscribe_in(&judge_input, window, |this, input, ev: &InputEvent, window, cx| match ev {
@@ -284,6 +296,8 @@ impl AppView {
             loading_tasks: None,
             stats_span: tscope_service::stats::Span::Week,
             stats_query,
+            review: None,
+            review_query,
             stats: None,
             loading_stats: None,
             group: None,
@@ -824,7 +838,12 @@ impl AppView {
     /// Back from the reader: to the page it was opened from.
     fn back_from_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.save_place(cx);
-        if matches!(self.back_to, Screen::Tasks | Screen::Group | Screen::Stats) {
+        if self.back_to == Screen::Review {
+            self.screen = Screen::Review;
+            self.refresh_review(window, cx);
+            window.focus(&self.focus, cx);
+            cx.notify();
+        } else if matches!(self.back_to, Screen::Tasks | Screen::Group | Screen::Stats) {
             self.screen = self.back_to;
             window.focus(&self.focus, cx);
             cx.notify();
@@ -875,7 +894,7 @@ impl AppView {
         });
         self.reader = Some(reader);
         self.back_to = match self.screen {
-            Screen::Sessions | Screen::Tasks | Screen::Group | Screen::Stats => self.screen,
+            Screen::Sessions | Screen::Tasks | Screen::Group | Screen::Stats | Screen::Review => self.screen,
             _ => Screen::Home,
         };
         self.screen = Screen::Reader;
@@ -910,15 +929,19 @@ impl AppView {
                 | Screen::Stats
                 | Screen::Settings
                 | Screen::Judges
+                | Screen::Review
         );
-        let lists =
-            matches!(self.screen, Screen::Datasets | Screen::Tasks | Screen::Group | Screen::Stats | Screen::Settings);
+        let lists = matches!(
+            self.screen,
+            Screen::Datasets | Screen::Tasks | Screen::Group | Screen::Stats | Screen::Settings | Screen::Review
+        );
         let len = match self.screen {
             Screen::Datasets => tscope_service::datasets::listed(&self.o.data).len(),
             Screen::Tasks => self.task_table.as_ref().map_or(0, |t| t.rows.len()),
             Screen::Group => self.group.as_ref().map_or(0, |g| g.samples.len()),
             Screen::Stats => self.stats.as_ref().map_or(0, |p| p.top.len()),
             Screen::Settings => settings::ROWS,
+            Screen::Review => self.review.as_ref().map_or(0, |r| r.len()),
             _ => 0,
         };
         match (self.screen, key) {
@@ -929,6 +952,11 @@ impl AppView {
             (s, "t") if no_box && s != Screen::Stats => self.enter_stats(window, cx),
             (_, ",") if no_box => self.enter_settings(window, cx),
             (_, "p") if no_box => self.enter_judges(window, cx),
+            (_, "r") if no_box => self.enter_review(window, cx),
+            (Screen::Review, "escape") if self.review_query_focused(window, cx) => self.leave_review_query(window, cx),
+            (Screen::Review, "escape" | "backspace") => self.enter_home(window, cx),
+            (Screen::Review, "enter") => self.open_review_row(self.cursor, window, cx),
+            (Screen::Review, "/") => self.review_query.update(cx, |s, cx| s.focus(window, cx)),
             (Screen::Judges, "escape" | "backspace") => self.enter_home(window, cx),
             (Screen::Settings, "enter" | "space" | " ") => {
                 self.settings_keyed();
@@ -1292,6 +1320,10 @@ impl AppView {
             .child(
                 item("nav-judges", IconName::CircleCheck, "判定列", self.screen == Screen::Judges, true)
                     .on_click(cx.listener(|this, _, window, cx| this.enter_judges(window, cx))),
+            )
+            .child(
+                item("nav-review", IconName::Eye, "审查", self.screen == Screen::Review, true)
+                    .on_click(cx.listener(|this, _, window, cx| this.enter_review(window, cx))),
             )
             .child(div().flex_1())
             .child(
@@ -2469,6 +2501,7 @@ impl Render for AppView {
             Screen::Compare => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.compare_page(p)),
             Screen::Settings => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.settings_page(p, cx)),
             Screen::Judges => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.judges_page(p, cx)),
+            Screen::Review => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.review_page(p, cx)),
             _ => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.home(p, cx)),
         };
         let body = match self.opening.clone() {
@@ -2497,9 +2530,16 @@ impl Render for AppView {
                     return;
                 }
                 // A letter typed into a search or query box is the box's, not a page key.
-                let in_box =
-                    [&this.query, &this.stats_query].iter().any(|b| b.read(cx).focus_handle(cx).is_focused(window));
+                let in_box = [&this.query, &this.stats_query, &this.review_query]
+                    .iter()
+                    .any(|b| b.read(cx).focus_handle(cx).is_focused(window));
                 if in_box && key_name(&ev.keystroke).is_some_and(|k| k.chars().count() == 1) {
+                    return;
+                }
+                // Enter in the review queue's box runs the query (its own handler), and the keys
+                // go back to the page; it does not open a row.
+                if this.review_query_focused(window, cx) && key_name(&ev.keystroke).as_deref() == Some("enter") {
+                    window.focus(&this.focus, cx);
                     return;
                 }
                 if let Some(k) = key_name(&ev.keystroke)

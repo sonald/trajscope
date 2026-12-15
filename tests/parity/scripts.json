@@ -8,6 +8,8 @@
   {"name": "timeline", "steps": [{"keys": ["j", "enter", "4", "n"]}]},
   {"name": "stats", "steps": [{"keys": ["t", "j", "escape"]}]},
   {"name": "labels", "steps": [{"keys": ["j", "enter", "2", "[", "b", "enter", "j", "u", "G"]}]},
+  {"name": "notes", "steps": [{"keys": ["j", "enter", "2", "j", "m"]}, {"type": "jb 没重试"}, {"keys": ["enter", "M"]}, {"type": "整条"}, {"keys": ["enter", "m"]}, {"type": "！"}]},
+  {"name": "review", "steps": [{"keys": ["r", "j", "enter", "G", "backspace", "j"]}]},
   {"name": "settings", "steps": [{"keys": [",", "enter", "j", "j", "enter", "j", "enter", "k"]}]},
   {"name": "judges-off", "steps": [{"keys": ["p", "enter", "tab"]}]},
   {"name": "judges-new", "steps": [{"keys": ["p", "n"]}, {"type": "hj 改过"}, {"keys": ["enter", "j"]}]},

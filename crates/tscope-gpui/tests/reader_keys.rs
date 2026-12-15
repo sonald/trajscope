@@ -369,3 +369,38 @@ fn follows_a_growing_file(cx: &mut TestAppContext) {
     let shown = view.read_with(cx, |v, _| serde_json::to_value(&v.nav.traj).unwrap());
     assert_eq!(shown, whole);
 }
+
+/// 01 L-1: m opens the note box, which takes the keys (j and b are typed); Enter keeps the
+/// note on the focused step, Esc drops an edit.
+#[gpui::test]
+fn note_box_takes_the_keys(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    fixtures_gen::write_all(dir.path(), &fixtures_gen::basic()).unwrap();
+    let data = dir.path().join("index");
+    let mut nav = ReaderNav::new(open(&dir.path().join("basic.jsonl")).unwrap(), false, 0);
+    nav.attach_labels(&data);
+    let theme = Rc::new(Theme::load(&[]));
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|window, cx| ReaderView::new(nav, theme, Some(false), window, cx));
+    cx.simulate_keystrokes("enter j j m");
+    view.read_with(cx, |v, _| assert_eq!(v.nav.note.as_ref().unwrap().what, "第 1.2 步"));
+    cx.simulate_input("jb 没重试");
+    cx.simulate_keystrokes("enter");
+    view.read_with(cx, |v, _| {
+        assert!(v.nav.note.is_none());
+        assert_eq!(v.nav.focus_key(), Some("t1.n2"), "j was typed, not a move");
+        let on: Vec<_> = v.rows().iter().filter(|r| !r.marks.is_empty()).map(|r| r.marks.clone()).collect();
+        assert_eq!(on, [vec!["笔记：jb 没重试".to_string()]]);
+        assert_eq!(v.nav.marked.as_deref(), Some("记下了第 1.2 步的笔记"));
+    });
+    // Again: the box holds the note; Esc keeps it as it was, and the keys are the reader's.
+    cx.simulate_keystrokes("m");
+    cx.simulate_input("！");
+    cx.simulate_keystrokes("escape");
+    view.read_with(cx, |v, _| {
+        assert!(v.nav.note.is_none());
+        assert!(v.rows().iter().any(|r| r.marks == ["笔记：jb 没重试"]));
+    });
+    cx.simulate_keystrokes("3");
+    view.read_with(cx, |v, _| assert_eq!(v.nav.page, Page::Changes));
+}
