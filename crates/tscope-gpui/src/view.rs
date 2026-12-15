@@ -675,6 +675,18 @@ fn failure_text(text: &str, p: Palette) -> Div {
     }
 }
 
+/// The reply drawn as Markdown (01 RDR-3), safely (RDR-8): links are plain text, images are
+/// never loaded, and a reply too big for Markdown stays plain text.
+fn reply_body(key: &str, text: &str) -> AnyElement {
+    match tscope_service::reader::markdown_safe(text) {
+        Some(md) => gpui_kit::component::text::TextView::markdown(SharedString::from(format!("reply-{key}")), md)
+            .link(|_, _| None)
+            .image_source(|_| ImageSource::Custom(std::sync::Arc::new(|_, _| None)))
+            .into_any_element(),
+        None => div().child(text.to_string()).into_any_element(),
+    }
+}
+
 fn kbd(k: &str, p: Palette) -> Div {
     div()
         .px(px(6.))
@@ -1013,8 +1025,10 @@ impl ReaderView {
             facts.push(duration_text(d));
         }
         col = col.child(failure_text(&facts.join(" · "), p).text_size(px(t.small)).text_color(p.muted));
-        // 渲染 / 源文本 / 原始写法 and 复制 ▾ (03 §2.4 item 2, §8 C1 C2).
+        // 渲染 / 源文本 / 原始写法 (and 解析后 where a string holds JSON) and 复制 ▾ (03 §2.4
+        // item 2, §8 C1 C2).
         let mode = self.nav.mode;
+        let nested = detail.as_ref().is_ok_and(|d| d.input_parsed.is_some() || d.output_parsed.is_some());
         let seg = |name: &'static str, m: Mode, cx: &mut Context<Self>| {
             let on = mode == m;
             div()
@@ -1042,7 +1056,8 @@ impl ReaderView {
                     .bg(p.code)
                     .child(seg("渲染", Mode::Rendered, cx))
                     .child(seg("源文本", Mode::Source, cx))
-                    .child(seg("原始写法", Mode::Literal, cx)),
+                    .child(seg("原始写法", Mode::Literal, cx))
+                    .when(nested, |d| d.child(seg("解析后", Mode::Parsed, cx))),
             )
             .child(
                 div()
@@ -1138,8 +1153,23 @@ impl ReaderView {
                             col = col.child(code(cut(&d.output_literal)));
                         }
                     }
+                    Mode::Parsed => {
+                        if !nested {
+                            col = col.child(
+                                div().text_size(px(t.small)).text_color(p.faint).child("这一步没有写成字符串的 JSON"),
+                            );
+                        }
+                        let input = d.input_parsed.clone().unwrap_or_else(|| d.input.clone());
+                        if !input.is_empty() {
+                            col = col.child(code(cut(&input)));
+                        }
+                        if let Some(o) = &d.output_parsed {
+                            col = col.child(code(cut(o)));
+                        }
+                    }
                 }
-                if mode != Mode::Literal && !d.output_head.is_empty() {
+                let output_shown = mode == Mode::Parsed && d.output_parsed.is_some();
+                if mode != Mode::Literal && !output_shown && !d.output_head.is_empty() {
                     let mut out = div()
                         .bg(p.code)
                         .rounded(px(10.))
@@ -2051,7 +2081,7 @@ fn row_element(
             .flex_col()
             .gap(px(6.))
             .child(div().text_size(px(t.small)).text_color(p.faint).child("回复"))
-            .child(r.title.clone()),
+            .child(reply_body(&r.key, &r.title)),
         RowKind::Thinking => base.py(px(6.)).text_size(px(13.5)).text_color(p.faint).child(r.title.clone()),
         RowKind::Note => base
             .py(px(6.))
@@ -2060,7 +2090,12 @@ fn row_element(
             .text_size(px(13.5))
             .text_color(if r.failed { p.bad } else { p.faint })
             .child(div().flex_none().child(r.tag.clone()))
-            .child(div().truncate().child(r.title.clone())),
+            // A route card (分支) says what was left; it wraps rather than being cut.
+            .child(if r.tag == "分支" {
+                div().min_w_0().child(r.title.clone())
+            } else {
+                div().truncate().child(r.title.clone())
+            }),
     }
     .when(r.hit, |d| {
         d.relative().child(

@@ -252,7 +252,7 @@ fn copy_menu_writes_the_clipboard(cx: &mut TestAppContext) {
         assert!(!v.nav.copy_menu);
         assert_eq!(v.copied(), Some(format!("已复制：{}", items[2].label).as_str()));
     });
-    for m in [Mode::Literal, Mode::Source, Mode::Rendered] {
+    for m in [Mode::Literal, Mode::Parsed, Mode::Source, Mode::Rendered] {
         view.update(cx, |v, cx| v.set_mode(m, cx));
         cx.run_until_parked();
         assert_eq!(view.read_with(cx, |v, _| v.nav.mode), m);

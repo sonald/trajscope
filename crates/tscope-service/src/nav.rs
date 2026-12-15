@@ -129,6 +129,8 @@ pub enum Mode {
     Source,
     /// 原始写法: the input and output exactly as written in the file, escapes and all.
     Literal,
+    /// 解析后: JSON written inside strings, parsed (only offered where there is some).
+    Parsed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

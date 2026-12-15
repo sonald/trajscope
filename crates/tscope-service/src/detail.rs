@@ -40,6 +40,62 @@ pub struct StepDetail {
     /// The two lines themselves.
     pub call_line: String,
     pub result_line: Option<String>,
+    /// 解析后 (01 RDR-6, 03 §8 C1): the input with each string that holds JSON parsed in its
+    /// place, down to [`NESTED_DEPTH`] levels; None when no string in it holds JSON.
+    pub input_parsed: Option<String>,
+    /// The output likewise, when its text is JSON (or holds JSON strings).
+    pub output_parsed: Option<String>,
+}
+
+/// How many levels of JSON inside JSON strings 解析后 opens (01 RDR-6).
+pub const NESTED_DEPTH: usize = 5;
+
+/// `v` with every string that holds a JSON object or array parsed in its place, down to
+/// `depth` levels; true when anything was.
+fn open_nested(v: &Value, depth: usize) -> (Value, bool) {
+    match v {
+        Value::String(s) if depth > 0 => {
+            let t = s.trim_start();
+            if (t.starts_with('{') || t.starts_with('['))
+                && let Ok(inner) = serde_json::from_str::<Value>(s)
+                && (inner.is_object() || inner.is_array())
+            {
+                return (open_nested(&inner, depth - 1).0, true);
+            }
+            (v.clone(), false)
+        }
+        Value::Array(xs) => {
+            let mut any = false;
+            let out = xs
+                .iter()
+                .map(|x| {
+                    let (y, c) = open_nested(x, depth);
+                    any |= c;
+                    y
+                })
+                .collect();
+            (Value::Array(out), any)
+        }
+        Value::Object(m) => {
+            let mut any = false;
+            let out = m
+                .iter()
+                .map(|(k, x)| {
+                    let (y, c) = open_nested(x, depth);
+                    any |= c;
+                    (k.clone(), y)
+                })
+                .collect();
+            (Value::Object(out), any)
+        }
+        _ => (v.clone(), false),
+    }
+}
+
+/// 解析后 for a field: None when nothing in it is JSON written as a string.
+pub fn parsed(v: &Value) -> Option<String> {
+    let (out, changed) = open_nested(v, NESTED_DEPTH);
+    changed.then(|| serde_json::to_string_pretty(&out).unwrap_or_default())
 }
 
 /// One entry of the 复制 menu (03 §8 C2): what it copies and the text.
@@ -50,7 +106,7 @@ pub struct CopyItem {
 }
 
 /// What can be copied from a step. Lines and JSON subtrees are source bytes; decoded values
-/// only for strings. Nested JSON ("解析后") is not offered yet.
+/// only for strings; 解析后 JSON only where a string holds JSON.
 pub fn copy_items(d: &StepDetail) -> Vec<CopyItem> {
     let mut out = Vec::new();
     let mut add = |label: &str, text: &str| {
@@ -68,6 +124,12 @@ pub fn copy_items(d: &StepDetail) -> Vec<CopyItem> {
         add("输出（解码后的文本）", &d.output_text);
     }
     add("输出（JSON 子树，原文）", &d.output_literal);
+    if let Some(j) = &d.input_parsed {
+        add("输入（解析后 JSON）", j);
+    }
+    if let Some(j) = &d.output_parsed {
+        add("输出（解析后 JSON）", j);
+    }
     add("调用这一行（原文）", &d.call_line);
     if let Some(r) = &d.result_line {
         add("结果这一行（原文）", r);
@@ -142,6 +204,7 @@ pub fn step_detail(t: &Trajectory, seq: u32, more: usize) -> io::Result<StepDeta
         None => String::new(),
     };
     let input_literal = at.map(|p| literal(&call_bytes, &p)).unwrap_or_default();
+    let input_parsed = value.and_then(parsed);
     let mut d = StepDetail {
         name: call.name.clone(),
         command: call.command.clone(),
@@ -161,6 +224,8 @@ pub fn step_detail(t: &Trajectory, seq: u32, more: usize) -> io::Result<StepDeta
         output_literal: String::new(),
         call_line: String::from_utf8_lossy(&call_bytes).into_owned(),
         result_line: None,
+        input_parsed,
+        output_parsed: None,
     };
     if let Some(r) = &call.result {
         d.result = Some(r.span);
@@ -181,6 +246,8 @@ pub fn step_detail(t: &Trajectory, seq: u32, more: usize) -> io::Result<StepDeta
             })
             .unwrap_or_default();
         d.output_literal = at.map(|p| literal(&bytes, &p)).unwrap_or_default();
+        // The output's text as one JSON string (what a tool printed), or JSON strings in it.
+        d.output_parsed = parsed(&Value::String(text.clone())).or_else(|| content.and_then(parsed));
         d.result_line = Some(String::from_utf8_lossy(&bytes).into_owned());
         d.output_bytes = text.len();
         let lines: Vec<&str> = text.lines().collect();

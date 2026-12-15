@@ -383,3 +383,62 @@ fn a_rewind_gets_a_card() {
     assert_eq!(kinds(&t), kinds(&p));
     assert!(model(&p, &ReaderOpts::default()).turns.iter().all(|tv| !tv.tags.iter().any(|x| x == "回头重来")));
 }
+
+/// 01 RDR-3, RDR-8: Markdown is drawn, but images are not loaded and too much stays plain.
+#[test]
+fn markdown_is_made_safe() {
+    use tscope_service::reader::{MARKDOWN_MAX, markdown_safe};
+    assert_eq!(
+        markdown_safe("**改好了**，见 [文档](https://x.test)").unwrap(),
+        "**改好了**，见 [文档](https://x.test)"
+    );
+    assert_eq!(
+        markdown_safe("看图 ![流程图](https://x.test/a.png) 和 ![](b.png)").unwrap(),
+        "看图 〔图片：流程图〕 和 〔图片〕"
+    );
+    assert_eq!(markdown_safe("<img src=\"https://x.test/t.gif\">").unwrap(), "&lt;img src=\"https://x.test/t.gif\">");
+    assert!(markdown_safe(&"a".repeat(MARKDOWN_MAX + 1)).is_none());
+}
+
+/// 01 RDR-6, RDR-7: 解析后 opens JSON written inside strings (and outputs that are JSON);
+/// its copy items are offered only then.
+#[test]
+fn nested_json_is_parsed() {
+    use serde_json::json;
+    use tscope_service::detail::{copy_items, parsed};
+    let mut s = Session::new("nj", "/w", START);
+    s.prompt("查一下");
+    let id =
+        s.call("mcp__db__query", json!({"sql": "select 1", "params": "{\"opts\": \"[1, {\\\"deep\\\": true}]\"}"}));
+    s.result(&id, "{\"rows\": [[1]], \"meta\": \"{\\\"ms\\\": 3}\"}", false, json!({}));
+    let id2 = s.call("Bash", json!({"command": "ls"}));
+    s.result(&id2, "a\nb\n", false, json!({}));
+    let o = write(vec![Fixture { path: "nj.jsonl".into(), body: s.finish() }]);
+    let t = open_one(&o, "nj.jsonl");
+    let calls: Vec<u32> =
+        t.events.iter().filter(|e| matches!(e.kind, tscope_model::EventKind::ToolCall(_))).map(|e| e.seq).collect();
+    let d = step_detail(&t, calls[0], 0).unwrap();
+    let input: serde_json::Value = serde_json::from_str(d.input_parsed.as_deref().unwrap()).unwrap();
+    assert_eq!(input, json!({"sql": "select 1", "params": {"opts": [1, {"deep": true}]}}));
+    let output: serde_json::Value = serde_json::from_str(d.output_parsed.as_deref().unwrap()).unwrap();
+    assert_eq!(output, json!({"rows": [[1]], "meta": {"ms": 3}}));
+    let labels: Vec<_> = copy_items(&d).into_iter().map(|c| c.label).collect();
+    assert!(labels.contains(&"输入（解析后 JSON）".to_string()) && labels.contains(&"输出（解析后 JSON）".to_string()));
+    // Nothing nested: no 解析后, no such copy items.
+    let d = step_detail(&t, calls[1], 0).unwrap();
+    assert_eq!((d.input_parsed, d.output_parsed), (None, None));
+    // Five levels are opened; the sixth stays a string. Strings that only look like JSON stay.
+    let mut v = json!(["bottom"]);
+    for _ in 0..6 {
+        v = json!({"n": v.to_string()});
+    }
+    let mut at: serde_json::Value = serde_json::from_str(&parsed(&v).unwrap()).unwrap();
+    let mut opened = 0;
+    while let Some(next) = at.get("n").filter(|n| n.is_object()).cloned() {
+        opened += 1;
+        at = next;
+    }
+    assert_eq!(opened, 5);
+    assert!(at["n"].is_string());
+    assert_eq!(parsed(&json!({"x": "{not json", "y": "[1, 2"})), None);
+}

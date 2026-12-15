@@ -1366,3 +1366,22 @@ pub fn duration_text(ms: i64) -> String {
         format!("{} 小时 {} 分", s / 3600, (s % 3600) / 60)
     }
 }
+
+/// Markdown past this size is shown as plain text (01 RDR-8).
+pub const MARKDOWN_MAX: usize = 2 * 1024 * 1024;
+
+/// A reply's text made safe to draw as Markdown (01 RDR-3, RDR-8): each image becomes a note
+/// with its alt text (nothing is loaded), and an `<img>` tag is shown as text. None when the
+/// text is too big to draw as Markdown.
+pub fn markdown_safe(text: &str) -> Option<String> {
+    static IMAGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!\[([^\]]*)\]\([^)]*\)").unwrap());
+    static IMG_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<img\b").unwrap());
+    if text.len() > MARKDOWN_MAX {
+        return None;
+    }
+    let t = IMAGE.replace_all(text, |c: &regex::Captures| {
+        let alt = c[1].trim();
+        if alt.is_empty() { "〔图片〕".to_string() } else { format!("〔图片：{alt}〕") }
+    });
+    Some(IMG_TAG.replace_all(&t, "&lt;img").into_owned())
+}
