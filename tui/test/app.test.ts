@@ -8,8 +8,8 @@ import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, before, test } from "node:test"
-import { createTestApp } from "tui"
-import { createApp } from "../src/app.ts"
+import { createKeyReader, createTestApp } from "tui"
+import { createApp, keyName } from "../src/app.ts"
 import { Rpc } from "../src/rpc.ts"
 
 const root = join(import.meta.dirname, "..", "..")
@@ -370,4 +370,12 @@ test("judge columns: the page, and a trial refused without enough labels (nothin
   } finally {
     server.close()
   }
+})
+
+// 05 M6-2: Ctrl+E (导出) as a terminal sends it — the byte 0x05, no keyboard protocol — reaches
+// the core as `ctrl+e`; a plain e stays a letter.
+test("ctrl+e from the terminal's bytes", () => {
+  const keys = createKeyReader().read("\x05e")
+  assert.deepEqual(keys.map(keyName), ["ctrl+e", "e"])
+  assert.equal(keyName(createKeyReader().read("\x03")[0]), "ctrl+c")
 })

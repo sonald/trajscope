@@ -8,26 +8,50 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use tscope_analysis::redact::{Change, NOT_COVERED, Redactor, VERSION, shown_field};
 
-/// The file, redacted, and what was changed.
-pub fn file(path: &Path, skip: &[String]) -> Result<(String, Vec<Change>)> {
+/// The file, redacted, and what was changed. A line that is not UTF-8 is written back as it
+/// was (an adapter reads it as a broken line either way); `left` counts them.
+pub fn file(path: &Path, skip: &[String]) -> Result<Redacted> {
     let bytes = std::fs::read(path).with_context(|| format!("读不了 {}", path.display()))?;
-    let text = String::from_utf8_lossy(&bytes);
     let mut r = Redactor::new(skip.iter().cloned());
-    for (i, line) in text.lines().enumerate() {
-        r.learn(line, &format!("第 {} 行", i + 1));
+    let pieces: Vec<&[u8]> = bytes.split_inclusive(|b| *b == b'\n').collect();
+    let body = |piece: &[u8]| -> usize {
+        let mut n = piece.len();
+        while n > 0 && matches!(piece[n - 1], b'\n' | b'\r') {
+            n -= 1;
+        }
+        n
+    };
+    for (i, piece) in pieces.iter().enumerate() {
+        if let Ok(line) = std::str::from_utf8(&piece[..body(piece)]) {
+            r.learn(line, &format!("第 {} 行", i + 1));
+        }
     }
-    let mut out = String::with_capacity(text.len());
-    for (i, piece) in text.split_inclusive('\n').enumerate() {
-        let body = piece.trim_end_matches(['\n', '\r']);
-        let at = format!("第 {} 行", i + 1);
-        let done = match body.trim().is_empty() {
-            true => None,
-            false => r.json_text(body, &at),
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut left = 0;
+    for (i, piece) in pieces.iter().enumerate() {
+        let n = body(piece);
+        let Ok(line) = std::str::from_utf8(&piece[..n]) else {
+            left += 1;
+            out.extend_from_slice(piece);
+            continue;
         };
-        out.push_str(&done.unwrap_or_else(|| r.text(body, &at)));
-        out.push_str(&piece[body.len()..]);
+        let at = format!("第 {} 行", i + 1);
+        let done = match line.trim().is_empty() {
+            true => None,
+            false => r.json_text(line, &at),
+        };
+        out.extend_from_slice(done.unwrap_or_else(|| r.text(line, &at)).as_bytes());
+        out.extend_from_slice(&piece[n..]);
     }
-    Ok((out, r.changes()))
+    Ok(Redacted { bytes: out, changes: r.changes(), left })
+}
+
+/// What [`file`] gives back.
+pub struct Redacted {
+    pub bytes: Vec<u8>,
+    pub changes: Vec<Change>,
+    /// Lines that are not UTF-8, written back as they were (not gone over).
+    pub left: usize,
 }
 
 /// The preview: one line per value found, never the value itself.

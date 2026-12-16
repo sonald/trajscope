@@ -36,7 +36,7 @@ use sha2::{Digest, Sha256};
 pub const VERSION: u32 = 1;
 
 /// What the rules do not find: said wherever redaction is offered.
-pub const NOT_COVERED: &str = "不会找出：正文里的人名（在 home 路径里出现过的用户名除外）、公司名、内部主机名和 IP 地址；没有固定格式、又没写在“密钥”“密码”一类名字后面的密钥；写在这类名字后面、但不带数字的密码（如 correct-horse-staple）。";
+pub const NOT_COVERED: &str = "不会找出：正文里的人名（在 home 路径里出现过的、单独成词的用户名除外）、公司名、内部主机名和 IP 地址；没有固定格式、又没写在“密钥”“密码”一类名字后面的密钥；写在这类名字后面、但不带数字的密码（如 correct-horse-staple）。";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -93,6 +93,8 @@ pub const RULES: &[Rule] = &[
     rule("account_id", Kind::Account, "账号 id"),
     rule("home_user", Kind::User, "路径里的用户名"),
     rule("email", Kind::Email, "邮箱"),
+    // Last: where it overlaps anything else (an address, a host), the other wins.
+    rule("user_word", Kind::User, "正文里的已知用户名"),
 ];
 
 fn rule_of(id: &str) -> Rule {
@@ -335,18 +337,26 @@ impl Redactor {
             return (!c.skipped).then(|| c.placeholder.clone());
         }
         let r = rule_of(rule);
+        // A known user name met as a word: the placeholder its home path got.
+        let known = if rule == "user_word" {
+            self.users.iter().find(|(u, _)| u == value).map(|(_, p)| p.clone())
+        } else {
+            None
+        };
         let prefix = match r.kind {
             Kind::User => "user",
             Kind::Email => "EMAIL",
             Kind::Account => "ACCOUNT",
             Kind::Secret => "SECRET",
         };
-        let n = {
+        let mut n = 0;
+        if known.is_none() {
             let k = self.counters.entry(prefix).or_default();
             *k += 1;
-            *k
-        };
+            n = *k;
+        }
         let placeholder = match r.kind {
+            _ if known.is_some() => known.clone().unwrap_or_default(),
             // Keeps a path a path: /home/user1/…
             Kind::User => format!("user{n}"),
             _ => format!(
@@ -354,7 +364,7 @@ impl Redactor {
                 if r.kind == Kind::Secret { rule.to_ascii_uppercase() } else { prefix.into() }
             ),
         };
-        if r.kind == Kind::User {
+        if r.kind == Kind::User && known.is_none() {
             self.users.push((value.to_string(), placeholder.clone()));
         }
         let skipped = self.skip.contains(&id);
@@ -410,21 +420,39 @@ impl Redactor {
                 }
             }
         }
-        // A user name found before in a home path, wherever it stands as a word: in Claude
-        // Code's folder names (-home-<name>-…), and in text ("alice 的分支", "Alice"). Short
-        // names only in paths: too many words are two letters long.
+        // A user name found before in a home path, met again: in Claude Code's folder names
+        // (-home-<name>-…, -home-<name>/…) as a path; standing alone as a word ("alice 的分支",
+        // "Alice") as a word, a rule of its own (skipped on its own, and losing to an e-mail
+        // address or a host name it is part of). Not inside words, names, versions, hosts:
+        // `-`, `.`, `@` next to it say it is part of something else. Short names only in paths:
+        // too many words are two letters long.
         let lower = s.to_ascii_lowercase();
-        let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        let b = s.as_bytes();
+        let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
         for (known, _) in self.users.iter().filter(|(n, _)| n.len() >= 3) {
             let name = known.to_ascii_lowercase();
             let mut from = 0;
             while let Some(i) = lower[from..].find(&name) {
                 let start = from + i;
                 let end = start + name.len();
-                if !word(s[..start].chars().next_back()) && !word(s[end..].chars().next()) {
-                    found.push(Found { rule: "home_user", start, end, canon: Some(known.clone()) });
-                }
                 from = end;
+                let before = &lower[..start];
+                let next = b.get(end).copied();
+                let folder = before.ends_with("-home-") || before.ends_with("-users-");
+                let ok = if folder {
+                    next.is_none_or(|c| !word(c))
+                } else {
+                    let prev = start.checked_sub(1).map(|j| b[j]);
+                    let after_next = b.get(end + 1).copied();
+                    prev.is_none_or(|c| !word(c) && !matches!(c, b'-' | b'.' | b'@' | b'/'))
+                        && next.is_none_or(|c| {
+                            !word(c) && !matches!(c, b'-' | b'@') && !(c == b'.' && after_next.is_some_and(word))
+                        })
+                };
+                if ok {
+                    let rule = if folder { "home_user" } else { "user_word" };
+                    found.push(Found { rule, start, end, canon: Some(known.clone()) });
+                }
             }
         }
         // Where two overlap, the rule listed first wins (secrets before e-mail addresses: a

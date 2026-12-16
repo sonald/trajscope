@@ -193,7 +193,7 @@ fn settings_state(config: &Path) -> Value {
 fn sheet_state(s: Option<&tscope_service::export::Sheet>) -> Value {
     s.map_or(Value::Null, |s| {
         let vm = s.vm();
-        json!({"what": vm.what, "size": vm.size, "formats": vm.formats, "stage": vm.stage})
+        json!({"what": vm.what, "size": vm.size, "formats": vm.formats, "changes": vm.changes, "stage": vm.stage})
     })
 }
 
@@ -311,8 +311,7 @@ fn the_desktop_app_and_the_core_agree(cx: &mut TestAppContext) {
     let exports = root().join("target/parity/exports");
     let _ = fs::remove_dir_all(&exports);
     fs::create_dir_all(&exports).unwrap();
-    // SAFETY: set before anything else in this test reads the environment.
-    unsafe { std::env::set_var("TSCOPE_EXPORT_DIR", &exports) };
+
     let scripts: Vec<Value> =
         serde_json::from_slice(&fs::read(root().join("tests/parity/scripts.json")).unwrap()).unwrap();
     let out = root().join("target/parity/gpui");
@@ -351,7 +350,10 @@ fn the_desktop_app_and_the_core_agree(cx: &mut TestAppContext) {
             assert!(start.elapsed() < Duration::from_secs(20), "indexing did not finish");
             std::thread::sleep(Duration::from_millis(10));
         }
-        app.update(vcx, |v, _| v.filter = tscope_service::filter::Filter::everything());
+        app.update(vcx, |v, _| {
+            v.filter = tscope_service::filter::Filter::everything();
+            v.export_dir = Some(exports.clone());
+        });
         settle(&app, vcx);
         // Labels are written to the index folder: each side starts without any.
         let no_labels = || {
@@ -378,6 +380,7 @@ fn the_desktop_app_and_the_core_agree(cx: &mut TestAppContext) {
         // The core.
         let mut sh = Shell::new(&dir.join("index"), 0);
         sh.filter = tscope_service::filter::Filter::everything();
+        sh.export_dir = Some(exports.clone());
         sh.llm = Some(llm.clone());
         for step in script["steps"].as_array().unwrap() {
             for k in step.get("keys").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {

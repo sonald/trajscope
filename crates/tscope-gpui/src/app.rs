@@ -191,7 +191,11 @@ pub struct AppView {
     judge_work: Option<Task<()>>,
     /// 导出 (05 M6-2): the sheet, and the writing while it runs.
     pub export: Option<tscope_service::export::Sheet>,
-    export_work: Option<Task<()>>,
+    /// Where exports go; None: `export::export_dir`.
+    pub export_dir: Option<PathBuf>,
+    /// Counts and writes for the sheet; how many are still going.
+    export_work: Vec<Task<()>>,
+    export_running: usize,
     judge_tick: Option<Task<()>>,
 }
 
@@ -316,7 +320,9 @@ impl AppView {
             judge_input,
             judge_work: None,
             export: None,
-            export_work: None,
+            export_dir: None,
+            export_work: Vec::new(),
+            export_running: 0,
             judge_tick: None,
             found_every: Vec::new(),
             cursor: 0,

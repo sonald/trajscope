@@ -227,8 +227,21 @@ fn fields_shown_only_when_names() {
 fn a_known_user_name_in_text() {
     let mut r = Redactor::new([]);
     assert_eq!(r.text("cd /home/alice/w", "a"), "cd /home/user1/w");
-    assert_eq!(r.text("推送 alice 的分支，Alice 说的", "b"), "推送 user1 的分支，user1 说的");
-    assert_eq!(r.text("malice alice_x alice2", "c"), "malice alice_x alice2");
+    assert_eq!(r.text("推送 alice 的分支，Alice 说的，给alice发。", "b"), "推送 user1 的分支，user1 说的，给user1发。");
+    assert_eq!(r.text("I am alice. (alice)", "b"), "I am user1. (user1)");
+    // Part of a word, a name, a version or a host: left.
+    let left = "malice alice_x alice2 alice-terminal 1.0+alice3 dde.alice.org /opt/alice x-alice";
+    assert_eq!(r.text(left, "c"), left);
+    // Part of an e-mail address: the whole address goes.
+    for e in ["alice@corp-mail.co.uk", "alice.smith@corp-mail.co.uk", "bob@alice.io"] {
+        let out = r.text(&format!("mail {e} now"), "d");
+        assert!(out.starts_with("mail [REDACTED_EMAIL_") && out.ends_with("] now"), "{e} → {out}");
+    }
+    // A rule of its own: skipped without the paths.
+    let word = r.changes().iter().find(|c| c.rule == "user_word").unwrap().clone();
+    assert_eq!(word.placeholder, "user1");
+    let mut r2 = Redactor::new([word.id.clone()]);
+    assert_eq!(r2.text("/home/alice/w alice", "e"), "/home/user1/w alice");
     // Two letters: only in paths.
     let mut r = Redactor::new([]);
     r.text("/home/jo/w", "a");

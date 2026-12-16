@@ -22,7 +22,7 @@ process.env.TSCOPE_EXPORT_DIR = exports
 /** What both front ends show, from the terminal app's last state. */
 function state(vm: any, rows: any[]): any {
   const e = vm.export
-  const s: any = { screen: vm.screen, export: e ? { what: e.what, size: e.size, formats: e.formats, stage: e.stage } : null }
+  const s: any = { screen: vm.screen, export: e ? { what: e.what, size: e.size, formats: e.formats, changes: e.changes, stage: e.stage } : null }
   const p = vm.page
   switch (vm.screen) {
     case "reader":

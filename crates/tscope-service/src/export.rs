@@ -113,8 +113,10 @@ pub fn protected_dirs(data: &Path) -> Vec<PathBuf> {
 /// Whether `out` may be written: its folder exists and is none of `protected` (nor inside one),
 /// and nothing is there yet.
 pub fn check_out(out: &Path, protected: &[PathBuf]) -> Result<()> {
-    if out.exists() || out.symlink_metadata().is_ok() {
-        bail!("{} 已经存在：导出不覆盖，换一个名字", out.display());
+    for p in [out.to_path_buf(), sidecar(out)] {
+        if p.exists() || p.symlink_metadata().is_ok() {
+            bail!("{} 已经存在：导出不覆盖，换一个名字", p.display());
+        }
     }
     let parent = match out.parent() {
         Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
@@ -156,18 +158,29 @@ fn part(out: &Path) -> PathBuf {
 pub fn export(q: &Query, sql: &str, format: Format, out: Option<&Path>, opts: &Options) -> Result<Outcome> {
     let mut r = Redactor::new(opts.skip.iter().cloned());
     let mut red = opts.redact.then_some(&mut r);
-    let mut o = if format.per_trajectory() {
-        let paths = paths_of(q, sql)?;
-        if let Some(r) = red.as_deref_mut() {
-            learn_files(r, &paths);
-        }
-        match format {
-            Format::Tsm => tsm(&paths, out, red)?,
-            _ => sts(&paths, out, red)?,
-        }
-    } else {
-        table(q, sql, format, out, red)?
-    };
+    let done = (|| -> Result<Outcome> {
+        Ok(if format.per_trajectory() {
+            let paths = paths_of(q, sql)?;
+            if let Some(r) = red.as_deref_mut() {
+                learn_files(r, &paths);
+            }
+            match format {
+                Format::Tsm => tsm(&paths, out, red)?,
+                _ => sts(&paths, out, red)?,
+            }
+        } else {
+            table(q, sql, format, out, red)?
+        })
+    })();
+    // Whatever failed, nothing is left under the temporary name.
+    if done.is_err()
+        && let Some(out) = out
+    {
+        let p = part(out);
+        let _ = std::fs::remove_file(&p);
+        let _ = std::fs::remove_dir_all(&p);
+    }
+    let mut o = done?;
     if opts.redact {
         o.changes = r.changes();
         if let Some(out) = &o.written {
@@ -578,9 +591,7 @@ pub fn sts_lines(
             let calls: Vec<Value> = m
                 .calls
                 .iter()
-                .map(|(id, name, input)| {
-                    json!({"id": id, "type": "function", "function": {"name": name, "arguments": input.to_string()}})
-                })
+                .map(|(id, name, input)| json!({"id": id, "function": {"name": name, "arguments": input.to_string()}}))
                 .collect();
             msg["toolCalls"] = Value::Array(calls);
         }
@@ -765,10 +776,18 @@ pub enum SheetStage {
 /// The formats the sheet offers, in Tab order.
 pub const FORMATS: [Format; 4] = [Format::Parquet, Format::Csv, Format::Tsm, Format::Sts];
 
-/// 导出 (05 M6-2): what is about to be exported, how many, as what, to where; nothing is
-/// written before Enter. The same in both apps: they hand it keys and draw [`Sheet::vm`].
+fn format_index(f: Format) -> usize {
+    FORMATS.iter().position(|x| *x == f).unwrap_or(0)
+}
+
+/// 导出 (05 M6-2): what is about to be exported, how many, as what, to where, and what
+/// redaction will change (counted off the key path as soon as it opens, per format); nothing
+/// is written before Enter. The same in both apps: they hand it keys, run what
+/// [`Sheet::take_work`] gives on a thread, and draw [`Sheet::vm`].
 #[derive(Clone, Debug)]
 pub struct Sheet {
+    /// Which sheet: work done for one closed before is not this one's.
+    id: usize,
     data: PathBuf,
     sql: String,
     /// What is exported, in words ("会话列表里的 12 条会话").
@@ -783,7 +802,10 @@ pub struct Sheet {
     pub stage: SheetStage,
     /// What the export did, or why it failed.
     pub result: String,
-    work: bool,
+    /// Per format (in [`FORMATS`] order): what redaction would change, once counted.
+    counts: [Option<std::result::Result<String, String>>; 4],
+    counting: [bool; 4],
+    work: Vec<SheetWork>,
 }
 
 /// What [`Sheet::vm`] gives the front ends.
@@ -793,32 +815,69 @@ pub struct SheetVm {
     pub size: String,
     pub formats: Vec<(String, bool)>,
     pub to: String,
+    /// What redaction will change in this format ("正在数……" until counted).
+    pub changes: String,
     pub redaction: String,
     pub stage: SheetStage,
     pub result: String,
     pub help: String,
 }
 
-/// Writing one export, off the key path.
+/// Work for a thread: counting what redaction changes (a dry run), or writing.
+#[derive(Clone, Debug)]
 pub struct SheetWork {
+    sheet: usize,
     data: PathBuf,
     sql: String,
     format: Format,
-    out: PathBuf,
+    /// None: a dry run.
+    out: Option<PathBuf>,
+}
+
+/// What came back from a [`SheetWork`].
+#[derive(Clone, Debug)]
+pub struct SheetDone {
+    sheet: usize,
+    format: Format,
+    wrote: bool,
+    result: std::result::Result<String, String>,
+}
+
+/// "会换掉 3 个值、120 处：路径里的用户名 1 个（100 处）、邮箱 2 个（20 处）".
+pub fn changes_text(changes: &[Change]) -> String {
+    let mut by: Vec<(&str, usize, usize)> = Vec::new();
+    for c in changes.iter().filter(|c| !c.skipped) {
+        match by.iter_mut().find(|x| x.0 == c.name) {
+            Some(x) => {
+                x.1 += 1;
+                x.2 += c.count;
+            }
+            None => by.push((c.name, 1, c.count)),
+        }
+    }
+    if by.is_empty() {
+        return "脱敏没有找到要换的".into();
+    }
+    let (n, k): (usize, usize) = by.iter().fold((0, 0), |a, x| (a.0 + x.1, a.1 + x.2));
+    let parts: Vec<String> = by.iter().map(|(name, n, k)| format!("{name} {n} 个（{k} 处）")).collect();
+    format!("会换掉 {n} 个值、{k} 处：{}", parts.join("、"))
 }
 
 impl SheetWork {
-    /// Write it: the text to show, or why not.
-    pub fn run(self) -> std::result::Result<String, String> {
+    /// Do it, then say what came back.
+    pub fn run(self) -> SheetDone {
+        let wrote = self.out.is_some();
         let go = || -> Result<String> {
-            check_out(&self.out, &protected_dirs(&self.data))?;
+            if let Some(out) = &self.out {
+                check_out(out, &protected_dirs(&self.data))?;
+            }
             let store = crate::index::open_store_reader(&self.data)?;
             let q = Query::open(&store)?;
             let opts = Options { redact: true, skip: Vec::new() };
-            let o = export(&q, &self.sql, self.format, Some(&self.out), &opts)?;
-            Ok(describe(&o, self.format, true))
+            let o = export(&q, &self.sql, self.format, self.out.as_deref(), &opts)?;
+            Ok(if wrote { describe(&o, self.format, true) } else { changes_text(&o.changes) })
         };
-        go().map_err(|e| format!("{e:#}"))
+        SheetDone { sheet: self.sheet, format: self.format, wrote, result: go().map_err(|e| format!("{e:#}")) }
     }
 }
 
@@ -827,15 +886,16 @@ fn sql_list(xs: &[String]) -> String {
 }
 
 impl Sheet {
-    /// A sheet for the rows of `sql`; None (with why) when the index cannot be read.
+    /// A sheet for the rows of `sql`, writing into `dir` (see [`export_dir`]); why not, when the
+    /// index cannot be read.
     pub fn new(
         data: &Path,
+        dir: &Path,
         what: String,
         sql: String,
         now_ms: i64,
-        tz_offset_min: i32,
+        tz: i32,
     ) -> std::result::Result<Sheet, String> {
-        let dir = export_dir().ok_or("没有放导出文件的目录（设 TSCOPE_EXPORT_DIR）")?;
         let count = || -> Result<(usize, usize)> {
             let store = crate::index::open_store_reader(data)?;
             let q = Query::open(&store)?;
@@ -844,25 +904,30 @@ impl Sheet {
             Ok((rows, trajectories))
         };
         let (rows, trajectories) = count().map_err(|e| format!("{e:#}"))?;
-        let stamp = stamp(now_ms, tz_offset_min);
-        Ok(Sheet {
+        let mut s = Sheet {
+            id: TEMP.fetch_add(1, Ordering::Relaxed),
             data: data.to_path_buf(),
             sql,
             what,
             rows,
             trajectories,
             format: if trajectories > 0 { Format::Tsm } else { Format::Parquet },
-            dir,
-            stamp,
+            dir: dir.to_path_buf(),
+            stamp: stamp(now_ms, tz),
             stage: SheetStage::Plan,
             result: String::new(),
-            work: false,
-        })
+            counts: Default::default(),
+            counting: [false; 4],
+            work: Vec::new(),
+        };
+        s.count();
+        Ok(s)
     }
 
     /// The sessions a list shows (the search page's list, or what a search found).
     pub fn for_sessions(
         data: &Path,
+        dir: &Path,
         paths: &[String],
         search: &str,
         now_ms: i64,
@@ -877,12 +942,13 @@ impl Sheet {
             format!("搜索“{}”找到的 {} 条会话", search.trim(), paths.len())
         };
         let sql = format!("SELECT * FROM trajectories WHERE path IN ({})", sql_list(paths));
-        Sheet::new(data, what, sql, now_ms, tz)
+        Sheet::new(data, dir, what, sql, now_ms, tz)
     }
 
     /// The samples of the tasks a task table shows (its tab).
     pub fn for_tasks(
         data: &Path,
+        dir: &Path,
         t: &crate::tasks::TaskTable,
         tab: &str,
         now_ms: i64,
@@ -898,18 +964,38 @@ impl Sheet {
             sql_list(std::slice::from_ref(&t.dataset)),
             sql_list(&ids)
         );
-        Sheet::new(data, what, sql, now_ms, tz)
+        Sheet::new(data, dir, what, sql, now_ms, tz)
     }
 
     /// What the review queue's query picks (all of it, labelled or not).
     pub fn for_review(
         data: &Path,
+        dir: &Path,
         r: &crate::labels::Review,
         now_ms: i64,
         tz: i32,
     ) -> std::result::Result<Sheet, String> {
         let sql = tscope_query::tql::compile(&r.ran, now_ms).map_err(|e| format!("{e:#}"))?;
-        Sheet::new(data, format!("审查队列的查询 {} 选出的全部", r.ran), sql, now_ms, tz)
+        Sheet::new(data, dir, format!("审查队列的查询 {} 选出的全部", r.ran), sql, now_ms, tz)
+    }
+
+    fn writable(&self, f: Format) -> bool {
+        !f.per_trajectory() || self.trajectories > 0
+    }
+
+    /// Count what redaction changes in the format shown, unless counted or counting.
+    fn count(&mut self) {
+        let i = format_index(self.format);
+        if self.counts[i].is_none() && !self.counting[i] && self.writable(self.format) {
+            self.counting[i] = true;
+            self.work.push(SheetWork {
+                sheet: self.id,
+                data: self.data.clone(),
+                sql: self.sql.clone(),
+                format: self.format,
+                out: None,
+            });
+        }
     }
 
     /// Where it will be written: the folder and a name from the time, never a title.
@@ -937,40 +1023,56 @@ impl Sheet {
             SheetStage::Writing => true,
             SheetStage::Done | SheetStage::Failed => !matches!(k, "enter" | "escape" | "backspace"),
             SheetStage::Plan => {
-                let i = FORMATS.iter().position(|f| *f == self.format).unwrap_or(0);
+                let i = format_index(self.format);
                 match k {
                     "tab" | "right" | "l" => self.format = FORMATS[(i + 1) % FORMATS.len()],
                     "shift+tab" | "left" | "h" => self.format = FORMATS[(i + FORMATS.len() - 1) % FORMATS.len()],
                     "enter" => {
-                        if self.format.per_trajectory() && self.trajectories == 0 {
+                        if !self.writable(self.format) {
                             self.result = "选出的行里没有 path 或 traj_id，只能导成 Parquet 或 CSV".into();
                         } else {
                             self.stage = SheetStage::Writing;
                             self.result.clear();
-                            self.work = true;
+                            let out = self.out();
+                            self.work.push(SheetWork {
+                                sheet: self.id,
+                                data: self.data.clone(),
+                                sql: self.sql.clone(),
+                                format: self.format,
+                                out: Some(out),
+                            });
                         }
+                        return true;
                     }
                     "escape" | "backspace" => return false,
-                    _ => {}
+                    _ => return true,
                 }
+                self.result.clear();
+                self.count();
                 true
             }
         }
     }
 
-    /// The write Enter asked for, once.
+    /// Work to run on a thread, one at a time until None.
     pub fn take_work(&mut self) -> Option<SheetWork> {
-        if !std::mem::take(&mut self.work) {
-            return None;
-        }
-        Some(SheetWork { data: self.data.clone(), sql: self.sql.clone(), format: self.format, out: self.out() })
+        if self.work.is_empty() { None } else { Some(self.work.remove(0)) }
     }
 
-    pub fn work_done(&mut self, r: std::result::Result<String, String>) {
-        (self.stage, self.result) = match r {
-            Ok(t) => (SheetStage::Done, t),
-            Err(e) => (SheetStage::Failed, format!("没有导出：{e}")),
-        };
+    pub fn work_done(&mut self, d: SheetDone) {
+        if d.sheet != self.id {
+            return;
+        }
+        if d.wrote {
+            (self.stage, self.result) = match d.result {
+                Ok(t) => (SheetStage::Done, t),
+                Err(e) => (SheetStage::Failed, format!("没有导出：{e}")),
+            };
+        } else {
+            let i = format_index(d.format);
+            self.counting[i] = false;
+            self.counts[i] = Some(d.result);
+        }
     }
 
     pub fn vm(&self) -> SheetVm {
@@ -990,19 +1092,32 @@ impl Sheet {
             SheetStage::Writing => "正在写……",
             _ => "Enter 或 Esc 关掉",
         };
+        let i = format_index(self.format);
+        let changes = match &self.counts[i] {
+            Some(Ok(t)) => t.clone(),
+            Some(Err(e)) => format!("数不出会改几处：{e}"),
+            None if self.writable(self.format) => "正在数脱敏会改几处……".into(),
+            None => String::new(),
+        };
         SheetVm {
             what: self.what.clone(),
             size,
             formats: FORMATS.iter().map(|f| (f.name().to_string(), *f == self.format)).collect(),
             to,
+            changes,
             redaction: format!(
-                "默认脱敏（规则第 {VERSION} 版）：已知格式的密钥、写在密钥名字后面的值、路径里的用户名、邮箱、账号 id；换了几处，导出后告诉你。{}",
+                "默认脱敏（规则第 {VERSION} 版）：已知格式的密钥、写在密钥名字后面的值、路径里的用户名、邮箱、账号 id。{}",
                 tscope_analysis::redact::NOT_COVERED
             ),
             stage: self.stage,
             result: self.result.clone(),
             help: help.into(),
         }
+    }
+
+    /// Whether a count or a write is still going (the front ends keep drawing while it is).
+    pub fn busy(&self) -> bool {
+        self.stage == SheetStage::Writing || self.counting.iter().any(|c| *c)
     }
 }
 

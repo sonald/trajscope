@@ -1049,7 +1049,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Redact { file, out, skip, counts } => {
-            let (body, changes) = tscope_service::redact::file(&file, &skip)?;
+            let red = tscope_service::redact::file(&file, &skip)?;
+            let (body, changes) = (red.bytes, red.changes);
+            if red.left > 0 {
+                eprintln!("有 {} 行不是 UTF-8，原样写回、没有检查", red.left);
+            }
             if counts {
                 print!("{}", tscope_service::redact::counts(&changes));
             } else {

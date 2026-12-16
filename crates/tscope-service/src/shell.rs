@@ -86,8 +86,10 @@ pub struct Shell {
     /// 导出 (05 M6-2): the plan sheet over the session list, the task table or the review queue
     /// (Ctrl+E); while it shows it has the keys.
     pub export: Option<crate::export::Sheet>,
-    export_tx: std::sync::mpsc::Sender<Result<String, String>>,
-    export_rx: std::sync::mpsc::Receiver<Result<String, String>>,
+    /// Where exports go; None: [`crate::export::export_dir`].
+    pub export_dir: Option<PathBuf>,
+    export_tx: std::sync::mpsc::Sender<crate::export::SheetDone>,
+    export_rx: std::sync::mpsc::Receiver<crate::export::SheetDone>,
     /// Requests running off the key path, and where their answers arrive.
     done_tx: std::sync::mpsc::Sender<crate::ask::Done>,
     done_rx: std::sync::mpsc::Receiver<crate::ask::Done>,
@@ -159,6 +161,7 @@ impl Shell {
             judge_tx,
             judge_rx,
             export: None,
+            export_dir: None,
             export_tx,
             export_rx,
             running: 0,
@@ -335,6 +338,10 @@ impl Shell {
     /// 导出 (05 M6-2): the sheet for what this page lists.
     pub fn open_export(&mut self) {
         let (now, tz) = (self.now(), self.tz_offset_min);
+        let Some(dir) = self.export_dir.clone().or_else(crate::export::export_dir) else {
+            self.notice = Some("没有放导出文件的目录（设 TSCOPE_EXPORT_DIR）".into());
+            return;
+        };
         let sheet = match self.screen {
             Screen::Sessions => {
                 let paths: Vec<String> = if self.query.trim().is_empty() {
@@ -342,14 +349,14 @@ impl Shell {
                 } else {
                     self.found.iter().map(|s| s.session.path.clone()).collect()
                 };
-                crate::export::Sheet::for_sessions(&self.data, &paths, &self.query, now, tz)
+                crate::export::Sheet::for_sessions(&self.data, &dir, &paths, &self.query, now, tz)
             }
             Screen::Tasks => match &self.tasks {
-                Some(t) => crate::export::Sheet::for_tasks(&self.data, t, self.task_tab.text(), now, tz),
+                Some(t) => crate::export::Sheet::for_tasks(&self.data, &dir, t, self.task_tab.text(), now, tz),
                 None => Err("题目表还没出来".into()),
             },
             Screen::Review => match &self.review {
-                Some(r) => crate::export::Sheet::for_review(&self.data, r, now, tz),
+                Some(r) => crate::export::Sheet::for_review(&self.data, &dir, r, now, tz),
                 None => Err("审查队列还没出来".into()),
             },
             _ => return,
@@ -482,7 +489,7 @@ impl Shell {
 
     /// Start what the reader or the 判定列 page asked to run (LLM requests) on a thread.
     fn pump(&mut self) {
-        if let Some(w) = self.export.as_mut().and_then(crate::export::Sheet::take_work) {
+        while let Some(w) = self.export.as_mut().and_then(crate::export::Sheet::take_work) {
             let tx = self.export_tx.clone();
             self.running += 1;
             std::thread::spawn(move || {

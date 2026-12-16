@@ -13,6 +13,14 @@ impl AppView {
     /// The sheet for what this page lists; why not, on the notice line.
     pub fn open_export(&mut self, cx: &mut Context<Self>) {
         let (data, now, tz) = (self.o.data.clone(), now_ms(), self.o.tz_offset_min);
+        if self.export_running == 0 {
+            self.export_work.clear();
+        }
+        let Some(dir) = self.export_dir.clone().or_else(tscope_service::export::export_dir) else {
+            self.notice = Some("没有放导出文件的目录（设 TSCOPE_EXPORT_DIR）".into());
+            cx.notify();
+            return;
+        };
         let sheet = match self.screen {
             Screen::Sessions => {
                 let search = self.found_for.clone();
@@ -21,14 +29,14 @@ impl AppView {
                 } else {
                     self.found.iter().map(|s| s.session.path.clone()).collect()
                 };
-                Sheet::for_sessions(&data, &paths, &search, now, tz)
+                Sheet::for_sessions(&data, &dir, &paths, &search, now, tz)
             }
             Screen::Tasks => match &self.task_table {
-                Some(t) => Sheet::for_tasks(&data, t, self.task_tab.text(), now, tz),
+                Some(t) => Sheet::for_tasks(&data, &dir, t, self.task_tab.text(), now, tz),
                 None => Err("题目表还没出来".into()),
             },
             Screen::Review => match &self.review {
-                Some(r) => Sheet::for_review(&data, r, now, tz),
+                Some(r) => Sheet::for_review(&data, &dir, r, now, tz),
                 None => Err("审查队列还没出来".into()),
             },
             _ => return,
@@ -37,6 +45,7 @@ impl AppView {
             Ok(s) => {
                 self.export = Some(s);
                 self.notice = None;
+                self.pump_export(cx);
             }
             Err(e) => self.notice = Some(e),
         }
@@ -55,22 +64,25 @@ impl AppView {
     }
 
     fn pump_export(&mut self, cx: &mut Context<Self>) {
-        let Some(w) = self.export.as_mut().and_then(Sheet::take_work) else { return };
-        let work = cx.background_spawn(async move { w.run() });
-        self.export_work = Some(cx.spawn(async move |this, cx| {
-            let r = work.await;
-            let _ = this.update(cx, |v, cx| {
-                if let Some(s) = &mut v.export {
-                    s.work_done(r);
-                }
-                v.export_work = None;
-                cx.notify();
-            });
-        }));
+        while let Some(w) = self.export.as_mut().and_then(Sheet::take_work) {
+            let work = cx.background_spawn(async move { w.run() });
+            self.export_running += 1;
+            self.export_work.push(cx.spawn(async move |this, cx| {
+                let d = work.await;
+                let _ = this.update(cx, |v, cx| {
+                    v.export_running -= 1;
+                    if let Some(s) = &mut v.export {
+                        s.work_done(d);
+                    }
+                    cx.notify();
+                });
+            }));
+        }
     }
 
+    /// A count or a write still going.
     pub fn is_exporting(&self) -> bool {
-        self.export_work.is_some()
+        self.export_running > 0
     }
 
     /// The sheet over the page.
@@ -130,6 +142,7 @@ impl AppView {
             .child(row("大小", div().child(vm.size.clone())))
             .child(row("格式", formats))
             .child(row("写到", div().font_family(self.o.theme.mono.clone()).text_size(px(13.)).child(vm.to.clone())))
+            .when(!vm.changes.is_empty(), |d| d.child(row("脱敏", div().whitespace_normal().child(vm.changes.clone()))))
             .child(div().text_size(px(13.)).text_color(p.muted).whitespace_normal().child(vm.redaction.clone()))
             .children(result)
             .child(div().text_size(px(13.)).text_color(p.faint).child(vm.help.clone()))

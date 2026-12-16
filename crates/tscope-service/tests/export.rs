@@ -256,9 +256,17 @@ fn where_not_to_write() {
     assert_eq!(parts.count(), 0);
 }
 
-/// 05 M6-2: the sheet both apps show. Nothing is written before Enter; Tab changes the
-/// format; a write ends in the file and its summary; Esc closes; a result without paths
-/// cannot be written as trajectories.
+/// Run what the sheet hands out, as the apps do on their threads.
+fn run_work(s: &mut tscope_service::export::Sheet) {
+    while let Some(w) = s.take_work() {
+        s.work_done(w.run());
+    }
+}
+
+/// 05 M6-2: the sheet both apps show. It counts what redaction changes (per format) before
+/// anything is written; nothing is written before Enter; Tab changes the format; a write ends
+/// in the file and its summary; Esc closes; a result without paths cannot be written as
+/// trajectories; work for a sheet closed before is not this one's.
 #[test]
 fn the_sheet() {
     use tscope_service::export::{Sheet, SheetStage};
@@ -266,8 +274,6 @@ fn the_sheet() {
     let data = indexed(dir.path());
     let to = dir.path().join("exports");
     fs::create_dir(&to).unwrap();
-    // SAFETY: only this test in this file reads the variable.
-    unsafe { std::env::set_var("TSCOPE_EXPORT_DIR", &to) };
     let q = query(&data);
     let paths: Vec<String> = q
         .table("select path from trajectories order by path")
@@ -276,44 +282,59 @@ fn the_sheet() {
         .into_iter()
         .filter_map(|r| r[0].clone())
         .collect();
-    let mut s = Sheet::for_sessions(&data, &paths, "", START, 480).unwrap();
+    let mut s = Sheet::for_sessions(&data, &to, &paths, "", START, 480).unwrap();
     assert_eq!(s.trajectories, paths.len());
     assert_eq!(s.format, Format::Tsm);
     let vm = s.vm();
     assert!(vm.to.contains("trajscope-20261212-") && vm.to.ends_with(".jsonl"), "{}", vm.to);
     assert!(vm.redaction.contains("不会找出"));
-    s.key("tab");
-    assert_eq!(s.format, Format::Sts);
-    s.key("shift+tab");
-    s.key("shift+tab");
-    assert_eq!(s.format, Format::Csv);
-    assert!(s.take_work().is_none(), "nothing before Enter");
-    assert_eq!(fs::read_dir(&to).unwrap().count(), 0);
-    assert!(s.key("enter"));
-    assert_eq!(s.stage, SheetStage::Writing);
-    assert!(s.key("escape"), "a write going on keeps the sheet");
+    assert!(vm.changes.starts_with("正在数"), "{}", vm.changes);
+    assert!(s.busy());
+    // The count: a dry run, nothing written.
     let w = s.take_work().unwrap();
     assert!(s.take_work().is_none());
     s.work_done(w.run());
+    let counted = s.vm().changes;
+    assert!(counted.starts_with("会换掉") && counted.contains("路径里的用户名"), "{counted}");
+    assert!(!counted.contains("alice"));
+    assert!(!s.busy());
+    assert_eq!(fs::read_dir(&to).unwrap().count(), 0);
+    s.key("tab");
+    assert_eq!(s.format, Format::Sts);
+    s.key("shift+tab");
+    assert!(s.take_work().is_some(), "STS is counted");
+    assert_eq!(s.vm().changes, counted, "TSM's count is kept");
+    s.key("shift+tab");
+    assert_eq!(s.format, Format::Csv);
+    run_work(&mut s);
+    assert_eq!(fs::read_dir(&to).unwrap().count(), 0, "nothing before Enter");
+    assert!(s.key("enter"));
+    assert_eq!(s.stage, SheetStage::Writing);
+    assert!(s.key("escape"), "a write going on keeps the sheet");
+    run_work(&mut s);
     assert_eq!(s.stage, SheetStage::Done, "{}", s.result);
     assert!(s.result.contains("读回") && !s.result.contains("alice"), "{}", s.result);
     let names: Vec<String> =
         fs::read_dir(&to).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into()).collect();
     assert_eq!(names.len(), 2, "{names:?}");
     assert!(!s.key("enter"), "Enter closes it now");
-    // The next one gets a name of its own.
-    let s2 = Sheet::for_sessions(&data, &paths, "", START, 480).unwrap();
-    let mut s2 = s2;
+    // The next one gets a name of its own; what the first one's work brings back is not its.
+    let mut s2 = Sheet::for_sessions(&data, &to, &paths, "", START, 480).unwrap();
     s2.key("shift+tab");
     assert!(s2.out().to_string_lossy().ends_with("-2.csv"), "{}", s2.out().display());
+    let mut s1 = Sheet::for_sessions(&data, &to, &paths[..1], "", START, 480).unwrap();
+    let stale = s1.take_work().unwrap().run();
+    s2.work_done(stale);
+    assert!(s2.vm().changes.starts_with("正在数"));
     assert!(!s2.key("escape"));
     // A query without paths: only tables.
-    let mut s3 = Sheet::new(&data, "x".into(), sql("| group harness | agg n = count()"), START, 0).unwrap();
+    let mut s3 = Sheet::new(&data, &to, "x".into(), sql("| group harness | agg n = count()"), START, 0).unwrap();
     assert_eq!((s3.trajectories, s3.format), (0, Format::Parquet));
     s3.key("tab");
     s3.key("tab");
+    assert!(s3.vm().changes.is_empty());
     s3.key("enter");
     assert_eq!(s3.stage, SheetStage::Plan);
     assert!(s3.result.contains("只能导成 Parquet 或 CSV"));
-    assert!(Sheet::for_sessions(&data, &[], "", START, 0).is_err());
+    assert!(Sheet::for_sessions(&data, &to, &[], "", START, 0).is_err());
 }

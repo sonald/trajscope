@@ -349,6 +349,7 @@ function exportBox(frame: Frame, area: Rect, s: Json, st: Styles) {
   body.push([`大小  ${s.size}`, undefined])
   body.push([`格式  ${s.formats.map(([n, on]: [string, boolean]) => (on ? `[${n}]` : n)).join("  ")}`, undefined])
   body.push([`写到  ${s.to}`, undefined])
+  if (s.changes) for (const [i, l] of wrap(s.changes, inner - 6).entries()) body.push([`${i ? "      " : "脱敏  "}${l}`, undefined])
   body.push(["", undefined])
   for (const l of wrap(s.redaction, inner)) body.push([l, st.muted])
   if (s.result) {
