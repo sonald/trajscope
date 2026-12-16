@@ -398,13 +398,19 @@ fn prime_rl_trace_stream() {
             ),
         ],
     );
-    let sealed = zstd::encode_all([&e5, &e6].map(|e| e.to_string() + "\n").concat().as_bytes(), 3).unwrap();
-    std::fs::write(stream.join("00001.jsonl.zst"), sealed).unwrap();
+    std::fs::write(stream.join("00001.jsonl.zst"), seekable(&[&e5, &e6])).unwrap();
+    // Chunk 0 while it is being sealed: the twin is there too (and a half-written one).
+    std::fs::write(stream.join("00000.jsonl.zst"), seekable(&[&e1, &e2, &e3, &e4])).unwrap();
+    std::fs::write(stream.join("00002.jsonl.zst.tmp"), b"half").unwrap();
     std::fs::write(traces.join("stream.index.jsonl"), "{}\n").unwrap();
     // The orchestrator's updates: arrival, then the batch that took the trace (its advantage).
     let upd = |id: &str, info: Value| json!({"trace_id": id, "chunk": 0, "offset": 0, "info": info}).to_string() + "\n";
     let arrival = json!({"kind": "train", "arrival": {"step": 4, "time": 1.0}});
     let ship = |a: f64| json!({"effective": true, "ship": {"step": 5, "time": 2.0}, "advantage": a, "advantage_branches": [0]});
+    // A producer whose index is missing: its own stream is read.
+    std::fs::create_dir_all(notes.join("late")).unwrap();
+    let late = json!({"version": 2, "trace_id": "t6b", "info": {"advantage": 0.3}, "branches": []});
+    std::fs::write(notes.join("late/00000.jsonl"), late.to_string() + "\n").unwrap();
     let orchestrator = [
         upd("t1", arrival.clone()),
         upd("t2", arrival),
@@ -443,7 +449,7 @@ fn prime_rl_trace_stream() {
     assert_eq!(head(&rows[2]), (s("g2"), s("t"), Some(4.0), None, None, s("true"), s("error: SandboxError")));
     assert_eq!(head(&rows[3]), (None, s("abc"), None, Some(1.5), None, s("false"), s("done")));
     assert_eq!(head(&rows[4]), (s("g3"), s("t"), Some(4.0), Some(1.0), Some(0.0), s("false"), s("done")));
-    assert_eq!(head(&rows[5]), (s("g3"), s("t"), Some(4.0), Some(1.0), None, s("true"), s("dropped: filtered")));
+    assert_eq!(head(&rows[5]), (s("g3"), s("t"), Some(4.0), Some(1.0), Some(0.3), s("true"), s("dropped: filtered")));
     // The tool call has its result; the thinking is kept; the fork says what was left out.
     let calls = q.table("SELECT count(*), count(result_seq) FROM tool_calls").unwrap().rows;
     assert_eq!(calls[0], [s("1"), s("1")]);
@@ -452,4 +458,26 @@ fn prime_rl_trace_stream() {
     let fork = std::fs::read_to_string(d.dir.join("rows/00000001-0.jsonl")).unwrap();
     assert!(fork.contains("2 个分支") && fork.contains("1 条消息") && fork.contains(r#""text":"5""#), "{fork}");
     assert!(!fork.contains("summary"));
+    assert!(fork.contains("训练用的优势记在第 1 个分支上"), "{fork}");
+}
+
+/// A sealed prime-rl chunk: zstd in several frames, then the seekable format's seek table in a
+/// skippable frame (magic 0x184D2A5E), as `pyzstd.SeekableZstdFile` writes it.
+fn seekable(episodes: &[&Value]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut table = Vec::new();
+    for e in episodes {
+        let raw = e.to_string() + "\n";
+        let frame = zstd::encode_all(raw.as_bytes(), 3).unwrap();
+        table.extend((frame.len() as u32).to_le_bytes());
+        table.extend((raw.len() as u32).to_le_bytes());
+        out.extend(frame);
+    }
+    table.extend((episodes.len() as u32).to_le_bytes());
+    table.push(0);
+    table.extend(0x8F92_EAB1u32.to_le_bytes());
+    out.extend(0x184D_2A5Eu32.to_le_bytes());
+    out.extend((table.len() as u32).to_le_bytes());
+    out.extend(table);
+    out
 }

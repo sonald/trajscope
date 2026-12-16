@@ -20,8 +20,10 @@
 //!   TRL before 1.15) or a list of `openai_messages`.
 //! - `episodes`: verifiers v1 Episodes (`vf-run`'s `traces.jsonl`, prime-rl's trace stream):
 //!   one row, one trajectory per agent trace. A trace is a tree of messages (`nodes`, each with
-//!   its `parent`); the trajectory is the branch that ends at the last leaf, and a note at its
-//!   start says how many branches there were and how many messages are on the others. Reward:
+//!   its `parent`); the trajectory is the branch that ends at the last node (`Trace.messages`,
+//!   the last of `Trace.branches`), and a note at its start says how many branches there were,
+//!   how many messages are on the others, and which branches the advantage credits when that
+//!   is another one. Reward:
 //!   each named reward's `score × weight` is a part, their sum the reward; none scored, no
 //!   reward. A trace that is not `ok`, timed out, or `dropped` (left out of training) is a
 //!   problem of the environment. The training step is the one that dispatched it
@@ -662,9 +664,20 @@ fn episodes(row: &Value, traces: &Value, mut head: Map<String, Value>, dataset: 
             }
             if leaves > 1 {
                 notes.push(format!(
-                    "这条 trace 有 {leaves} 个分支，这里是最后一个；其他分支上的 {} 条消息没有放进来。",
+                    "这条 trace 有 {leaves} 个分支，这里是最后一个（第 {leaves} 个，verifiers 的 messages 也是它）；其他分支上的 {} 条消息没有放进来。",
                     nodes.len() - path.len()
                 ));
+                let credited: Vec<u64> = t
+                    .pointer("/info/advantage_branches")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_u64)
+                    .collect();
+                if !credited.is_empty() && !credited.contains(&(leaves as u64 - 1)) {
+                    let which: Vec<String> = credited.iter().map(|b| format!("第 {} 个", b + 1)).collect();
+                    notes.push(format!("训练用的优势记在{}分支上，不是这一个。", which.join("、")));
+                }
             }
             if !notes.is_empty() {
                 records.push(record("system", notes.join("\n")));

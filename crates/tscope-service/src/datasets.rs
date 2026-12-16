@@ -58,8 +58,18 @@ pub fn files_in(path: &Path) -> Result<Vec<PathBuf>> {
     }
     let stream = path.join("stream");
     let path = if stream.is_dir() { stream.as_path() } else { path };
-    let mut v: Vec<PathBuf> = fs::read_dir(path)
-        .with_context(|| format!("读不了 {}", path.display()))?
+    let v = data_files(path)?;
+    if v.is_empty() {
+        bail!("{} 里没有 Parquet 或 JSON Lines 文件", path.display());
+    }
+    Ok(v)
+}
+
+/// A folder's data files in step order. While prime-rl seals a chunk, its plain file and the
+/// compressed twin are both there for a moment: the plain one is read (as prime-rl does).
+fn data_files(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut v: Vec<PathBuf> = fs::read_dir(dir)
+        .with_context(|| format!("读不了 {}", dir.display()))?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| {
             p.is_file()
@@ -76,9 +86,9 @@ pub fn files_in(path: &Path) -> Result<Vec<PathBuf>> {
         digits.parse().unwrap_or(u64::MAX)
     };
     v.sort_by(|a, b| number(a).cmp(&number(b)).then(a.cmp(b)));
-    if v.is_empty() {
-        bail!("{} 里没有 Parquet 或 JSON Lines 文件", path.display());
-    }
+    let plain: std::collections::HashSet<PathBuf> =
+        v.iter().filter(|p| p.extension().is_some_and(|e| e == "jsonl")).cloned().collect();
+    v.retain(|p| !(p.extension().is_some_and(|e| e == "zst") && plain.contains(&p.with_extension(""))));
     Ok(v)
 }
 
@@ -317,8 +327,9 @@ pub fn import_with(
 }
 
 /// prime-rl's updates to the traces of these stream chunks, by trace id: each producer's
-/// `annotations/<producer>.index.jsonl` (the updates' scalars), folded in write order with the
-/// newest winning, as prime-rl's own reader does. Empty when the files are not a trace stream.
+/// `annotations/<producer>.index.jsonl` (the updates' scalars; without it, the producer's own
+/// stream `annotations/<producer>/NNNNN.jsonl[.zst]`), folded in write order with the newest
+/// winning, as prime-rl's own reader does. Empty when the files are not a trace stream.
 fn trace_updates(files: &[PathBuf]) -> Result<std::collections::HashMap<String, Value>> {
     let mut out: std::collections::HashMap<String, Value> = Default::default();
     let mut dirs: Vec<PathBuf> = files
@@ -334,15 +345,30 @@ fn trace_updates(files: &[PathBuf]) -> Result<std::collections::HashMap<String, 
             .map(|e| e.path())
             .filter(|p| p.is_file() && p.to_str().is_some_and(|n| n.ends_with(".index.jsonl")))
             .collect();
+        // A producer's updates: its index (the scalars), else its stream (same keys).
+        let mut producers: Vec<PathBuf> = fs::read_dir(&dir)?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_dir()
+                    && !indexes.contains(
+                        &dir.join(format!("{}.index.jsonl", p.file_name().unwrap_or_default().to_string_lossy())),
+                    )
+            })
+            .collect();
+        indexes.append(&mut producers);
         indexes.sort();
-        for index in indexes {
-            for_each_row(&index, &mut |u| {
-                if let (Some(id), Some(info)) = (u.get("trace_id").and_then(Value::as_str), u.get("info")) {
-                    let old = out.remove(id).unwrap_or(Value::Null);
-                    out.insert(id.to_string(), merged(old, info.clone()));
-                }
-                Ok(())
-            })?;
+        for source in indexes {
+            let files = if source.is_dir() { data_files(&source)? } else { vec![source] };
+            for file in files {
+                for_each_row(&file, &mut |u| {
+                    if let (Some(id), Some(info)) = (u.get("trace_id").and_then(Value::as_str), u.get("info")) {
+                        let old = out.remove(id).unwrap_or(Value::Null);
+                        out.insert(id.to_string(), merged(old, info.clone()));
+                    }
+                    Ok(())
+                })?;
+            }
         }
     }
     Ok(out)
