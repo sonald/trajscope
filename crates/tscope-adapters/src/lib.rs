@@ -3,6 +3,7 @@
 pub mod claude_code;
 pub mod codex;
 pub mod dataset;
+pub mod generic;
 pub mod hf;
 pub mod pi;
 mod util;

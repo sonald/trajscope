@@ -108,6 +108,9 @@ enum Cmd {
         #[command(subcommand)]
         cmd: DatasetCmd,
     },
+    /// What files or folders are (06 M6-10): a session of which harness, rows of a dataset (and
+    /// which preset), a folder of sessions, or 未识别 (read as records). Reads only.
+    Sniff { paths: Vec<PathBuf> },
     /// Themes (06 M6-12): `list` the built-in ones and yours (`<config>/themes/*.json`), `use`
     /// one (or `system` to follow the system), `check` a file at true colour and 256 colours.
     Theme {
@@ -842,6 +845,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let q = tscope_query::Query::open_loaded(&store)?;
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
             print!("{}", tscope_service::stats::dump(&tscope_service::stats::stats(&q, now)?));
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Sniff { paths } => {
+            let config = tscope_service::sources::config_root();
+            for p in &paths {
+                println!("{}\t{}", p.display(), tscope_service::sniff::sniff(p, config.as_deref()).label());
+            }
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Theme { cmd } => {

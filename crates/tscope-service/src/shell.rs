@@ -109,6 +109,8 @@ pub struct Shell {
     replay_clock: Option<std::time::Instant>,
     /// The chosen theme's colours for the terminal app (06 M6-12), read once.
     theme: std::sync::OnceLock<Value>,
+    /// What was dropped (06 M6-10) and is being imported or indexed: its job.
+    dropped: Option<u64>,
     hub_tx: std::sync::mpsc::Sender<crate::hub_open::HubDone>,
     hub_rx: std::sync::mpsc::Receiver<crate::hub_open::HubDone>,
     running: usize,
@@ -192,6 +194,7 @@ impl Shell {
             replay_clock: None,
             hub_tx,
             hub_rx,
+            dropped: None,
             running: 0,
         };
         s.enter_home();
@@ -624,6 +627,12 @@ impl Shell {
         }
         while let Ok(d) = self.hub_rx.try_recv() {
             self.running -= 1;
+            if self.dropped == Some(d.job) {
+                self.dropped = None;
+                self.drop_done(d);
+                got = true;
+                continue;
+            }
             // An answer the box no longer waits for (closed, or another name asked for since):
             // what was downloaded is imported all the same, and the notice says so.
             if !self.hub_open.as_ref().is_some_and(|h| h.owns(&d)) {
@@ -648,6 +657,99 @@ impl Shell {
         // A plan that came back may be followed by nothing; a send starts here.
         self.pump();
         got
+    }
+
+    /// A file or folder dropped on the app, or its path pasted (06 M6-10): opened by what is in
+    /// it. A session (or JSON nothing recognises) opens in the reader; rows of a dataset are
+    /// imported, then its task table shows; a folder of sessions is added and indexed; anything
+    /// else is said why not. What it was taken for is in the notice.
+    pub fn open_dropped(&mut self, path: &Path) -> crate::sniff::Kind {
+        use crate::sniff::Kind;
+        let config = self.config();
+        let kind = crate::sniff::sniff(path, config.as_deref());
+        let stem = || {
+            let n = path.file_name().and_then(|n| n.to_str()).unwrap_or("dataset");
+            n.split('.').next().filter(|s| !s.is_empty()).unwrap_or("dataset").to_string()
+        };
+        let work = match &kind {
+            Kind::Session(_) => {
+                self.open(path);
+                return kind;
+            }
+            Kind::Unknown(_) => {
+                self.open(path);
+                if self.screen == Screen::Reader {
+                    if let Some(r) = &mut self.reader {
+                        r.show_page(Page::Convo);
+                    }
+                    self.notice = Some(format!("{}：每条记录照原样显示", kind.label()));
+                }
+                return kind;
+            }
+            Kind::No(_) => {
+                self.notice = Some(format!("{}：{}", path.display(), kind.label()));
+                return kind;
+            }
+            Kind::Rows { preset } => {
+                let files = if path.is_dir() {
+                    crate::datasets::files_in(path).unwrap_or_default()
+                } else {
+                    vec![path.to_path_buf()]
+                };
+                let Some(mapping) = crate::datasets::presets(config.as_deref()).into_iter().find(|m| &m.name == preset)
+                else {
+                    self.notice = Some(format!("没有叫 {preset} 的映射"));
+                    return kind;
+                };
+                let name = stem();
+                self.notice = Some(format!("正在导入 {name}（{}）…", kind.label()));
+                crate::hub_open::Work::Import {
+                    job: crate::hub_open::next_job(),
+                    files,
+                    mapping: Box::new(mapping),
+                    name,
+                    data: self.data.clone(),
+                }
+            }
+            Kind::Folder(_) => {
+                let Some(config) = config else {
+                    self.notice = Some("没有放设置的目录，加不了文件夹".into());
+                    return kind;
+                };
+                self.notice = Some(format!("正在加 {}（{}）…", path.display(), kind.label()));
+                crate::hub_open::Work::Folder {
+                    job: crate::hub_open::next_job(),
+                    dir: path.to_path_buf(),
+                    data: self.data.clone(),
+                    config,
+                }
+            }
+        };
+        self.dropped = Some(work.job());
+        let tx = self.hub_tx.clone();
+        self.running += 1;
+        std::thread::spawn(move || {
+            let _ = tx.send(work.run());
+        });
+        kind
+    }
+
+    fn drop_done(&mut self, d: crate::hub_open::HubDone) {
+        use crate::hub_open::Done;
+        let note = crate::hub_open::HubOpen::orphan(&d);
+        match &d.what {
+            Done::Got(Ok(())) => {
+                self.enter_datasets();
+                self.show_tasks(&d.name);
+                self.notice = Some(format!("{} 导入好了", d.name));
+            }
+            Done::Added(Ok(_)) => {
+                self.enter_home();
+                self.notice = note;
+            }
+            Done::Got(Err(e)) => self.notice = Some(format!("导入不了 {}：{e:#}", d.name)),
+            _ => self.notice = note,
+        }
     }
 
     /// The LLM settings, when the LLM features are on and a key is set: 用一句话问 shows only then.
@@ -1172,7 +1274,7 @@ fn reader_vm(r: &ReaderNav) -> Value {
     };
     let (hits, at) = r.hits();
     json!({
-        "title": m.title, "harness": m.harness, "project": m.project, "page": page, "trail": r.trail(),
+        "title": m.title, "harness": if m.harness == "other" { "未识别" } else { m.harness }, "project": m.project, "page": page, "trail": r.trail(),
         "turn": r.current().map(|t| t.index), "turns": m.turns.iter().filter(|t| t.prompt_seq.is_some()).count(),
         "outline": r.outline().iter().map(|o| json!({"lead": o.lead, "title": o.title, "sub": o.sub, "tag": o.tag, "flagged": flag(o), "on": o.on, "row": o.row})).collect::<Vec<_>>(),
         "rows": rows.len(), "focus": focus, "focus_key": r.focus_key(), "selected": r.selected(),

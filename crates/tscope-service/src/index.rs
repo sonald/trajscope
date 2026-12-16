@@ -245,6 +245,8 @@ pub fn sync_one(store: &mut Store, harness: Harness, path: &Path) -> Result<Chan
             }
             Input::Tail { .. } => anyhow::bail!("pi sessions are read whole"),
         }),
+        // A file no adapter knows is opened, never indexed (06 M6-10).
+        Harness::Other => anyhow::bail!("{} 认不出是哪种会话，不进索引", path.display()),
         // A dataset is one entry (its dataset.toml); its trajectories are its row files, each
         // with its own full-text documents.
         Harness::Dataset => {
@@ -300,8 +302,8 @@ pub fn sync_one(store: &mut Store, harness: Harness, path: &Path) -> Result<Chan
                 let end = source.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
                 pi_parse(path, &source[..end])
             }
-            // Never reached: a dataset returns above.
-            Harness::Dataset => return Ok(change),
+            // Never reached: a dataset returns above, and no folder holds other files.
+            Harness::Dataset | Harness::Other => return Ok(change),
         };
         if let Some(d) = p.docs.first() {
             fts = Some(fts_docs(&d.traj, &d.numbering, &source));

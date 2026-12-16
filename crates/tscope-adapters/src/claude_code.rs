@@ -97,6 +97,22 @@ pub fn sniff(bytes: &[u8]) -> bool {
         || (bytes.first() == Some(&b'{') && bytes.windows(13).take(1 << 20).any(|w| w == b"\"sessionId\":\""))
 }
 
+/// Whether the bytes could be a Claude Code session, more loosely than [`sniff`]: a record
+/// with a `sessionId` among the first lines, or the `summary` records a resumed session starts
+/// with. What fails it is read as records of an unknown kind (06 M6-10).
+pub fn looks_like(bytes: &[u8]) -> bool {
+    sniff(bytes)
+        || bytes
+            .split(|&b| b == b'\n')
+            .filter(|l| !l.iter().all(u8::is_ascii_whitespace))
+            .take(50)
+            .filter_map(|l| serde_json::from_slice::<Value>(l).ok())
+            .any(|r| {
+                r.get("sessionId").is_some_and(Value::is_string)
+                    || (r.get("type").and_then(Value::as_str) == Some("summary") && r.get("leafUuid").is_some())
+            })
+}
+
 /// Whether a file is a Claude Code session or subagent file (`.jsonl`, sniffed).
 pub fn is_session_file(path: &Path) -> bool {
     use std::io::Read;

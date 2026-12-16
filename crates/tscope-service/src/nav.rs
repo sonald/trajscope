@@ -887,6 +887,7 @@ impl ReaderNav {
             .selected_step()
             .map(|s| s.seq)
             .or_else(|| self.focused_step().map(|s| s.seq))
+            .or_else(|| self.focused_row().filter(|r| r.kind == RowKind::Note).and_then(|r| r.seq))
             .or_else(|| self.current().and_then(|t| t.prompt_seq))?;
         Some(raw_view(&self.traj, seq))
     }
@@ -1587,6 +1588,7 @@ impl ReaderNav {
                     self.select(index, n);
                 }
             }
+            RowKind::Note if row.seq.is_some() => self.show_page(Page::Raw),
             _ => {}
         }
     }
@@ -2098,6 +2100,11 @@ fn push_block_rows(out: &mut Vec<Row>, turn: usize, b: &Block, depth: u8, hits: 
             }
             .to_string();
             r.failed = matches!(kind, NoteKind::Broken);
+            // A record nothing recognises (01 RDR-9): Enter shows it as a tree, on the 原文 page.
+            if matches!(kind, NoteKind::Unknown) {
+                r.focusable = true;
+                r.seq = Some(*seq);
+            }
             out.push(r);
         }
         Block::Step(s) => out.push(step_row(turn, s, depth)),

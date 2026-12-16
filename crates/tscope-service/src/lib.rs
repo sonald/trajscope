@@ -33,6 +33,7 @@ pub mod sample;
 pub mod search;
 pub mod shell;
 pub mod similar;
+pub mod sniff;
 pub mod sources;
 pub mod stats;
 pub mod tasks;
@@ -48,9 +49,10 @@ use tscope_model::Trajectory;
 pub use activity::Rules;
 pub use reader::{ReaderModel, ReaderOpts, build};
 
-/// Open a session file: a Codex rollout (`rollout-*.jsonl[.zst]`), a pi session (its first
-/// line is the `session` header), else Claude Code. A Claude Code subagent file is read on
-/// its own, with its sidechain records.
+/// Open a session file: a Codex rollout (`rollout-*.jsonl[.zst]`, or one whose first record is
+/// the `session_meta`), a pi session (its first line is the `session` header), a dataset's
+/// trajectory, Claude Code; anything else in JSON is read as its records, each one 未识别
+/// (06 M6-10). A Claude Code subagent file is read on its own, with its sidechain records.
 pub fn open(path: &Path) -> io::Result<Trajectory> {
     if tscope_adapters::codex::is_rollout(path) {
         tscope_adapters::codex::read_file(path)
@@ -60,9 +62,30 @@ pub fn open(path: &Path) -> io::Result<Trajectory> {
         tscope_adapters::dataset::read_file(path)
     } else if is_subagent_path(path) {
         tscope_adapters::claude_code::read_file(path, true)
-    } else {
+    } else if is_claude_code(path) {
         tscope_adapters::claude_code::read_session(path)
+    } else if tscope_adapters::codex::sniff(&head(path, 64 * 1024)) {
+        tscope_adapters::codex::read_file(path)
+    } else if tscope_adapters::pi::sniff(&head(path, 64 * 1024)) {
+        tscope_adapters::pi::read_file(path)
+    } else {
+        tscope_adapters::generic::read_file(path)
     }
+}
+
+fn head(path: &Path, n: u64) -> Vec<u8> {
+    let mut v = Vec::new();
+    if let Ok(f) = std::fs::File::open(path) {
+        let _ = std::io::Read::read_to_end(&mut std::io::Read::take(f, n), &mut v);
+    }
+    v
+}
+
+/// Whether a file is read as a Claude Code session: it looks like one, or it is still empty
+/// (a session being started).
+pub fn is_claude_code(path: &Path) -> bool {
+    let h = head(path, 256 * 1024);
+    h.iter().all(u8::is_ascii_whitespace) || tscope_adapters::claude_code::looks_like(&h)
 }
 
 /// Whether a file is a dataset trajectory written by [`datasets::import`] (its first line is

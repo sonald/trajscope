@@ -637,6 +637,12 @@ impl ReaderView {
         cx.notify();
     }
 
+    /// Say something in the reader's notice line.
+    pub fn say(&mut self, note: String, cx: &mut Context<Self>) {
+        self.notice = Some(note);
+        cx.notify();
+    }
+
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
     }

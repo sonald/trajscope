@@ -107,6 +107,17 @@ export function createApp(core: Backend, redraw: () => void = () => {}, colors: 
       draw(frame, ui)
     },
     keys(key: Key) {
+      // A file dropped on the terminal arrives as its path, pasted (06 M6-10): opened by what is
+      // in it. Pasted while typing, it is typed.
+      if (key.name === "paste") {
+        const text = key.text ?? ""
+        if (!text.trim()) return true
+        run(async () => {
+          const r = typing(ui.vm) ? await core.call("type", { text: text.replace(/\r?\n/g, " ") }) : await core.call("drop", { text })
+          await settle(r.state)
+        })
+        return true
+      }
       const name = keyName(key)
       if (!name) return false
       if (name === "ctrl+c") return false

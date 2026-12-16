@@ -562,6 +562,7 @@ fn sts_harness(h: Harness) -> &'static str {
         Harness::Codex => "codex",
         Harness::Pi => "pi",
         Harness::Dataset => "dataset",
+        Harness::Other => "other",
     }
 }
 

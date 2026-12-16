@@ -2,6 +2,7 @@
 //! with the home page (board Home, 05 M2-7) and searching every session (board Sessions,
 //! 05 M2-6), and the reader. Started without a file.
 
+mod dropped;
 mod export;
 mod judges;
 mod mapping;
@@ -181,6 +182,10 @@ pub struct AppView {
     pub opening: Option<Opening>,
     ds_input: Entity<InputState>,
     getting: Option<Task<()>>,
+    /// A dropped dataset being imported (06 M6-10).
+    importing: Option<Task<()>>,
+    /// Files being dragged over the window.
+    dragged: Option<ExternalPaths>,
     /// Shared with the download thread: (file, bytes so far, its size).
     get_progress: std::sync::Arc<std::sync::Mutex<(String, u64, u64)>>,
     /// Open this dataset's tasks once the index has it.
@@ -347,6 +352,8 @@ impl AppView {
             opening: None,
             ds_input,
             getting: None,
+            importing: None,
+            dragged: None,
             get_progress: Default::default(),
             open_when_indexed: None,
             settings: None,
@@ -2620,7 +2627,8 @@ impl Render for AppView {
         let p = self.o.theme.palette(self.dark);
         if let (Screen::Reader, Some(r)) = (self.screen, &self.reader) {
             // The reader has the keys; Ctrl+E (导出这一条) and the sheet's keys are taken first.
-            let reader = div()
+            let reader = self
+                .drop_target(div(), cx)
                 .size_full()
                 .relative()
                 .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
@@ -2662,7 +2670,7 @@ impl Render for AppView {
             Some(a) => div().flex_1().min_h_0().flex().relative().child(body).child(self.tql_ask_box(a, p, cx)),
             None => body,
         };
-        div()
+        self.drop_target(div(), cx)
             .track_focus(&self.focus)
             // On the search page the box has the keys; these are the page's before it sees them.
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {

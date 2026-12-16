@@ -47,6 +47,7 @@ impl Source {
             Harness::Codex => codex::discover(&self.root),
             Harness::Pi => pi::discover(&self.root).into_iter().filter(|f| pi::is_session(f)).collect(),
             Harness::Dataset => crate::datasets::files(&self.root),
+            Harness::Other => Vec::new(),
         }
     }
 
@@ -62,6 +63,7 @@ pub fn tag(h: Harness) -> &'static str {
         Harness::Codex => crate::index::CODEX,
         Harness::Pi => crate::index::PI,
         Harness::Dataset => crate::index::DATASET,
+        Harness::Other => "other",
     }
 }
 
@@ -72,6 +74,7 @@ pub fn label(h: Harness) -> &'static str {
         Harness::Codex => "Codex",
         Harness::Pi => "pi",
         Harness::Dataset => "数据集",
+        Harness::Other => "未识别",
     }
 }
 

@@ -55,6 +55,22 @@ pub enum Work {
         data: PathBuf,
         config: Option<PathBuf>,
     },
+    /// A dropped file or folder of dataset rows (06 M6-10): imported with the preset that
+    /// recognised it, under `name`, and indexed.
+    Import {
+        job: u64,
+        files: Vec<PathBuf>,
+        mapping: Box<tscope_adapters::hf::Mapping>,
+        name: String,
+        data: PathBuf,
+    },
+    /// A dropped folder of sessions: remembered as a folder to look in, and indexed.
+    Folder {
+        job: u64,
+        dir: PathBuf,
+        data: PathBuf,
+        config: PathBuf,
+    },
     Get {
         job: u64,
         hub: Hub,
@@ -79,18 +95,28 @@ pub struct HubDone {
 pub enum Done {
     /// Files, bytes, bytes still to download, and the first rows (or why not).
     Listed(Result<Listing>),
-    /// Downloaded, imported and indexed.
+    /// Downloaded (or a dropped file read), imported and indexed.
     Got(Result<()>),
+    /// A dropped folder of sessions added and indexed: how many sessions it has.
+    Added(Result<usize>),
 }
 
 /// Jobs are numbered across boxes, so closing one and opening another can't reuse a number.
 static JOBS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-fn next_job() -> u64 {
+pub(crate) fn next_job() -> u64 {
     JOBS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Work {
+    pub fn job(&self) -> u64 {
+        match self {
+            Work::List { job, .. } | Work::Import { job, .. } | Work::Folder { job, .. } | Work::Get { job, .. } => {
+                *job
+            }
+        }
+    }
+
     pub fn run(self) -> HubDone {
         match self {
             Work::List { job, hub, name, data, config } => {
@@ -109,6 +135,31 @@ impl Work {
                         })
                         .sum();
                     Ok((m.files.len(), m.bytes(), missing, peek))
+                })());
+                HubDone { job, name, what }
+            }
+            Work::Import { job, files, mapping, name, data } => {
+                let what = Done::Got((|| {
+                    crate::datasets::import_mapped(&data, &files, Some(*mapping), Some(&name), &[])?;
+                    let mut store = crate::index::open_store(&data)?;
+                    crate::index::index_scan(
+                        &mut store,
+                        &crate::index::scan(&crate::datasets::source(&data)),
+                        &mut |_| {},
+                    )?;
+                    Ok(())
+                })());
+                HubDone { job, name, what }
+            }
+            Work::Folder { job, dir, data, config } => {
+                let name = dir.display().to_string();
+                let what = Done::Added((|| {
+                    let source = crate::sources::add(&config, &dir)?;
+                    let scan = crate::index::scan(&source);
+                    let n = source.files().len();
+                    let mut store = crate::index::open_store(&data)?;
+                    crate::index::index_scan(&mut store, &scan, &mut |_| {})?;
+                    Ok(n)
                 })());
                 HubDone { job, name, what }
             }
@@ -299,6 +350,8 @@ impl HubOpen {
         match &d.what {
             Done::Got(Ok(())) => Some(format!("{} 导入好了，在数据集页", d.name)),
             Done::Got(Err(e)) => Some(format!("{} 没有下载好：{e:#}", d.name)),
+            Done::Added(Ok(n)) => Some(format!("加了 {}：{n} 个会话，建好索引了", d.name)),
+            Done::Added(Err(e)) => Some(format!("加不了 {}：{e:#}", d.name)),
             Done::Listed(_) => None,
         }
     }
@@ -324,7 +377,7 @@ impl HubOpen {
                 self.stage = Stage::Failed;
                 self.note = Some(format!("{e:#}"));
             }
-            Done::Listed(Ok(_)) => {}
+            Done::Listed(Ok(_)) | Done::Added(_) => {}
         }
         None
     }

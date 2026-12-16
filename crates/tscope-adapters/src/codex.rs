@@ -65,6 +65,18 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
 }
 
 /// `rollout-*.jsonl` or `rollout-*.jsonl.zst`.
+/// Whether the bytes start like a rollout (its first record is the `session_meta`), whatever
+/// the file is called (06 M6-10).
+pub fn sniff(head: &[u8]) -> bool {
+    head.split(|&b| b == b'\n')
+        .find(|l| !l.iter().all(u8::is_ascii_whitespace))
+        .and_then(|l| serde_json::from_slice::<Value>(l).ok())
+        .is_some_and(|r| {
+            r.get("type").and_then(Value::as_str) == Some("session_meta")
+                && r.get("payload").is_some_and(Value::is_object)
+        })
+}
+
 pub fn is_rollout(p: &Path) -> bool {
     let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
     name.starts_with("rollout-") && (name.ends_with(".jsonl") || name.ends_with(".jsonl.zst"))

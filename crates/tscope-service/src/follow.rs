@@ -64,10 +64,11 @@ impl Follower {
         if tscope_adapters::codex::is_rollout(path)
             || tscope_adapters::pi::is_session(path)
             || crate::is_dataset_file(path)
+            || (!subagent && !crate::is_claude_code(path))
         {
             // Read whole again on any change: a Codex rollout is compressed; in a pi session a
             // new entry can move the route shown to another branch; a dataset sample is written
-            // once.
+            // once; a file of another kind is read as its records (06 M6-10).
             let t = crate::open(path)?;
             let f = Follower {
                 path: path.to_path_buf(),

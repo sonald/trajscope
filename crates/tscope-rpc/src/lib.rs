@@ -59,6 +59,17 @@ pub fn handle(shell: &mut Shell, req: &Value) -> Value {
             shell.open(std::path::Path::new(&path));
             json!({"state": shell.vm()})
         }
+        // A path pasted into the terminal, as a terminal pastes a dropped file's (06 M6-10).
+        "drop" => {
+            let Some(text) = s("text") else { return error(&id, -32602, "drop 要一个 text") };
+            match tscope_service::sniff::pasted_path(&text) {
+                Some(path) => {
+                    shell.open_dropped(&path);
+                }
+                None => shell.notice = Some("粘贴的不是一个文件的路径".into()),
+            }
+            json!({"state": shell.vm()})
+        }
         "goto" => {
             match s("screen").as_deref() {
                 Some("home") => shell.enter_home(),

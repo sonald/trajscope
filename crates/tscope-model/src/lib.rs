@@ -18,6 +18,8 @@ pub enum Harness {
     Codex,
     Pi,
     Dataset,
+    /// A file no adapter knows, read as its records (06 M6-10): opened, never indexed.
+    Other,
 }
 
 impl Harness {
@@ -27,6 +29,7 @@ impl Harness {
             Harness::Codex => "codex",
             Harness::Pi => "pi",
             Harness::Dataset => "dataset",
+            Harness::Other => "other",
         }
     }
 }

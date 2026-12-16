@@ -18,7 +18,8 @@ pub struct DumpOpts {
 pub fn dump(m: &ReaderModel, o: DumpOpts) -> String {
     let mut s = String::new();
     let _ = writeln!(s, "会话：{}", m.title);
-    let mut meta = vec![m.harness.to_string()];
+    // A file no adapter knows (06 M6-10) says so.
+    let mut meta = vec![if m.harness == "other" { "未识别".to_string() } else { m.harness.to_string() }];
     if let Some(p) = &m.project {
         meta.insert(0, p.clone());
     }

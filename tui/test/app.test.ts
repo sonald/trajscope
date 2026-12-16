@@ -112,6 +112,39 @@ test("home, search, the reader at the hit, and back", async () => {
   assert.equal(a.ui.vm.screen, "home")
 })
 
+test("拖入任意文件: a dropped file arrives pasted; it opens by what is in it; pasted while typing, it is typed", async () => {
+  const a = await start()
+  const drop = join(dir, "dropped")
+  mkdirSync(drop, { recursive: true })
+  writeFileSync(join(drop, "my log.jsonl"), '{"level":"info","msg":"a"}\n{"level":"warn","msg":"b"}\n')
+  writeFileSync(join(drop, "pic.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1]))
+  const paste = async (text: string) => {
+    a.t.input(`\x1b[200~${text}\x1b[201~`)
+    await a.idle()
+  }
+  // JSON nothing recognises, its path quoted as a terminal does: the reader, marked 未识别.
+  await paste(`'${join(drop, "my log.jsonl")}'`)
+  assert.equal(a.ui.vm.screen, "reader")
+  assert.equal(a.ui.vm.page.harness, "未识别")
+  assert.equal(a.ui.vm.page.page, "convo")
+  assert.match(a.screen(), /未识别/)
+  await a.press("escape", "backspace")
+  assert.equal(a.ui.vm.screen, "home")
+  // Not something to open: said why; still home.
+  await paste(join(drop, "pic.png"))
+  assert.equal(a.ui.vm.screen, "home")
+  assert.match(a.ui.vm.notice, /打不开/)
+  // A session: the reader.
+  await paste(join(root, "fixtures", "claude_code", "basic.jsonl"))
+  assert.equal(a.ui.vm.screen, "reader")
+  await a.press("escape", "backspace")
+  // On the search page the box has the keys: a paste is typed into it.
+  await a.press("/")
+  await paste("parse_line")
+  assert.equal(a.ui.vm.screen, "sessions")
+  assert.match(a.screen(), /第 1 回合 · 第 2 步/)
+})
+
 test("the reader: overview, conversation, a step's detail", async () => {
   const a = await start()
   await a.press("j", "j", "enter")
