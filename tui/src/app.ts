@@ -80,8 +80,9 @@ export function createApp(core: Backend, redraw: () => void = () => {}, colors: 
 
   // While a model request runs in the core, ask for the state now and then until it is done.
   let polling: ReturnType<typeof setTimeout> | undefined
+  // A playing 回放 is moved on by the core between these asks too.
   const poll = (vm: Json) => {
-    if (!vm?.busy || polling) return
+    if (!(vm?.busy || vm?.page?.replay?.playing) || polling) return
     polling = setTimeout(() => {
       polling = undefined
       run(async () => settle(await core.call("state")))
@@ -121,9 +122,9 @@ export function createApp(core: Backend, redraw: () => void = () => {}, colors: 
     app,
     ui,
     /** Settles when every request sent so far has its answer, and no model request is still
-     *  running in the core (tests). */
+     *  running in the core (tests). A playing replay does not hold it. */
     idle: async () => {
-      while (pending > 0 || polling) {
+      while (pending > 0 || (polling && ui.vm?.busy)) {
         if (pending > 0) await queue
         else await new Promise((r) => setTimeout(r, POLL_MS))
       }

@@ -404,3 +404,30 @@ fn note_box_takes_the_keys(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("3");
     view.read_with(cx, |v, _| assert_eq!(v.nav.page, Page::Changes));
 }
+
+/// 06 M6-11 in the window: space on 时间线 starts the 回放, which moves on by the clock; space
+/// pauses, + and − change the speed, Esc stops it.
+#[gpui::test]
+fn the_timeline_replays(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    fixtures_gen::write_all(dir.path(), &fixtures_gen::basic()).unwrap();
+    let nav = ReaderNav::new(open(&dir.path().join("basic.jsonl")).unwrap(), false, 0);
+    let theme = Rc::new(Theme::load(&[]));
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|window, cx| ReaderView::new(nav, theme, Some(false), window, cx));
+    cx.simulate_keystrokes("4 space");
+    let (playing, line) = view.read_with(cx, |v, _| (v.nav.replay_playing(), v.nav.replay_line()));
+    assert!(playing);
+    assert!(line.unwrap().starts_with("▶ 回放 1× · "));
+    cx.simulate_keystrokes("+ + space");
+    let (speed, playing) = view.read_with(cx, |v, _| (v.nav.replay.as_ref().unwrap().speed, v.nav.replay_playing()));
+    assert_eq!((speed, playing), (5, false));
+    // Played on by hand (the window's timer reads the wall clock): the view draws the moment.
+    cx.simulate_keystrokes("space");
+    view.update(cx, |v, _| v.nav.replay_tick(60_000));
+    cx.run_until_parked();
+    let played = view.read_with(cx, |v, _| v.nav.replay.as_ref().unwrap().played);
+    assert!(played > 0);
+    cx.simulate_keystrokes("escape");
+    assert!(view.read_with(cx, |v, _| v.nav.replay.is_none()));
+}

@@ -57,6 +57,8 @@ pub struct ReaderView {
     /// The open file, watched for growth (01 LV-2), and the task that looks at it.
     follower: Option<Follower>,
     poll_task: Option<Task<()>>,
+    /// Moves a playing 回放 on by the wall clock (06 M6-11).
+    replay_task: Option<Task<()>>,
     /// The list is in tail mode: it stays at the bottom as rows are added.
     tail: bool,
     live: bool,
@@ -230,6 +232,7 @@ impl ReaderView {
             notice: None,
             follower: None,
             poll_task: None,
+            replay_task: None,
             tail: false,
             live: false,
             llm: None,
@@ -391,9 +394,39 @@ impl ReaderView {
             self.sync_tail();
             self.flush_copy(cx);
             self.pump(cx);
+            self.play(cx);
             cx.notify();
         }
         used
+    }
+
+    /// While a replay plays on the 时间线 page, move it on ten times a second by the clock.
+    fn play(&mut self, cx: &mut Context<Self>) {
+        if !self.nav.replay_playing() || self.replay_task.is_some() {
+            return;
+        }
+        self.replay_task = Some(cx.spawn(async move |this, cx| {
+            let mut last = Instant::now();
+            loop {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                let now = Instant::now();
+                let dt = now.duration_since(last).as_millis() as i64;
+                last = now;
+                let going = this.update(cx, |v, cx| {
+                    v.nav.replay_tick(dt);
+                    v.refresh();
+                    cx.notify();
+                    let going = v.nav.replay_playing();
+                    if !going {
+                        v.replay_task = None;
+                    }
+                    going
+                });
+                if !matches!(going, Ok(true)) {
+                    break;
+                }
+            }
+        }));
     }
 
     /// Leave the search box with Enter (keep the search, go to the first hit) or Esc (clear it),
@@ -1272,6 +1305,8 @@ impl ReaderView {
         };
         let current = self.nav.current().map(|t| t.index);
         let band = tl.turns.iter().find(|b| Some(b.index) == current).cloned();
+        // 回放 (06 M6-11): the playhead across the lanes.
+        let head = self.nav.replay_moment(TRACK as f64).map(|m| m.x as f32);
         let lanes = tl.lanes.iter().enumerate().map(|(li, l)| {
             let bars = l.bars.iter().enumerate().map(|(bi, b)| {
                 let seq = b.seq;
@@ -1329,7 +1364,10 @@ impl ReaderView {
                                 .border_x_1()
                                 .border_color(p.line2)
                         }))
-                        .children(bars),
+                        .children(bars)
+                        .when_some(head, |d, x| {
+                            d.child(div().absolute().left(px(x - 1.)).w(px(2.)).top_0().h_full().bg(p.accent))
+                        }),
                 )
         });
         let marks = div()
@@ -1374,11 +1412,21 @@ impl ReaderView {
                 .flex()
                 .flex_col()
                 .gap(px(16.))
-                .child(div().text_size(px(13.)).text_color(p.faint).child(format!(
-                    "{} – {}",
-                    clock(tl.start),
-                    clock(tl.end)
-                )))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(24.))
+                        .text_size(px(13.))
+                        .text_color(p.faint)
+                        .child(format!("{} – {}", clock(tl.start), clock(tl.end)))
+                        .child(match self.nav.replay_line() {
+                            Some(line) => div().text_color(p.ink).child(line),
+                            None => div().child("空格 按记录的节奏回放"),
+                        })
+                        .when(self.nav.replay.is_some(), |d| {
+                            d.child("空格 暂停或接着 · + − 快慢 · Enter 看这一步 · Esc 停")
+                        }),
+                )
                 .child(marks)
                 .child(div().flex().flex_col().children(lanes)),
         )

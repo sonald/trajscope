@@ -31,6 +31,7 @@ function state(vm: any, rows: any[]): any {
         focus: p.focus_key ?? null, query: p.search.query, card: p.card ? [p.card.head, p.card.verdict] : null,
         marked: p.marked ?? null, whole: p.marks ?? [],
         note: p.note ? [p.note.what, p.note.draft] : null,
+        replay: p.replay ? [p.replay.speed, p.replay.playing] : null,
         marks: rows.filter((r: any) => r.marks?.length).map((r: any) => [r.key, r.marks]),
         llm: p.llm,
         ask: p.ask ? { kind: p.ask.kind, stage: p.ask.stage, asked: p.ask.asked, draft: p.ask.draft, send: p.ask.send ? [p.ask.send.size, p.ask.send.to] : null } : null,

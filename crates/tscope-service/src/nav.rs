@@ -58,6 +58,10 @@ pub enum Action {
     Search,
     /// End: go to the latest turn and follow it as the session is written (01 LV-2).
     Follow,
+    /// 回放 on the 时间线 page (06 M6-11): start, pause, go on; and its speed.
+    Replay,
+    ReplayFaster,
+    ReplaySlower,
 }
 
 impl Action {
@@ -83,6 +87,9 @@ impl Action {
             "copy_menu" => Action::CopyMenu,
             "search" => Action::Search,
             "follow" => Action::Follow,
+            "replay" => Action::Replay,
+            "replay_faster" => Action::ReplayFaster,
+            "replay_slower" => Action::ReplaySlower,
             _ => return None,
         })
     }
@@ -201,6 +208,9 @@ struct Level {
     entered: String,
 }
 
+/// The reader when a replay started: folds, the selected step, the turn on screen.
+type ReplayBase = (HashMap<String, bool>, Option<(usize, usize)>, usize);
+
 pub struct ReaderNav {
     pub traj: Trajectory,
     rules: Rules,
@@ -238,6 +248,13 @@ pub struct ReaderNav {
     pub following: bool,
     /// Growth that arrived while a subagent was open, applied on the way back.
     pending: Vec<(Option<Trajectory>, Vec<tscope_model::Subagent>)>,
+    /// 回放 on the 时间线 page (06 M6-11).
+    pub replay: Option<crate::lanes::Replay>,
+    /// The reader as it was when the replay started (folds, selection, turn), and the event the
+    /// replay is at: each moment shows that reader plus a jump to the event, so playing up to a
+    /// moment and jumping straight there show the same.
+    replay_base: Option<ReplayBase>,
+    replay_seq: Option<u32>,
     /// A whole new reading that arrived while a subagent was open (it replaces `pending`).
     pending_whole: Option<Trajectory>,
     /// A dataset sample's group (itself included), in sample order.
@@ -297,6 +314,9 @@ impl ReaderNav {
             reveal: None,
             following: false,
             pending: Vec::new(),
+            replay: None,
+            replay_base: None,
+            replay_seq: None,
             pending_whole: None,
             siblings: Vec::new(),
             labels_dir: None,
@@ -707,9 +727,134 @@ impl ReaderNav {
         }
     }
 
-    /// The 时间线 page of what is shown, on a track `width` pixels (or columns) wide.
+    /// The 时间线 page of what is shown, on a track `width` pixels (or columns) wide; while a
+    /// replay is on, only what had happened by its playhead.
     pub fn timeline(&self, width: f64) -> crate::lanes::Timeline {
-        crate::lanes::timeline(&self.model, &self.traj, width)
+        let until = self.replay.as_ref().map(|r| {
+            let whole = crate::lanes::timeline(&self.model, &self.traj, 1.0);
+            whole.at_played(r.played)
+        });
+        crate::lanes::timeline_until(&self.model, &self.traj, width, until)
+    }
+
+    /// Where the replay is: the moment on a track `width` wide, if one is on.
+    pub fn replay_moment(&self, width: f64) -> Option<crate::lanes::Moment> {
+        let r = self.replay.as_ref()?;
+        let tl = crate::lanes::timeline(&self.model, &self.traj, width);
+        Some(tl.moment(tl.at_played(r.played)))
+    }
+
+    /// The replay in a line: "▶ 回放 10× · 12:03:15 · 工具在跑 · 第 3 回合第 5 步".
+    pub fn replay_line(&self) -> Option<String> {
+        let r = self.replay.as_ref()?;
+        let m = self.replay_moment(1.0)?;
+        let secs = m.at.div_euclid(1000) + self.opts.tz_offset_min as i64 * 60;
+        let day = secs.rem_euclid(86_400);
+        let clock = format!("{:02}:{:02}:{:02}", day / 3600, (day % 3600) / 60, day % 60);
+        let end = self.timeline(1.0).end.is_some_and(|e| m.at >= e);
+        let state = if r.playing {
+            "▶ 回放"
+        } else if end {
+            "回放完了"
+        } else {
+            "⏸ 回放停着"
+        };
+        let what = match m.lane {
+            Some(crate::lanes::Lane::You) => "等你",
+            Some(crate::lanes::Lane::Model) => "模型在写",
+            Some(crate::lanes::Lane::Tools) => "工具在跑",
+            Some(crate::lanes::Lane::Subagents) => "子代理在跑",
+            None if m.seq.is_none() => "还没开始",
+            None => "离开或等后台任务",
+        };
+        let place = match (self.selected(), self.current()) {
+            (Some((t, n)), _) => format!("第 {t} 回合第 {n} 步"),
+            (None, Some(t)) => format!("第 {} 回合", t.index),
+            _ => String::new(),
+        };
+        Some(
+            [format!("{state} {}×", r.speed), clock, what.to_string(), place]
+                .into_iter()
+                .filter(|x| !x.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · "),
+        )
+    }
+
+    /// Space on the 时间线 page: start a replay from the beginning, pause it, go on; at the end,
+    /// again from the beginning.
+    pub fn replay_toggle(&mut self) {
+        match &mut self.replay {
+            None => {
+                self.replay_base = Some((self.opts.expand.clone(), self.opts.selected, self.turn));
+                self.replay_seq = None;
+                self.replay = Some(crate::lanes::Replay::default());
+            }
+            Some(r) if !r.playing => {
+                let tl = crate::lanes::timeline(&self.model, &self.traj, 1.0);
+                if tl.end.is_some_and(|e| r.played >= tl.played(e)) {
+                    r.played = 0;
+                }
+                r.playing = true;
+            }
+            Some(r) => r.playing = false,
+        }
+        self.replay_show();
+    }
+
+    /// `dt` milliseconds of the wall clock went by: the replay plays on (on the 时间线 page).
+    pub fn replay_tick(&mut self, dt: i64) {
+        if self.page != Page::Timeline {
+            return;
+        }
+        let tl = crate::lanes::timeline(&self.model, &self.traj, 1.0);
+        let Some(r) = &mut self.replay else { return };
+        r.tick(&tl, dt);
+        self.replay_show();
+    }
+
+    /// Put the replay's playhead `played` milliseconds in (absences left out), paused or not.
+    pub fn replay_seek(&mut self, played: i64) {
+        let tl = crate::lanes::timeline(&self.model, &self.traj, 1.0);
+        let end = tl.end.map_or(0, |e| tl.played(e));
+        if self.replay.is_none() {
+            self.replay_toggle();
+        }
+        if let Some(r) = &mut self.replay {
+            r.played = played.clamp(0, end);
+        }
+        self.replay_show();
+    }
+
+    /// Whether a replay is playing on screen: the front end should tick it.
+    pub fn replay_playing(&self) -> bool {
+        self.page == Page::Timeline && self.replay.as_ref().is_some_and(|r| r.playing)
+    }
+
+    /// Stop the replay; the reader stays where it got to.
+    pub fn replay_stop(&mut self) {
+        self.replay = None;
+        self.replay_base = None;
+        self.replay_seq = None;
+    }
+
+    /// The reader at the replay's moment: as it was at the start, plus a jump to the event.
+    fn replay_show(&mut self) {
+        let Some(m) = self.replay_moment(1.0) else { return };
+        if m.seq == self.replay_seq {
+            return;
+        }
+        self.replay_seq = m.seq;
+        if let Some((expand, selected, turn)) = self.replay_base.clone() {
+            self.opts.expand = expand;
+            self.opts.selected = selected;
+            self.turn = turn;
+            self.model = build(&self.traj, &self.rules, &self.opts);
+            self.rebuild();
+        }
+        if let Some(seq) = m.seq {
+            self.go_to_seq(seq);
+        }
     }
 
     /// The 改动 page of what is shown, read back from the files.
@@ -815,6 +960,10 @@ impl ReaderNav {
             return true;
         }
         match self.keys.get(key).copied() {
+            // The 回放 keys are the 时间线 page's; elsewhere they stay free for the codebook.
+            Some(Action::Replay | Action::ReplayFaster | Action::ReplaySlower) if self.page != Page::Timeline => {
+                self.mark(key)
+            }
             Some(a) => {
                 self.act(a);
                 true
@@ -1252,6 +1401,33 @@ impl ReaderNav {
     }
 
     pub fn act(&mut self, a: Action) {
+        // 回放 keys belong to the 时间线 page; there Esc stops a replay and Enter opens the
+        // conversation at its step.
+        if self.page == Page::Timeline {
+            match a {
+                Action::Replay => return self.replay_toggle(),
+                Action::ReplayFaster | Action::ReplaySlower => {
+                    if let Some(r) = &mut self.replay {
+                        r.change_speed(a == Action::ReplayFaster);
+                    }
+                    return;
+                }
+                Action::Close if self.replay.is_some() && !self.help => return self.replay_stop(),
+                Action::Enter if self.replay.is_some() => {
+                    if let Some(r) = &mut self.replay {
+                        r.playing = false;
+                    }
+                    if let Some(seq) = self.replay_seq {
+                        self.open_at(seq);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if matches!(a, Action::Replay | Action::ReplayFaster | Action::ReplaySlower) {
+            return;
+        }
         // Moving about by hand stops following the latest turn (01 LV-2); End starts it again.
         if !matches!(a, Action::Follow | Action::Help | Action::Search) {
             self.following = false;
@@ -1336,6 +1512,8 @@ impl ReaderNav {
             Action::ShowTimeline => self.show_page(Page::Timeline),
             Action::ShowRaw => self.show_page(Page::Raw),
             Action::CopyMenu => self.copy_menu = self.selected().is_some() && self.page == Page::Convo,
+            // Taken above, on the 时间线 page only.
+            Action::Replay | Action::ReplayFaster | Action::ReplaySlower => {}
         }
     }
 

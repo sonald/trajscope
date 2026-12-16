@@ -9,6 +9,10 @@
 //!
 //! Spans closer than a pixel to each other in a lane are drawn as one (`count` says how many),
 //! so a 6000-step turn costs as many rectangles as the track has pixels.
+//!
+//! 回放 (06 M6-11): a playhead goes over the session at the recorded pace, sped up if asked
+//! ([`Replay`]); a squeezed absence is passed at once. [`timeline_until`] draws only what had
+//! happened by then, and [`Timeline::moment`] says what was going on.
 
 use serde::Serialize;
 use tscope_model::{EventKind, Millis, ToolKind, Trajectory, TurnOrigin};
@@ -93,6 +97,108 @@ pub struct Timeline {
     pub breaks: Vec<Break>,
     pub turns: Vec<TurnBand>,
     pub events: Vec<Event>,
+    /// Who had each stretch, in time order: (from, to, lane, the event it ends with); none for
+    /// a wait on a background task.
+    #[serde(skip)]
+    pub spans: Vec<(Millis, Millis, Option<Lane>, u32)>,
+    /// The squeezed absences, (from, to), in time order.
+    #[serde(skip)]
+    pub gaps: Vec<(Millis, Millis)>,
+    /// Pixels per millisecond outside the gaps.
+    #[serde(skip)]
+    k: f64,
+}
+
+/// What was going on at a moment of the replay.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Moment {
+    pub at: Millis,
+    /// The playhead on the track.
+    pub x: f64,
+    /// Whose time it was; none in an absence or a wait on a background task.
+    pub lane: Option<Lane>,
+    /// The event that stretch ends with: the step running, the text being written.
+    pub seq: Option<u32>,
+}
+
+impl Timeline {
+    /// Where moment `t` is on the track.
+    pub fn x_at(&self, t: Millis) -> f64 {
+        let Some(start) = self.start else { return 0.0 };
+        Axis { start, gaps: self.gaps.clone(), k: self.k }.x(t)
+    }
+
+    /// Time with the squeezed absences left out, from the start: how far a replay has played.
+    pub fn played(&self, at: Millis) -> i64 {
+        let Some(start) = self.start else { return 0 };
+        let gone: i64 = self.gaps.iter().map(|&(a, b)| (at.min(b) - a).max(0)).sum();
+        (at - start - gone).max(0)
+    }
+
+    /// The moment `played` milliseconds into the replay (absences passed at once).
+    pub fn at_played(&self, played: i64) -> Millis {
+        let Some(start) = self.start else { return 0 };
+        let mut at = start;
+        let mut left = played.max(0);
+        for &(a, b) in &self.gaps {
+            if at + left < a {
+                break;
+            }
+            left -= (a - at).max(0);
+            at = b;
+        }
+        (at + left).min(self.end.unwrap_or(start)).max(start)
+    }
+
+    /// What was going on at `at`: the stretch it falls in (the last one at the end).
+    pub fn moment(&self, at: Millis) -> Moment {
+        let span = self.spans.iter().find(|s| s.0 <= at && at < s.1).or(match self.end {
+            Some(e) if at >= e => self.spans.last(),
+            _ => None,
+        });
+        let away = self.gaps.iter().any(|&(a, b)| a <= at && at < b);
+        Moment { at, x: self.x_at(at), lane: if away { None } else { span.and_then(|s| s.2) }, seq: span.map(|s| s.3) }
+    }
+}
+
+/// How much faster than recorded a replay can go.
+pub const SPEEDS: [i64; 8] = [1, 2, 5, 10, 30, 60, 300, 1800];
+
+/// A replay of the session at its recorded pace (06 M6-11).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Replay {
+    /// How far it has played: time since the start with the squeezed absences left out.
+    pub played: i64,
+    pub speed: i64,
+    pub playing: bool,
+}
+
+impl Default for Replay {
+    fn default() -> Replay {
+        Replay { played: 0, speed: 1, playing: true }
+    }
+}
+
+impl Replay {
+    /// `dt` milliseconds of the clock on the wall: on by `dt × speed`, stopping at the end.
+    /// Ticks add up: two of 100 play as far as one of 200.
+    pub fn tick(&mut self, tl: &Timeline, dt: i64) {
+        if !self.playing {
+            return;
+        }
+        let end = tl.end.map_or(0, |e| tl.played(e));
+        self.played = (self.played + dt.max(0) * self.speed).min(end);
+        if self.played >= end {
+            self.playing = false;
+        }
+    }
+
+    /// The next speed up (`faster`) or down.
+    pub fn change_speed(&mut self, faster: bool) {
+        let i = SPEEDS.iter().position(|&s| s == self.speed).unwrap_or(0);
+        let j = if faster { (i + 1).min(SPEEDS.len() - 1) } else { i.saturating_sub(1) };
+        self.speed = SPEEDS[j];
+    }
 }
 
 /// Who had a stretch of time, and the event it ends with.
@@ -134,6 +240,12 @@ impl Axis {
 
 /// The session's timeline on a track `width` pixels wide.
 pub fn timeline(m: &ReaderModel, t: &Trajectory, width: f64) -> Timeline {
+    timeline_until(m, t, width, None)
+}
+
+/// The timeline with only what had happened by `until` drawn (the replay's playhead); the track
+/// and its scale are the whole session's, so the drawing grows in place.
+pub fn timeline_until(m: &ReaderModel, t: &Trajectory, width: f64, until: Option<Millis>) -> Timeline {
     // The records' moments, as the overview reads them.
     let mut marks: Vec<(Millis, Who, u32, bool)> = Vec::new();
     for e in &t.events {
@@ -184,6 +296,17 @@ pub fn timeline(m: &ReaderModel, t: &Trajectory, width: f64) -> Timeline {
     let room = (width - BREAK_PX * gaps.len() as f64).max(1.0);
     let k = room / ((last - first - squeezed).max(1) as f64);
     let axis = Axis { start: first, gaps: gaps.clone(), k };
+    let all_spans: Vec<(Millis, Millis, Option<Lane>, u32)> = spans
+        .iter()
+        .map(|&(a, b, who, seq, _)| (a, b, if let Who::Lane(l) = who { Some(l) } else { None }, seq))
+        .collect();
+    // The replay's playhead: what came after it is not drawn yet.
+    let cut = until.unwrap_or(Millis::MAX);
+    let spans: Vec<_> = spans
+        .into_iter()
+        .filter(|s| s.0 < cut)
+        .map(|(a, b, who, seq, failed)| (a, b.min(cut), who, seq, failed && b <= cut))
+        .collect();
     let lanes = Lane::ALL
         .iter()
         .map(|&lane| {
@@ -204,7 +327,7 @@ pub fn timeline(m: &ReaderModel, t: &Trajectory, width: f64) -> Timeline {
             LaneView { lane, name: lane.name(), total_ms: mine.iter().map(|s| s.1 - s.0).sum(), bars }
         })
         .collect();
-    let breaks = gaps.iter().map(|&(a, b)| Break { x: axis.x(a), ms: b - a }).collect();
+    let breaks = gaps.iter().filter(|g| g.0 < cut).map(|&(a, b)| Break { x: axis.x(a), ms: b - a }).collect();
     // Turns: from each prompt to the next.
     let starts: Vec<(usize, Millis)> = m.turns.iter().filter_map(|tv| tv.ts.map(|ts| (tv.index, ts))).collect();
     let turns = starts
@@ -220,11 +343,11 @@ pub fn timeline(m: &ReaderModel, t: &Trajectory, width: f64) -> Timeline {
         .iter()
         .filter(|h| matches!(h.kind, HighlightKind::Interrupted | HighlightKind::Corrected))
         .filter_map(|h| {
-            let ts = t.event(h.seq)?.ts?;
+            let ts = t.event(h.seq)?.ts.filter(|&ts| ts <= cut)?;
             Some(Event { x: axis.x(ts), label: h.kind.label(), seq: h.seq })
         })
         .collect();
-    Timeline { start: Some(first), end: Some(last), width, lanes, breaks, turns, events }
+    Timeline { start: Some(first), end: Some(last), width, lanes, breaks, turns, events, spans: all_spans, gaps, k }
 }
 
 fn empty(lane: Lane) -> LaneView {
@@ -233,7 +356,13 @@ fn empty(lane: Lane) -> LaneView {
 
 /// Text for `tscope read --tab timeline`: lanes as rows of characters `cols` wide.
 pub fn dump(tl: &Timeline, cols: usize) -> String {
+    dump_at(tl, cols, None)
+}
+
+/// [`dump`] with the replay's playhead (`head`, on the track) as `│` where a lane has nothing.
+pub fn dump_at(tl: &Timeline, cols: usize, head: Option<f64>) -> String {
     let scale = cols as f64 / tl.width.max(1.0);
+    let head = head.map(|x| ((x * scale) as usize).min(cols.saturating_sub(1)));
     let mut out = String::new();
     for l in &tl.lanes {
         let mut row = vec![' '; cols];
@@ -248,6 +377,11 @@ pub fn dump(tl: &Timeline, cols: usize) -> String {
             if a < cols {
                 row[a] = '⋯';
             }
+        }
+        if let Some(h) = head
+            && row[h] == ' '
+        {
+            row[h] = '│';
         }
         out += &format!(
             "{:<4} {} {}\n",

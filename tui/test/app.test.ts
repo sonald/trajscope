@@ -86,6 +86,10 @@ async function start(
       await made.idle()
       draw()
     },
+    idle: async () => {
+      await made.idle()
+      draw()
+    },
   }
 }
 
@@ -501,6 +505,32 @@ test("主题: at 256 colours and true colour the chosen theme's background is pa
   // 16 colours: the terminal's own whatever it says.
   const s16 = await start({ env, colors: "16", background: "#1e1e1e" })
   assert.equal(title(s16), "default")
+})
+
+test("回放 on 时间线: space plays at the recorded pace, the core moves it on between asks, space pauses, Esc stops", async () => {
+  const a = await start()
+  await a.press("j", "enter", "4")
+  assert.match(a.screen(), /空格 按记录的节奏回放/)
+  await a.press(" ")
+  assert.match(a.screen(), /▶ 回放 1× · \d\d:\d\d:\d\d · /)
+  assert.match(a.screen(), /空格 暂停或接着 · \+ − 快慢/)
+  assert.equal(a.ui.vm.page.replay.playing, true)
+  // Faster, and the core moves it on while the app asks again (every 250 ms).
+  await a.press("=", "=", "=", "=", "=", "=", "=")
+  assert.equal(a.ui.vm.page.replay.speed, 1800)
+  const first = a.ui.vm.page.replay.line
+  await new Promise((r) => setTimeout(r, 1200))
+  await a.idle()
+  assert.notEqual(a.ui.vm.page.replay.line, first, "it moved on")
+  // Space pauses it (or it got to the end already).
+  if (a.ui.vm.page.replay.playing) await a.press(" ")
+  assert.equal(a.ui.vm.page.replay.playing, false)
+  assert.match(a.screen(), /(⏸ 回放停着|回放完了) 1800×/)
+  // The lanes show the playhead.
+  assert.match(a.screen(), /│/)
+  await a.press("escape")
+  assert.equal(a.ui.vm.page.replay, null)
+  assert.match(a.screen(), /空格 按记录的节奏回放/)
 })
 
 test("settings: on, the next model, the send box; the key is not typed here", async () => {

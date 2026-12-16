@@ -172,6 +172,8 @@ fn reader_state(n: &tscope_service::nav::ReaderNav) -> Value {
         // 05 M5-4: what was just marked, and the rows that carry labels.
         "marked": n.marked, "whole": n.trajectory_marks(),
         "note": n.note.as_ref().map(|b| json!([b.what, b.draft])),
+        // 06 M6-11: the replay's speed and whether it plays.
+        "replay": n.replay.as_ref().map(|r| json!([r.speed, r.playing])),
         "marks": n.rows().into_iter().filter(|r| !r.marks.is_empty()).map(|r| json!([r.key, r.marks])).collect::<Vec<_>>(),
         // 05 M5-6: whether 问这条会话 is there, and the panel (the send box: how much, to whom).
         "llm": n.llm_ready(),

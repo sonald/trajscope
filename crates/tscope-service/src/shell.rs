@@ -105,6 +105,8 @@ pub struct Shell {
     pub hub_endpoint: Option<String>,
     /// Where your mappings are saved; None: the LLM settings' folder, else the config folder.
     pub config_dir: Option<PathBuf>,
+    /// When the playing replay was last moved on.
+    replay_clock: Option<std::time::Instant>,
     /// The chosen theme's colours for the terminal app (06 M6-12), read once.
     theme: std::sync::OnceLock<Value>,
     hub_tx: std::sync::mpsc::Sender<crate::hub_open::HubDone>,
@@ -187,6 +189,7 @@ impl Shell {
             hub_endpoint: None,
             config_dir: None,
             theme: Default::default(),
+            replay_clock: None,
             hub_tx,
             hub_rx,
             running: 0,
@@ -592,6 +595,17 @@ impl Shell {
     /// Hand the reader what came back. True when something did.
     pub fn poll(&mut self) -> bool {
         let mut got = false;
+        // A replay plays by the wall clock between polls.
+        if self.reader.as_ref().is_some_and(ReaderNav::replay_playing) {
+            let now = std::time::Instant::now();
+            if let Some(last) = self.replay_clock {
+                self.replay_tick(now.duration_since(last).as_millis() as i64);
+                got = true;
+            }
+            self.replay_clock = Some(now);
+        } else {
+            self.replay_clock = None;
+        }
         while let Ok(d) = self.done_rx.try_recv() {
             self.running -= 1;
             if let Some(r) = &mut self.reader {
@@ -700,8 +714,17 @@ impl Shell {
     }
 
     /// Requests still running (the front end keeps asking for the state while there are).
+    /// Work is running in the background: the front end should ask for the state again soon.
+    /// (A playing replay also wants asking, but is not work: `page.replay.playing` says it.)
     pub fn busy(&self) -> bool {
         self.running > 0
+    }
+
+    /// The replay on the 时间线 page plays on by `dt` milliseconds of the wall clock.
+    pub fn replay_tick(&mut self, dt: i64) {
+        if let Some(r) = &mut self.reader {
+            r.replay_tick(dt);
+        }
     }
 
     /// Wait for every running request (tests).
@@ -1133,7 +1156,15 @@ fn reader_vm(r: &ReaderNav) -> Value {
         Page::Overview => serde_json::to_value(r.overview()).unwrap_or(Value::Null),
         Page::Changes => crate::changes::dump(&r.changes()).into(),
         // In character columns: the terminal draws it as it is.
-        Page::Timeline => crate::lanes::dump(&r.timeline(100.0), 100).into(),
+        // With a replay on: what it is at, above what had happened by then.
+        Page::Timeline => match r.replay_line() {
+            Some(line) => format!(
+                "{line}\n{}",
+                crate::lanes::dump_at(&r.timeline(100.0), 100, r.replay_moment(100.0).map(|m| m.x))
+            )
+            .into(),
+            None => crate::lanes::dump(&r.timeline(100.0), 100).into(),
+        },
         Page::Raw => r.raw().and_then(|x| x.ok()).map_or(Value::Null, |v| {
             json!({"status": v.status, "rows": v.rows.iter().map(|x| json!({"depth": x.depth, "label": x.label, "kind": x.kind, "preview": x.preview})).collect::<Vec<_>>()})
         }),
@@ -1146,6 +1177,7 @@ fn reader_vm(r: &ReaderNav) -> Value {
         "outline": r.outline().iter().map(|o| json!({"lead": o.lead, "title": o.title, "sub": o.sub, "tag": o.tag, "flagged": flag(o), "on": o.on, "row": o.row})).collect::<Vec<_>>(),
         "rows": rows.len(), "focus": focus, "focus_key": r.focus_key(), "selected": r.selected(),
         "detail": detail, "content": content,
+        "replay": r.replay.as_ref().map(|x| json!({"speed": x.speed, "playing": x.playing, "line": r.replay_line()})),
         "card": r.card().map(|c| json!({"head": c.head, "verdict": c.verdict, "passed": c.passed, "detail": c.detail})),
         "flags": if r.page == Page::Overview {
             crate::flags::flags(&r.model, &r.traj).iter().map(|f| json!({"title": f.hit.title, "detail": f.hit.detail, "at": f.at, "rule": f.hit.rule})).collect::<Vec<_>>()

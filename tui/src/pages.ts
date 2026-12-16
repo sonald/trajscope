@@ -230,6 +230,8 @@ function hints(vm: Json): string {
       const a = vm.page?.ask
       if (a) return ASK_HINTS[a.stage] ?? ""
       const ask = vm.page?.llm ? " · a 问这条会话" : ""
+      if (vm.page?.page === "timeline")
+        return vm.page.replay ? "空格 暂停或接着 · + − 快慢 · Enter 看这一步 · Esc 停 · 1–5 换页" : "空格 按记录的节奏回放 · 1–5 换页 · [ ] 回合"
       return `j/k 移动 · Enter 展开 · [ ] 回合 · n/p 值得看的地方 · 1–5 换页 · Ctrl+E 导出 · g/b/u/i 标注 · m 笔记${ask}`
     }
     default:

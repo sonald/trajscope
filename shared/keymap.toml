@@ -24,3 +24,9 @@
 "c" = "copy_menu"
 "/" = "search"
 "end" = "follow"
+# 回放 on the 时间线 page (06 M6-11).
+"space" = "replay"
+" " = "replay"
+"+" = "replay_faster"
+"=" = "replay_faster"
+"-" = "replay_slower"
