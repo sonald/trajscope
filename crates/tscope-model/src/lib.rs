@@ -332,6 +332,10 @@ pub struct Eval {
     /// The mapping counts this ending as a problem of the environment, not of the agent
     /// (06 M6-15): such a sample is left out of the pass rate unless it passed.
     pub infra: bool,
+    /// What the RL trainer computed for this sample (06 M6-7), when the dump keeps it.
+    pub advantage: Option<f64>,
+    /// `group` was not in the dump: it was derived (from the prompt and the step).
+    pub group_derived: bool,
 }
 
 impl Eval {

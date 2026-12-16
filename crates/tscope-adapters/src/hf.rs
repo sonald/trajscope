@@ -16,6 +16,18 @@
 //!   A message whose action cannot be found stays text.
 //! - `multi_sample`: one row, several answers to one prompt: each answer is a trajectory of its
 //!   own, all in one group.
+//! - `prompt_completion`: RL dumps (06 M6-7): a prompt and a completion, each a string (verl,
+//!   TRL before 1.15) or a list of `openai_messages`.
+//!
+//! RL dumps also use (06 M6-7):
+//! - `reward_parts = "*"`: every number at the top of the row that no other field takes, except
+//!   timings (`…_ms`): verifiers and TRL write each reward function as a column of its own.
+//! - `reward = "sum"`: the parts added up, missing ones left out (TRL keeps no total and no
+//!   weights; its default weight is 1 and it adds with nansum).
+//! - `derive_group`: with no group in the row, samples of the same prompt at the same training
+//!   step are one group (and, with no task, one task); the trajectory says the group was derived.
+//! - `group_cut = n`: the group is the value without its last `n` `_`-separated parts (verl's
+//!   `uid` is `{group}_{session}_{index}`).
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -49,6 +61,13 @@ pub struct Fields {
     pub group: Option<String>,
     pub sample: Option<String>,
     pub train_step: Option<String>,
+    /// The RL trainer's advantage for the sample (06 M6-7).
+    pub advantage: Option<String>,
+    /// With no group: samples of the same prompt and step are one (06 M6-7).
+    #[serde(default)]
+    pub derive_group: bool,
+    /// Drop this many `_`-separated parts from the end of the group's value.
+    pub group_cut: Option<usize>,
     pub patch: Option<String>,
     pub eval_log: Option<String>,
     /// Endings (`exit_status` values, matched exactly) that are problems of the environment
@@ -79,17 +98,25 @@ pub enum Shape {
     Events,
     TextActions,
     MultiSample,
+    PromptCompletion,
 }
 
 /// The presets that ship with the app (05 M3-1).
-pub const PRESETS: [&str; 6] = [
+pub const PRESETS: [&str; 6 + RL_PRESETS] = [
     include_str!("../presets/nebius-swe-agent.toml"),
     include_str!("../presets/nebius-swe-rebench-leaderboard.toml"),
     include_str!("../presets/swe-gym-openhands.toml"),
     include_str!("../presets/codescout-rollouts.toml"),
     include_str!("../presets/agenttrove.toml"),
     include_str!("../presets/openr1-math.toml"),
+    include_str!("../presets/rl-trl-grpo.toml"),
+    include_str!("../presets/rl-verifiers-eval.toml"),
+    include_str!("../presets/rl-verifiers-eval-v015.toml"),
+    include_str!("../presets/rl-verl-dump.toml"),
 ];
+
+/// How many of the presets are RL dumps (06 M6-7).
+pub const RL_PRESETS: usize = 4;
 
 pub fn presets() -> Vec<Mapping> {
     PRESETS.iter().map(|p| toml::from_str(p).expect("a preset that parses")).collect()
@@ -187,21 +214,43 @@ pub fn convert(row: &Value, m: &Mapping, dataset: &str, row_idx: u64) -> Vec<Nor
     head.insert("dataset".into(), dataset.into());
     head.insert("row".into(), row_idx.into());
     head.insert("preset".into(), m.name.clone().into());
+    let group = s(&f.group).map(|g| match f.group_cut {
+        Some(n) => {
+            let parts: Vec<&str> = g.split('_').collect();
+            if parts.len() > n { parts[..parts.len() - n].join("_") } else { g }
+        }
+        None => g,
+    });
     for (k, v) in
-        [("task_id", s(&f.task_id)), ("model", s(&f.model)), ("exit_status", s(&f.exit_status)), ("group", s(&f.group))]
+        [("task_id", s(&f.task_id)), ("model", s(&f.model)), ("exit_status", s(&f.exit_status)), ("group", group)]
     {
         if let Some(v) = v {
             head.insert(k.into(), v.into());
         }
     }
-    if let Some(r) = f.reward.as_deref().and_then(|p| reward(row, p)) {
+    let parts: Option<Map<String, Value>> = match f.reward_parts.as_deref() {
+        Some("*") => Some(rest_numbers(row, f)),
+        Some(p) => match get(row, p).as_deref() {
+            Some(Value::Object(o)) => {
+                Some(o.iter().filter_map(|(k, v)| number(v).map(|x| (k.clone(), json!(x)))).collect())
+            }
+            _ => None,
+        },
+        None => None,
+    };
+    let total = match f.reward.as_deref() {
+        Some("sum") => parts.as_ref().filter(|p| !p.is_empty()).map(|p| p.values().filter_map(Value::as_f64).sum()),
+        Some(p) => reward(row, p),
+        None => None,
+    };
+    if let Some(r) = total {
         head.insert("reward".into(), json!(r));
     }
-    if let Some(parts) = f.reward_parts.as_deref().and_then(|p| get(row, p))
-        && let Value::Object(o) = parts.as_ref()
-    {
-        let nums: Map<String, Value> = o.iter().filter_map(|(k, v)| number(v).map(|x| (k.clone(), json!(x)))).collect();
+    if let Some(nums) = parts.filter(|p| !p.is_empty()) {
         head.insert("reward_parts".into(), Value::Object(nums));
+    }
+    if let Some(a) = f.advantage.as_deref().and_then(|p| get(row, p)).and_then(|v| number(&v)) {
+        head.insert("advantage".into(), json!(a));
     }
     if let Some(p) = f.pass_at {
         head.insert("pass_at".into(), json!(p));
@@ -216,6 +265,16 @@ pub fn convert(row: &Value, m: &Mapping, dataset: &str, row_idx: u64) -> Vec<Nor
         if let Some(n) = p.as_deref().and_then(|p| get(row, p)).and_then(|v| number(&v)) {
             head.insert(k.into(), json!(n as i64));
         }
+    }
+    if f.derive_group {
+        let prompt = m.steps.prompt.as_deref().and_then(|p| get(row, p)).map(|v| v.into_owned());
+        let key = prompt_key(prompt.as_ref().unwrap_or(&Value::Null));
+        if !head.contains_key("group") {
+            let step = head.get("train_step").map_or(String::new(), |s| format!("{s}:"));
+            head.insert("group".into(), format!("{step}{key}").into());
+            head.insert("group_derived".into(), true.into());
+        }
+        head.entry("task_id").or_insert_with(|| format!("prompt:{key}").into());
     }
     let id = match head.get("sample") {
         Some(sm) => format!("{dataset}#{row_idx}#{sm}"),
@@ -240,6 +299,10 @@ pub fn convert(row: &Value, m: &Mapping, dataset: &str, row_idx: u64) -> Vec<Nor
     let mut records = vec![Value::Object(head)];
     records.extend(match m.steps.shape {
         Shape::OpenaiMessages => openai_messages(&steps),
+        Shape::PromptCompletion => {
+            let prompt = m.steps.prompt.as_deref().and_then(|p| get(row, p)).map(|v| v.into_owned());
+            prompt_completion(prompt.as_ref().unwrap_or(&Value::Null), &steps)
+        }
         Shape::Events => events(&steps),
         Shape::TextActions => text_actions(&steps, m.steps.text.as_deref(), m.steps.role.as_deref()),
         Shape::MultiSample => unreachable!("handled above"),
@@ -273,8 +336,60 @@ fn arguments(v: Option<&Value>) -> Value {
     }
 }
 
+/// The numbers at the top of a row that no field of the mapping takes (timings left out).
+fn rest_numbers(row: &Value, f: &Fields) -> Map<String, Value> {
+    let taken: Vec<&str> = [&f.task_id, &f.group, &f.sample, &f.train_step, &f.reward, &f.advantage, &f.resolved]
+        .into_iter()
+        .filter_map(|p| p.as_deref())
+        .collect();
+    row.as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(k, _)| !taken.contains(&k.as_str()) && !k.ends_with("_ms"))
+        .filter_map(|(k, v)| match v {
+            Value::Number(n) => n.as_f64().map(|x| (k.clone(), json!(x))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A short stable name for a prompt (FNV-1a of its JSON text).
+fn prompt_key(v: &Value) -> String {
+    let text = match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// A prompt and a completion, each a string or a list of messages.
+fn prompt_completion(prompt: &Value, completion: &Value) -> Vec<Value> {
+    let mut msgs = Vec::new();
+    match prompt {
+        Value::Array(a) => msgs.extend(a.iter().cloned()),
+        Value::Null => {}
+        other => msgs
+            .push(json!({"role": "user", "content": other.as_str().map_or_else(|| other.to_string(), str::to_string)})),
+    }
+    match completion {
+        Value::Array(a) => msgs.extend(a.iter().cloned()),
+        Value::Null => {}
+        other => msgs.push(
+            json!({"role": "assistant", "content": other.as_str().map_or_else(|| other.to_string(), str::to_string)}),
+        ),
+    }
+    openai_messages(&Value::Array(msgs))
+}
+
 fn openai_messages(steps: &Value) -> Vec<Value> {
     let mut out = Vec::new();
+    // Calls not answered yet, oldest first: a tool message without an id answers the oldest.
+    let mut waiting: std::collections::VecDeque<String> = Default::default();
     for (i, m) in steps.as_array().into_iter().flatten().enumerate() {
         let text = content(m.get("content"));
         match m.get("role").and_then(Value::as_str).unwrap_or_default() {
@@ -288,15 +403,25 @@ fn openai_messages(steps: &Value) -> Vec<Value> {
                     out.push(record("assistant", text));
                 }
                 for (j, c) in m.get("tool_calls").and_then(Value::as_array).into_iter().flatten().enumerate() {
+                    // verifiers writes each call as a JSON string.
+                    let parsed = c.as_str().and_then(|s| serde_json::from_str::<Value>(s).ok());
+                    let c = parsed.as_ref().unwrap_or(c);
                     let f = c.get("function").unwrap_or(c);
                     let id = c.get("id").and_then(Value::as_str).map_or_else(|| format!("m{i}c{j}"), str::to_string);
+                    waiting.push_back(id.clone());
                     out.push(json!({"type": "tool_call", "id": id,
                         "name": f.get("name").and_then(Value::as_str).unwrap_or_default(),
                         "input": arguments(f.get("arguments"))}));
                 }
             }
             "tool" | "function" => {
-                let id = m.get("tool_call_id").and_then(Value::as_str).unwrap_or_default();
+                let id = match m.get("tool_call_id").and_then(Value::as_str) {
+                    Some(id) => {
+                        waiting.retain(|w| w != id);
+                        id.to_string()
+                    }
+                    None => waiting.pop_front().unwrap_or_default(),
+                };
                 out.push(json!({"type": "tool_result", "id": id, "output": text, "is_error": false}));
             }
             _ => out.push(record("assistant", text)),
@@ -469,7 +594,7 @@ mod tests {
     #[test]
     fn presets_parse() {
         let p = presets();
-        assert_eq!(p.len(), 6);
+        assert_eq!(p.len(), 6 + RL_PRESETS);
         assert!(p.iter().all(|m| !m.sniff.is_empty()));
     }
 }

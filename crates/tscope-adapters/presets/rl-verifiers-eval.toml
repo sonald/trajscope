@@ -1,0 +1,16 @@
+# verifiers `vf-eval` 0.1.9–0.3 (06 M6-7): outputs/evals/<env>--<model>/<run>/results.jsonl, one
+# rollout per line: `example_id`, `prompt` and `completion` (OpenAI messages; each tool call a JSON
+# string), `reward` (weighted total), each reward function and metric as a column of its own.
+# Rollouts of one example are its samples: no training step, no advantage.
+name = "verifiers/vf-eval"
+sniff = ["example_id", "prompt", "completion", "reward"]
+
+[fields]
+task_id = "example_id"
+reward = "reward"
+reward_parts = "*"
+
+[steps]
+shape = "prompt_completion"
+column = "completion"
+prompt = "prompt"

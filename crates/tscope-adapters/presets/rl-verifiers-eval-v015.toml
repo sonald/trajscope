@@ -1,0 +1,13 @@
+# verifiers `vf-eval` before 0.1.9 (06 M6-7): as `verifiers/vf-eval`, with the example's id in `id`.
+name = "verifiers/vf-eval-0.1.5"
+sniff = ["id", "prompt", "completion", "reward", "task"]
+
+[fields]
+task_id = "id"
+reward = "reward"
+reward_parts = "*"
+
+[steps]
+shape = "prompt_completion"
+column = "completion"
+prompt = "prompt"

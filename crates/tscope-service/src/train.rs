@@ -145,6 +145,8 @@ fn meta(t: &Trajectory, labels: Option<&Labels>) -> Value {
         "group": e.and_then(|e| e.group.clone()),
         "train_step": e.and_then(|e| e.train_step),
         "reward": e.and_then(|e| e.reward),
+        "advantage": e.and_then(|e| e.advantage),
+        "group_derived": e.map(|e| e.group_derived),
         "outcome": o.outcome,
         "outcome_by": o.by,
         "overridden": o.overridden,

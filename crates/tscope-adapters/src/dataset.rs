@@ -196,6 +196,8 @@ fn eval_of(r: &Value) -> Eval {
         resolved: r.get("resolved").and_then(Value::as_bool),
         exit_status: s("exit_status"),
         infra: r.get("infra").and_then(Value::as_bool).unwrap_or(false),
+        advantage: r.get("advantage").and_then(Value::as_f64),
+        group_derived: r.get("group_derived").and_then(Value::as_bool).unwrap_or(false),
     }
 }
 

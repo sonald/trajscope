@@ -202,6 +202,10 @@ table! {
         /// The mapping says this ending is the environment's problem (06 M6-15); null outside
         /// datasets.
         infra: Option<bool> => BooleanArray,
+        /// The RL trainer's advantage for this sample (06 M6-7); null when the dump has none.
+        advantage: Option<f64> => Float64Array,
+        /// `group_id` was derived (from the prompt and the step), not in the dump.
+        group_derived: Option<bool> => BooleanArray,
         /// One character per step (02 §3.4), for sequence patterns: `URRSXE!XE!T✓`.
         glyphs: String => StringArray,
         lines: u32 => UInt32Array,
@@ -459,6 +463,8 @@ pub fn traj_row(doc: &Doc) -> TrajRow {
         resolved: t.eval.as_ref().and_then(|e| e.resolved),
         exit_status: t.eval.as_ref().and_then(|e| e.exit_status.clone()),
         infra: t.eval.as_ref().map(|e| e.infra),
+        advantage: t.eval.as_ref().and_then(|e| e.advantage),
+        group_derived: t.eval.as_ref().map(|e| e.group_derived),
         lines: t.counts.lines,
         broken: t.counts.broken,
         thinking_without_text: t.fidelity.thinking_without_text,

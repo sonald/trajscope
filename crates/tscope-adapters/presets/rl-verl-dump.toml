@@ -1,0 +1,21 @@
+# verl with `trainer.rollout_data_dir` / `trainer.validation_data_dir` (06 M6-7): {dir}/{step}.jsonl,
+# one sample per line: `input` and `output` (decoded text, the chat template's text included),
+# `score` (the reward summed over tokens), `step`, `gts` (from 0.5), any reward_extra_info columns,
+# and from the TransferQueue trainer `uid` = `{group}_{session}_{index}`.
+# Without `uid` (released trainers before it) samples of the same input at the same step are one
+# group, marked derived. No advantage on disk; a dialogue is one text, not messages.
+name = "verl/rollout-dump"
+sniff = ["input", "output", "score", "step"]
+
+[fields]
+train_step = "step"
+reward = "score"
+reward_parts = "*"
+group = "uid"
+group_cut = 2
+derive_group = true
+
+[steps]
+shape = "prompt_completion"
+column = "output"
+prompt = "input"

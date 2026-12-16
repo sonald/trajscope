@@ -51,6 +51,35 @@ pub fn row_files(toml: &Path) -> Vec<PathBuf> {
 
 /// Each row of a file in turn, without holding them all: Parquet and JSON Lines are read a
 /// row at a time; a JSON document (a list, or a datasets-server answer) whole.
+/// The file itself, or a folder's Parquet / JSON Lines / JSON files in step order (`9.jsonl`
+/// before `10.jsonl`; `completions_00010.parquet` by its number).
+pub fn files_in(path: &Path) -> Result<Vec<PathBuf>> {
+    if !path.is_dir() {
+        return Ok(vec![path.to_path_buf()]);
+    }
+    let mut v: Vec<PathBuf> = fs::read_dir(path)
+        .with_context(|| format!("读不了 {}", path.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.is_file()
+                && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                    !n.starts_with('.') && [".parquet", ".jsonl", ".json"].iter().any(|x| n.ends_with(x))
+                })
+        })
+        .collect();
+    let number = |p: &PathBuf| -> u64 {
+        let n = p.file_stem().and_then(|n| n.to_str()).unwrap_or_default();
+        let digits: String =
+            n.chars().rev().take_while(char::is_ascii_digit).collect::<Vec<_>>().into_iter().rev().collect();
+        digits.parse().unwrap_or(u64::MAX)
+    };
+    v.sort_by(|a, b| number(a).cmp(&number(b)).then(a.cmp(b)));
+    if v.is_empty() {
+        bail!("{} 里没有 Parquet 或 JSON Lines 文件", path.display());
+    }
+    Ok(v)
+}
+
 pub fn for_each_row(path: &Path, f: &mut dyn FnMut(Value) -> Result<()>) -> Result<()> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     if name.ends_with(".parquet") {

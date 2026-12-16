@@ -380,6 +380,7 @@ enum JudgeCmd {
 #[derive(Subcommand)]
 enum DatasetCmd {
     Add {
+        /// A file, or a folder of them (an RL dump: `completions/`, `{step}.jsonl` …).
         file: PathBuf,
         /// A preset's name (`nebius/SWE-agent-trajectories`, or only `SWE-agent-trajectories`).
         /// Default: the one whose columns the rows have.
@@ -581,7 +582,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Dataset { cmd: DatasetCmd::Add { file, preset, name, infra, data } } => {
             let data =
                 data.or_else(tscope_service::index::default_root).context("找不到放索引的目录，用 --data 指定")?;
-            let d = tscope_service::datasets::import_with(&data, &[file], preset.as_deref(), name.as_deref(), &infra)?;
+            let files = tscope_service::datasets::files_in(&file)?;
+            let d = tscope_service::datasets::import_with(&data, &files, preset.as_deref(), name.as_deref(), &infra)?;
             println!("{}：{} 行，{} 条轨迹（预设 {}）", d.name, d.rows, d.trajectories, d.preset);
             let mut store = tscope_service::index::open_store(&data)?;
             let scan = tscope_service::index::scan(&tscope_service::datasets::source(&data));
