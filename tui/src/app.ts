@@ -30,6 +30,7 @@ export function keyName(key: Key): string | undefined {
 function typing(vm: Json): boolean {
   if (!vm || vm.export) return false
   if (vm.tql_ask) return vm.tql_ask.stage === "typing"
+  if (vm.hub_open) return !!vm.hub_open.typing
   if (vm.screen === "sessions") return true
   if (vm.screen === "stats" || vm.screen === "review") return !!vm.editing
   if (vm.screen === "reader") return !!vm.page?.search?.on || !!vm.page?.note || vm.page?.ask?.stage === "typing"

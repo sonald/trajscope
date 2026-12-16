@@ -109,6 +109,7 @@ export function draw(frame: Frame, ui: Ui) {
   }
   if (vm.export) exportBox(frame, body, vm.export, st)
   if (vm.tql_ask) tqlAskBox(frame, body, vm.tql_ask, vm.screen, st)
+  if (vm.hub_open) hubOpenBox(frame, body, vm.hub_open, st)
   // The bottom line: what went wrong, else the keys.
   const msg = ui.error ?? vm.notice
   if (msg) put(frame, foot.x + 1, foot.y, msg, foot.columns - 2, st.bad)
@@ -119,12 +120,15 @@ export function draw(frame: Frame, ui: Ui) {
 function hints(vm: Json): string {
   if (vm.export) return vm.export.help
   if (vm.tql_ask) return vm.tql_ask.help
+  if (vm.hub_open) return vm.hub_open.help
   const ask = vm.ask_tql ? " · a 用一句话问" : ""
   switch (vm.screen) {
     case "home":
       return "j/k 移动 · Enter 打开 · / 搜索全部会话 · Ctrl+C 退出"
     case "sessions":
       return "打字就搜 · ↑/↓ 移动 · Enter 打开 · Ctrl+E 导出 · Esc 清空或回主页"
+    case "datasets":
+      return "j/k 移动 · Enter 打开 · o 打开 HuggingFace 数据集 · Esc 回主页"
     case "tasks":
       return "j/k 移动 · Tab 换页签 · Enter 看这道题的采样 · Ctrl+E 导出 · Backspace 回数据集"
     case "group":
@@ -407,6 +411,44 @@ function tqlAskBox(frame: Frame, area: Rect, a: Json, screen: string, st: Styles
   body.slice(0, h - 4).forEach(([l, style], i) => put(frame, x + 2, y0 + 3 + i, l, inner, style))
 }
 
+/** 打开 HuggingFace 数据集 (06 M6-8): the name; what the first rows are recognised as and
+ *  what the mapping makes of them; in 改映射 one row per field, the chosen one marked. */
+function hubOpenBox(frame: Frame, area: Rect, h: Json, st: Styles) {
+  const w = Math.min(area.columns - 8, 84)
+  const inner = w - 4
+  const body: [string, any][] = []
+  body.push([`数据集  ${h.name}${h.typing && !h.rows.length ? "▏" : ""}`, undefined])
+  if (h.size) body.push([h.size, undefined])
+  if (h.stage === "mapping") {
+    body.push(["", undefined])
+    for (const l of wrap(`列：${h.columns}`, inner).slice(0, 2)) body.push([l, st.muted])
+    for (const r of h.rows) {
+      const mark = r.at ? "▸ " : "  "
+      const value = r.typing ? `${r.value}▏` : r.value || "—"
+      const label = r.label + " ".repeat(Math.max(1, 14 - widthOf(r.label)))
+      body.push([`${mark}${label}${value}`, r.at ? st.sel : undefined])
+    }
+  }
+  if (h.status) {
+    body.push(["", undefined])
+    body.push([h.status, undefined])
+    body.push([h.found, st.muted])
+    for (const l of h.samples) body.push([l, st.muted])
+  }
+  if (h.note) for (const l of wrap(h.note, inner).slice(0, 3)) body.push([l, h.stage === "failed" ? st.bad : st.muted])
+  body.push(["", undefined])
+  body.push([h.help, st.bold])
+  const hgt = Math.min(area.rows - 2, body.length + 4)
+  const x = area.x + Math.floor((area.columns - w) / 2)
+  const y0 = area.y + Math.max(1, Math.floor((area.rows - hgt) / 2))
+  for (let i = 0; i < hgt; i++) {
+    const edge = i === 0 ? `┌${"─".repeat(w - 2)}┐` : i === hgt - 1 ? `└${"─".repeat(w - 2)}┘` : `│${" ".repeat(w - 2)}│`
+    text(frame, x, y0 + i, edge, st.muted)
+  }
+  put(frame, x + 2, y0 + 1, h.stage === "mapping" ? "改映射" : "打开 HuggingFace 数据集", inner, st.bold)
+  body.slice(0, hgt - 4).forEach(([l, style], i) => put(frame, x + 2, y0 + 3 + i, l, inner, style))
+}
+
 function title(frame: Frame, r: Rect, y: number, s: string, st: Styles) {
   put(frame, r.x, y, s, r.columns, st.bold)
 }
@@ -483,7 +525,7 @@ function datasets(frame: Frame, r: Rect, vm: Json, st: Styles) {
   y++
   const ds = vm.page.datasets
   if (!ds.length) {
-    put(frame, r.x, y, "还没有打开过数据集。命令行里用 tscope dataset get <组织/名字> 下载。", r.columns, st.muted)
+    put(frame, r.x, y, "还没有打开过数据集。按 o 打开 HuggingFace 上的数据集。", r.columns, st.muted)
     return
   }
   ds.forEach((d: Json, i: number) => {

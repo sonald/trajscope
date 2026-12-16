@@ -342,6 +342,65 @@ test("one sentence to a query: on 统计, filled into the box, not run until Ent
   }
 })
 
+test("打开 HuggingFace 数据集: o on 数据集, the first rows, 改映射, saved, downloaded and opened", async () => {
+  // A made-up Hub on this machine: the revision, the file list, the file with Range requests.
+  const rows = [0, 1, 2, 3, 4, 5]
+    .map((i) => JSON.stringify({ q_id: `q${Math.floor(i / 3)}`, meta: { score: i % 3 }, conv: [{ role: "user", content: `Question ${Math.floor(i / 3)}` }, { role: "assistant", content: "an answer" }] }))
+    .join("\n") + "\n"
+  const file = Buffer.from(rows)
+  const server = createServer((req, res) => {
+    const url = req.url ?? ""
+    if (url === "/api/datasets/demo/qa/revision/main") return res.end(JSON.stringify({ sha: "c0ffee" }))
+    if (url.startsWith("/api/datasets/demo/qa/tree/")) return res.end(JSON.stringify([{ type: "file", path: "data/train.jsonl", size: file.length }]))
+    if (url.startsWith("/datasets/demo/qa/resolve/")) {
+      const m = /bytes=(\d+)-(\d*)/.exec(String(req.headers.range ?? ""))
+      if (!m) return res.end(file)
+      const a = Number(m[1])
+      const b = m[2] ? Math.min(Number(m[2]) + 1, file.length) : file.length
+      res.statusCode = 206
+      return res.end(file.subarray(a, b))
+    }
+    res.statusCode = 404
+    res.end()
+  })
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r))
+  const port = (server.address() as AddressInfo).port
+  const config = join(dir, "config-hub")
+  mkdirSync(config, { recursive: true })
+  try {
+    const a = await start({ config, data: join(dir, "index-hub"), env: { ...process.env, HF_ENDPOINT: `http://127.0.0.1:${port}` } })
+    await a.press("d")
+    assert.match(a.screen(), /按 o 打开 HuggingFace 上的数据集/)
+    await a.press("o")
+    assert.match(a.screen(), /打开 HuggingFace 数据集/)
+    await a.type("demo/qa")
+    await a.press("enter")
+    assert.equal(a.ui.vm.hub_open.stage, "listed", a.screen())
+    assert.match(a.screen(), /你改的映射 我的\/demo\/qa，还没存/)
+    assert.match(a.screen(), /题目 0\/5 · 奖励 0\/5 · 步骤 5\/5/)
+    assert.match(a.screen(), /Enter 下载并打开 · m 改映射/)
+    // 改映射: down to 题目, type it; down to 奖励, type it; the preview follows.
+    await a.press("m", "j", "j", "j", "enter")
+    assert.match(a.screen(), /改映射/)
+    await a.type("q_id")
+    await a.press("enter", "j", "j", "j", "j", "enter")
+    await a.type("meta.score")
+    await a.press("enter")
+    assert.match(a.screen(), /题目 5\/5 · 奖励 5\/5 · 步骤 5\/5/)
+    assert.match(a.screen(), /▸ 奖励\s+meta\.score/)
+    await a.press("w")
+    assert.match(a.screen(), /存好了/)
+    assert.equal(readdirSync(join(config, "mappings")).length, 1)
+    await a.press("escape", "enter")
+    assert.equal(a.ui.vm.hub_open, null, a.screen())
+    assert.equal(a.ui.vm.screen, "tasks")
+    assert.match(a.screen(), /demo\/qa 导入好了/)
+    assert.match(a.screen(), /q0/)
+  } finally {
+    server.close()
+  }
+})
+
 test("settings: on, the next model, the send box; the key is not typed here", async () => {
   const config = join(dir, "config-settings")
   const a = await start({ config })

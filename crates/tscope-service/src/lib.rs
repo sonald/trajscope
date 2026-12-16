@@ -15,6 +15,7 @@ pub mod follow;
 pub mod group;
 pub mod home;
 pub mod html;
+pub mod hub_open;
 pub mod index;
 pub mod judge;
 pub mod labels;

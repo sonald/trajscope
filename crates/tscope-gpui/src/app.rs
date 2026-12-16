@@ -1087,6 +1087,8 @@ impl AppView {
                 self.cursor = self.cursor.saturating_sub(1);
                 self.settings_keyed();
             }
+            // 打开 HuggingFace 数据集, as the terminal has it.
+            (Screen::Datasets, "o") => self.open_dialog(window, cx),
             (Screen::Datasets, "enter") => {
                 if let Some(d) = tscope_service::datasets::listed(&self.o.data).get(self.cursor) {
                     let name = d.name.clone();

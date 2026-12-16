@@ -176,3 +176,30 @@ fn the_dialog_previews_and_the_mapping_is_changed_saved_and_used(cx: &mut TestAp
         .collect();
     assert!(about.contains("preset = \"我的/demo/qa\"") && about.contains("rows = 6"), "{about}");
 }
+
+#[gpui::test]
+fn o_on_the_datasets_page_opens_the_dialog_as_in_the_terminal(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let o = AppOpts {
+        theme: Rc::new(Theme::load(&[])),
+        forced_dark: Some(false),
+        home: Some(dir.path().join("home")),
+        config: Some(dir.path().join("config")),
+        data: dir.path().join("index"),
+        hold_at: None,
+        tz_offset_min: 0,
+        start_search: None,
+        start_dataset: None,
+        start_open: None,
+        start_task: None,
+        report: None,
+        llm: None,
+    };
+    cx.update(gpui_kit::init);
+    let (app, cx) = cx.add_window_view(|window, cx| AppView::new(o, window, cx));
+    cx.run_until_parked();
+    app.update_in(cx, |v, window, cx| v.enter_datasets(window, cx));
+    assert!(app.read_with(cx, |v, _| v.opening.is_none()));
+    cx.simulate_keystrokes("o");
+    assert!(app.read_with(cx, |v, _| matches!(v.opening, Some(Opening::Typing))));
+}

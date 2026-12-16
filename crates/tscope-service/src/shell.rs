@@ -99,6 +99,14 @@ pub struct Shell {
     pub tql_ask: Option<crate::tql_ask::TqlAsk>,
     tql_tx: std::sync::mpsc::Sender<crate::tql_ask::TqlDone>,
     tql_rx: std::sync::mpsc::Receiver<crate::tql_ask::TqlDone>,
+    /// 打开 HuggingFace 数据集 (06 M6-8), `o` on 数据集; while it shows it has the keys.
+    pub hub_open: Option<crate::hub_open::HubOpen>,
+    /// Ask this Hub instead of `HF_ENDPOINT`'s (tests).
+    pub hub_endpoint: Option<String>,
+    /// Where your mappings are saved; None: the LLM settings' folder, else the config folder.
+    pub config_dir: Option<PathBuf>,
+    hub_tx: std::sync::mpsc::Sender<crate::hub_open::HubDone>,
+    hub_rx: std::sync::mpsc::Receiver<crate::hub_open::HubDone>,
     running: usize,
 }
 
@@ -131,6 +139,7 @@ impl Shell {
         let (judge_tx, judge_rx) = std::sync::mpsc::channel();
         let (export_tx, export_rx) = std::sync::mpsc::channel();
         let (tql_tx, tql_rx) = std::sync::mpsc::channel();
+        let (hub_tx, hub_rx) = std::sync::mpsc::channel();
         let mut s = Shell {
             data: data.to_path_buf(),
             tz_offset_min,
@@ -172,6 +181,11 @@ impl Shell {
             export_dir: None,
             export_tx,
             export_rx,
+            hub_open: None,
+            hub_endpoint: None,
+            config_dir: None,
+            hub_tx,
+            hub_rx,
             running: 0,
         };
         s.enter_home();
@@ -478,6 +492,10 @@ impl Shell {
     }
 
     fn type_inner(&mut self, text: &str) {
+        if let Some(h) = &mut self.hub_open {
+            h.text(text);
+            return;
+        }
         if let Some(a) = &mut self.tql_ask {
             a.text(text);
             return;
@@ -525,6 +543,13 @@ impl Shell {
     fn pump(&mut self) {
         while let Some(w) = self.export.as_mut().and_then(crate::export::Sheet::take_work) {
             let tx = self.export_tx.clone();
+            self.running += 1;
+            std::thread::spawn(move || {
+                let _ = tx.send(w.run());
+            });
+        }
+        if let Some(w) = self.hub_open.as_mut().and_then(crate::hub_open::HubOpen::take_work) {
+            let tx = self.hub_tx.clone();
             self.running += 1;
             std::thread::spawn(move || {
                 let _ = tx.send(w.run());
@@ -580,6 +605,22 @@ impl Shell {
             self.tql_done(d);
             got = true;
         }
+        while let Ok(d) = self.hub_rx.try_recv() {
+            self.running -= 1;
+            // An answer the box no longer waits for (closed, or another name asked for since):
+            // what was downloaded is imported all the same, and the notice says so.
+            if !self.hub_open.as_ref().is_some_and(|h| h.owns(&d)) {
+                if let Some(n) = crate::hub_open::HubOpen::orphan(&d) {
+                    self.notice = Some(n);
+                }
+            } else if let Some(name) = self.hub_open.as_mut().and_then(|h| h.work_done(d)) {
+                self.hub_open = None;
+                self.enter_datasets();
+                self.show_tasks(&name);
+                self.notice = Some(format!("{name} 导入好了"));
+            }
+            got = true;
+        }
         while let Ok(r) = self.export_rx.try_recv() {
             self.running -= 1;
             if let Some(s) = &mut self.export {
@@ -597,6 +638,16 @@ impl Shell {
         let env = self.llm.as_ref()?;
         let settings = crate::llm::Settings::load(&env.config).ok().filter(crate::llm::Settings::ready)?;
         Some(crate::ask::LlmCtx { settings, config: env.config.clone(), data: self.data.clone() })
+    }
+
+    /// 打开 HuggingFace 数据集 (`o` on 数据集).
+    pub fn open_hub(&mut self) {
+        let config = self
+            .config_dir
+            .clone()
+            .or_else(|| self.llm.as_ref().map(|e| e.config.clone()))
+            .or_else(crate::sources::config_root);
+        self.hub_open = Some(crate::hub_open::HubOpen::new(self.data.clone(), config, self.hub_endpoint.clone()));
     }
 
     /// 用一句话问 on this page (`a`), when it is offered here.
@@ -653,6 +704,18 @@ impl Shell {
             if !sheet.key(k) {
                 self.export = None;
             }
+            return true;
+        }
+        if let Some(h) = &mut self.hub_open {
+            match h.key(k) {
+                crate::hub_open::KeyOut::Close => self.hub_open = None,
+                crate::hub_open::KeyOut::Unused => return false,
+                crate::hub_open::KeyOut::Used => {}
+            }
+            return true;
+        }
+        if self.screen == Screen::Datasets && k == "o" {
+            self.open_hub();
             return true;
         }
         if let Some(a) = &mut self.tql_ask {
@@ -1017,7 +1080,8 @@ impl Shell {
         };
         let ask_tql = matches!(self.screen, Screen::Stats | Screen::Review) && self.llm_ctx().is_some();
         json!({"screen": self.screen, "cursor": self.cursor, "keyed": self.keyed, "notice": self.notice, "editing": self.editing, "busy": self.busy(), "page": page,
-            "export": self.export.as_ref().map(|s| s.vm()), "ask_tql": ask_tql, "tql_ask": self.tql_ask.as_ref().map(|a| a.vm())})
+            "export": self.export.as_ref().map(|s| s.vm()), "ask_tql": ask_tql, "tql_ask": self.tql_ask.as_ref().map(|a| a.vm()),
+            "hub_open": self.hub_open.as_ref().map(crate::hub_open::HubOpen::vm)})
     }
 
     /// Rows `from..from + count` of the reader's conversation (at most 100, 02 §7.2).
