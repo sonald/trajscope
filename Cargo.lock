@@ -9017,6 +9017,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "arrow",
+ "bytes",
  "fixtures-gen",
  "insta",
  "keyring",

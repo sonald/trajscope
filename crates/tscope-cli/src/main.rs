@@ -386,6 +386,9 @@ enum DatasetCmd {
         /// Default: the one whose columns the rows have.
         #[arg(long)]
         preset: Option<String>,
+        /// A mapping file (TOML, like the presets) to use instead of a preset.
+        #[arg(long, conflicts_with = "preset")]
+        mapping: Option<PathBuf>,
         /// The dataset's name. Default: the preset's.
         #[arg(long)]
         name: Option<String>,
@@ -415,6 +418,24 @@ enum DatasetCmd {
         task: String,
         #[arg(long)]
         data: Option<PathBuf>,
+    },
+    /// Look at a few rows before importing: of a file here, or of a dataset on the Hub
+    /// (`org/name`, read with HTTP Range requests, nothing downloaded or imported), and what
+    /// the preset (or `--mapping`) makes of them: task, group, step, reward, steps.
+    Peek {
+        /// A file here, or `org/name` on the Hub.
+        source: String,
+        #[arg(long, default_value_t = 5)]
+        rows: usize,
+        #[arg(long)]
+        preset: Option<String>,
+        #[arg(long, conflicts_with = "preset")]
+        mapping: Option<PathBuf>,
+        #[arg(long, default_value = "main")]
+        revision: String,
+        /// The most a Hub preview may read, in MB.
+        #[arg(long, default_value_t = 8)]
+        cap_mb: u64,
     },
     /// Download a dataset from the Hugging Face Hub (`org/name`), import and index it. Asks
     /// before downloading; a broken download goes on where it stopped when run again.
@@ -579,11 +600,96 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             Ok(if found.is_empty() { ExitCode::FAILURE } else { ExitCode::SUCCESS })
         }
-        Cmd::Dataset { cmd: DatasetCmd::Add { file, preset, name, infra, data } } => {
+        Cmd::Dataset { cmd: DatasetCmd::Peek { source, rows, preset, mapping, revision, cap_mb } } => {
+            use tscope_service::datasets as ds;
+            use tscope_service::remote::{Hub, size_text};
+            let local = std::path::Path::new(&source);
+            let (got, columns) = if local.exists() {
+                let file = ds::files_in(local)?.remove(0);
+                let mut got = Vec::new();
+                ds::for_each_row(&file, &mut |r| {
+                    if got.len() < rows {
+                        got.push(r);
+                    }
+                    Ok(())
+                })?;
+                println!("{}：前 {} 行", file.display(), got.len());
+                let mut cols: Vec<String> = Vec::new();
+                for r in &got {
+                    for k in r.as_object().into_iter().flat_map(|o| o.keys()) {
+                        if !cols.contains(k) {
+                            cols.push(k.clone());
+                        }
+                    }
+                }
+                (got, cols)
+            } else {
+                let p = Hub::from_env().peek(&source, &revision, rows, cap_mb * 1_000_000)?;
+                println!(
+                    "{}@{}：{} 个数据文件共 {}；读了 {} 的前 {} 行，取了 {}（没有下载，没有导入）",
+                    p.dataset,
+                    &p.sha[..p.sha.len().min(8)],
+                    p.manifest.files.len(),
+                    size_text(p.manifest.bytes()),
+                    p.file.path,
+                    p.rows.len(),
+                    size_text(p.fetched)
+                );
+                (p.rows, p.columns)
+            };
+            println!("列：{}", columns.join("、"));
+            let m = match (preset, mapping) {
+                (Some(p), _) => ds::preset_named(&p)?,
+                (_, Some(f)) => ds::read_mapping(&f)?,
+                _ => match got
+                    .first()
+                    .and_then(|r| ds::sniff(&ds::presets(tscope_service::sources::config_root().as_deref()), r))
+                {
+                    Some(m) => m,
+                    None => {
+                        println!("没有一个预设的列都在这些行里：用 --preset 或 --mapping 指定");
+                        return Ok(ExitCode::from(1));
+                    }
+                },
+            };
+            let pv = ds::preview(&got, &m);
+            println!("映射：{}", m.name);
+            let n = pv.trajectories.len();
+            let found: Vec<String> = ds::PREVIEW_FIELDS
+                .iter()
+                .zip(&pv.found)
+                .map(|((_, label), (_, k))| format!("{label} {k}/{n}"))
+                .collect();
+            println!("{} 行 → {n} 条轨迹；取到：{}", pv.rows, found.join("，"));
+            for t in &pv.trajectories {
+                let sample = t.sample.map(|s| format!("#{s}")).unwrap_or_default();
+                println!(
+                    "  行 {}{sample}  题目 {}  组 {}  步 {}  奖励 {}  {} 步（{} 次调用）  {}",
+                    t.row,
+                    t.task.as_deref().unwrap_or("—"),
+                    t.group.as_deref().unwrap_or("—"),
+                    t.step.map_or("—".into(), |s| s.to_string()),
+                    t.reward.map_or("—".into(), |r| format!("{r}")),
+                    t.events,
+                    t.calls,
+                    t.first
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Dataset { cmd: DatasetCmd::Add { file, preset, mapping, name, infra, data } } => {
             let data =
                 data.or_else(tscope_service::index::default_root).context("找不到放索引的目录，用 --data 指定")?;
             let files = tscope_service::datasets::files_in(&file)?;
-            let d = tscope_service::datasets::import_with(&data, &files, preset.as_deref(), name.as_deref(), &infra)?;
+            let d = match mapping {
+                Some(m) => {
+                    let m = tscope_service::datasets::read_mapping(&m)?;
+                    tscope_service::datasets::import_mapped(&data, &files, Some(m), name.as_deref(), &infra)?
+                }
+                None => {
+                    tscope_service::datasets::import_with(&data, &files, preset.as_deref(), name.as_deref(), &infra)?
+                }
+            };
             println!("{}：{} 行，{} 条轨迹（预设 {}）", d.name, d.rows, d.trajectories, d.preset);
             if d.empty > 0 {
                 println!("其中 {} 行没有轨迹（没有 trace 的 episode）", d.empty);

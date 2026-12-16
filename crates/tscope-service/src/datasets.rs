@@ -234,16 +234,32 @@ pub fn import_with(
     name: Option<&str>,
     infra: &[String],
 ) -> Result<Imported> {
-    let file = files.first().context("没有文件")?;
-    let named: Option<Mapping> = match preset {
-        Some(p) => Some(
-            hf::presets()
-                .into_iter()
-                .find(|m| m.name == p || m.name.ends_with(&format!("/{p}")))
-                .with_context(|| format!("没有叫 {p} 的预设"))?,
-        ),
+    let named = match preset {
+        Some(p) => Some(preset_named(p)?),
         None => None,
     };
+    import_mapped(data, files, named, name, infra)
+}
+
+/// A preset (yours or one that ships) by its name, or by the part after its `/`.
+pub fn preset_named(p: &str) -> Result<Mapping> {
+    presets(crate::sources::config_root().as_deref())
+        .into_iter()
+        .find(|m| m.name == p || m.name.ends_with(&format!("/{p}")))
+        .with_context(|| format!("没有叫 {p} 的预设"))
+}
+
+/// Like [`import_with`], with a mapping in hand (a file given with `--mapping`, or one being
+/// edited); `None` picks the preset by the first row's columns.
+pub fn import_mapped(
+    data: &Path,
+    files: &[PathBuf],
+    named: Option<Mapping>,
+    name: Option<&str>,
+    infra: &[String],
+) -> Result<Imported> {
+    let file = files.first().context("没有文件")?;
+    let all = presets(crate::sources::config_root().as_deref());
     // Write to a new folder, then swap it in: a stopped import leaves the old one. The folder's
     // name needs the dataset's, which can need the first row's preset: known after it.
     let tmp = root(data).join(format!(".import-{}.new", std::process::id()));
@@ -259,7 +275,8 @@ pub fn import_with(
         for_each_row(f, &mut |row| {
             if mapping.is_none() {
                 mapping = Some(
-                    hf::sniff(&row).context("认不出这是哪种数据集：没有一个预设的列都在这些行里，用 --preset 指定")?,
+                    sniff(&all, &row)
+                        .context("认不出这是哪种数据集：没有一个预设的列都在这些行里，用 --preset 或 --mapping 指定")?,
                 );
             }
             let m = mapping.as_mut().expect("set above");
@@ -386,6 +403,179 @@ fn merged(old: Value, new: Value) -> Value {
         }
         (_, n) => n,
     }
+}
+
+/// Your mappings (06 M6-8): `<config>/mappings/*.toml`, made in the apps' mapping editor or
+/// by hand. A file that does not parse is left out.
+pub fn user_mappings(config: Option<&Path>) -> Vec<Mapping> {
+    let Some(dir) = config.map(|c| c.join("mappings")) else { return Vec::new() };
+    let mut files: Vec<PathBuf> = fs::read_dir(&dir)
+        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "toml")).collect())
+        .unwrap_or_default();
+    files.sort();
+    files.iter().filter_map(|f| toml::from_str(&fs::read_to_string(f).ok()?).ok()).collect()
+}
+
+/// Your mappings, then the presets that ship: a file is matched against them in this order.
+pub fn presets(config: Option<&Path>) -> Vec<Mapping> {
+    let mut v = user_mappings(config);
+    v.extend(hf::presets());
+    v
+}
+
+/// The first of `presets` whose columns a row has.
+pub fn sniff(presets: &[Mapping], row: &Value) -> Option<Mapping> {
+    presets.iter().find(|m| !m.sniff.is_empty() && m.sniff.iter().all(|c| hf::get(row, c).is_some())).cloned()
+}
+
+/// Read a mapping file (`--mapping`).
+pub fn read_mapping(path: &Path) -> Result<Mapping> {
+    let text = fs::read_to_string(path).with_context(|| format!("读不了 {}", path.display()))?;
+    toml::from_str(&text).with_context(|| format!("{} 不是一个映射", path.display()))
+}
+
+/// Save a mapping as one of yours; it is matched before the presets from then on. Its
+/// columns to match are the top-level columns its fields use, unless it names some.
+pub fn save_mapping(config: &Path, m: &Mapping) -> Result<PathBuf> {
+    let mut m = m.clone();
+    if m.sniff.is_empty() {
+        m.sniff = used_columns(&m);
+    }
+    if m.sniff.is_empty() {
+        bail!("这个映射一列也没用，存了也认不出任何数据集");
+    }
+    let dir = config.join("mappings");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{}.toml", slug(&m.name)));
+    let text = format!("# 在 tscope 里改的映射（06 M6-8）。\n{}", toml::to_string(&m)?);
+    let tmp = path.with_extension("toml.part");
+    fs::write(&tmp, text)?;
+    fs::rename(&tmp, &path)?;
+    Ok(path)
+}
+
+/// The top-level columns a mapping's fields and steps read.
+pub fn used_columns(m: &Mapping) -> Vec<String> {
+    let f = &m.fields;
+    let mut paths: Vec<&str> = [
+        &f.task_id,
+        &f.model,
+        &f.reward,
+        &f.reward_parts,
+        &f.resolved,
+        &f.exit_status,
+        &f.group,
+        &f.sample,
+        &f.train_step,
+        &f.advantage,
+        &f.patch,
+        &f.eval_log,
+        &m.steps.prompt,
+        &m.steps.verdicts,
+    ]
+    .into_iter()
+    .filter_map(|p| p.as_deref())
+    .flat_map(|p| p.split('+'))
+    .collect();
+    paths.push(&m.steps.column);
+    let mut out: Vec<String> = Vec::new();
+    for p in paths {
+        let col = p.trim().split('.').next().unwrap_or_default();
+        if !col.is_empty() && col != "*" && col != "sum" && !out.iter().any(|c| c == col) {
+            out.push(col.to_string());
+        }
+    }
+    out
+}
+
+/// What a mapping makes of a few rows, before anything is imported (06 M6-8).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Preview {
+    pub mapping: Mapping,
+    /// Rows looked at.
+    pub rows: usize,
+    pub trajectories: Vec<PreviewItem>,
+    /// For each field the trajectories get (task, group, step, reward, …): how many have it.
+    pub found: Vec<(&'static str, usize)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreviewItem {
+    pub row: u64,
+    pub sample: Option<u32>,
+    pub task: Option<String>,
+    pub group: Option<String>,
+    pub step: Option<i64>,
+    pub reward: Option<f64>,
+    /// Events (messages, calls, results) the trajectory has; 0 means the steps were not found.
+    pub events: usize,
+    pub calls: usize,
+    /// The start of the first user message.
+    pub first: String,
+}
+
+/// The fields [`Preview::found`] counts: the trajectory's key, and its name on screen.
+pub const PREVIEW_FIELDS: [(&str, &str); 8] = [
+    ("task_id", "题目"),
+    ("group", "组"),
+    ("train_step", "训练步"),
+    ("reward", "奖励"),
+    ("advantage", "优势"),
+    ("model", "模型"),
+    ("exit_status", "结束原因"),
+    ("events", "步骤"),
+];
+
+/// Convert `rows` with `mapping`, keeping only what a preview shows.
+pub fn preview(rows: &[Value], mapping: &Mapping) -> Preview {
+    let mut trajectories = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        for t in hf::convert(row, mapping, "preview", i as u64) {
+            let head = &t.records[0];
+            let body = &t.records[1..];
+            let s = |k: &str| {
+                head.get(k)
+                    .and_then(|v| v.as_str().map(str::to_string).or_else(|| (!v.is_null()).then(|| v.to_string())))
+            };
+            let first = body
+                .iter()
+                .find(|r| r.get("type").and_then(Value::as_str) == Some("user"))
+                .and_then(|r| r.get("text").and_then(Value::as_str))
+                .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect())
+                .unwrap_or_default();
+            trajectories.push(PreviewItem {
+                row: i as u64,
+                sample: t.sample,
+                task: s("task_id"),
+                group: s("group"),
+                step: head.get("train_step").and_then(Value::as_i64),
+                reward: head.get("reward").and_then(Value::as_f64),
+                events: body.iter().filter(|r| r.get("type").and_then(Value::as_str) != Some("evaluation")).count(),
+                calls: body.iter().filter(|r| r.get("type").and_then(Value::as_str) == Some("tool_call")).count(),
+                first,
+            });
+        }
+    }
+    let found = PREVIEW_FIELDS
+        .iter()
+        .map(|(k, _)| {
+            let n = match *k {
+                "events" => trajectories.iter().filter(|t| t.events > 0).count(),
+                "task_id" => trajectories.iter().filter(|t| t.task.is_some()).count(),
+                "group" => trajectories.iter().filter(|t| t.group.is_some()).count(),
+                "train_step" => trajectories.iter().filter(|t| t.step.is_some()).count(),
+                "reward" => trajectories.iter().filter(|t| t.reward.is_some()).count(),
+                key => rows
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(i, r)| hf::convert(r, mapping, "preview", i as u64))
+                    .filter(|t| t.records[0].get(key).is_some_and(|v| !v.is_null()))
+                    .count(),
+            };
+            (*k, n)
+        })
+        .collect();
+    Preview { mapping: mapping.clone(), rows: rows.len(), trajectories, found }
 }
 
 /// The file of `hf:<dataset>#<row>[#<sample>]` in the index at `data`.

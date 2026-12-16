@@ -252,3 +252,257 @@ pub fn get(
     };
     Ok(Got::Ready { files: m.files.len(), bytes: m.bytes(), downloaded: missing, offline, imported })
 }
+
+// ---------------------------------------------------------------------------------------------
+// Looking before downloading (06 M6-8): the first rows of a dataset's first data file, read with
+// HTTP Range requests, never the whole file. A Parquet file is read through its footer and only
+// the pages the first rows need; a JSON Lines file from its start until enough lines are whole.
+// A hard cap on the bytes fetched stops a preview that would read too much, and a server that
+// answers a Range request with the whole file is refused, not read on. Ranges come from one
+// commit of the dataset (the revision is pinned to its sha first), so pieces never mix versions.
+// Nothing fetched here is written to disk or to the index.
+
+/// Bytes a preview may fetch unless told otherwise.
+pub const PEEK_CAP: u64 = 8 * 1024 * 1024;
+/// Rows a preview reads unless told otherwise.
+pub const PEEK_ROWS: usize = 5;
+/// The size of one Range request (a Parquet page is read through these windows).
+const WINDOW: u64 = 512 * 1024;
+/// The footer is read with this much of the file's end.
+const TAIL: u64 = 64 * 1024;
+
+/// The first rows of a dataset on the Hub, and what reading them cost.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Peek {
+    pub dataset: String,
+    /// The commit the rows come from.
+    pub sha: String,
+    /// The data files (the listing), and the one the rows come from.
+    pub manifest: Manifest,
+    pub file: RemoteFile,
+    pub rows: Vec<serde_json::Value>,
+    /// The rows' columns: a Parquet file's in its order, else in name order.
+    pub columns: Vec<String>,
+    /// Bytes fetched for the rows (the listing not counted).
+    pub fetched: u64,
+}
+
+impl Hub {
+    /// The commit a revision (a branch, a tag or a sha) is at now.
+    pub fn sha(&self, dataset: &str, revision: &str) -> Result<String> {
+        let url = format!("{}/api/datasets/{dataset}/revision/{revision}", self.endpoint);
+        let body = self.get(&url, None)?.into_body().read_to_string()?;
+        let v: serde_json::Value = serde_json::from_str(&body).context("Hub 返回的版本信息看不懂")?;
+        v.get("sha").and_then(|s| s.as_str()).map(str::to_string).context("Hub 没说这个版本是哪个提交")
+    }
+
+    /// Bytes `from..to` of a URL, exactly: a server that ignores the Range is refused.
+    fn range(&self, url: &str, from: u64, to: u64) -> Result<Vec<u8>> {
+        let mut req = self.agent.get(url).header("Range", format!("bytes={from}-{}", to - 1));
+        if let Some(t) = &self.token {
+            req = req.header("Authorization", format!("Bearer {t}"));
+        }
+        let resp = req.call().with_context(|| format!("连不上 {}", self.endpoint))?;
+        match resp.status().as_u16() {
+            206 => {}
+            200 => bail!("{url}：服务器不支持按范围读取，预览要整个下载，停下了"),
+            401 | 403 => bail!("{url}：没有权限（受限的数据集要设置 HF_TOKEN）"),
+            404 => bail!("{url}：没有这个文件"),
+            s => bail!("{url}：服务器回了 {s}"),
+        }
+        let mut out = Vec::with_capacity((to - from) as usize);
+        resp.into_body().into_reader().take(to - from).read_to_end(&mut out)?;
+        if out.len() as u64 != to - from {
+            bail!("{url}：要 {} 字节，只收到 {}", to - from, out.len());
+        }
+        Ok(out)
+    }
+
+    /// The first `rows` rows of the dataset's first data file, fetching at most `cap` bytes.
+    pub fn peek(&self, dataset: &str, revision: &str, rows: usize, cap: u64) -> Result<Peek> {
+        let sha = self.sha(dataset, revision)?;
+        let manifest = self.manifest(dataset, &sha)?;
+        let file = manifest
+            .files
+            .first()
+            .cloned()
+            .with_context(|| format!("{dataset} 里没有数据文件（Parquet、JSONL、JSON）"))?;
+        let url = format!("{}/datasets/{dataset}/resolve/{sha}/{}", self.endpoint, file.path);
+        let src = Remote::new(self, &url, file.size, cap);
+        let lower = file.path.to_ascii_lowercase();
+        let mut columns: Vec<String> = Vec::new();
+        let got = if lower.ends_with(".parquet") {
+            let (got, names) = src.parquet_rows(rows)?;
+            columns = names;
+            got
+        } else if lower.ends_with(".jsonl") {
+            src.jsonl_rows(rows)?
+        } else if file.size <= cap {
+            let all = src.bytes(0, file.size)?;
+            let v: serde_json::Value = serde_json::from_slice(&all).context("不是 JSON")?;
+            match v {
+                serde_json::Value::Array(a) => a.into_iter().take(rows).collect(),
+                other => vec![other],
+            }
+        } else {
+            bail!(
+                "{} 是一整个 JSON 文档，要整个读完才能看；它有 {}，超过预览的上限 {}",
+                file.path,
+                size_text(file.size),
+                size_text(cap)
+            )
+        };
+        for r in &got {
+            for k in r.as_object().into_iter().flat_map(|o| o.keys()) {
+                if !columns.contains(k) {
+                    columns.push(k.clone());
+                }
+            }
+        }
+        let fetched = src.inner.fetched.load(std::sync::atomic::Ordering::SeqCst);
+        Ok(Peek { dataset: dataset.to_string(), sha, manifest, file, rows: got, columns, fetched })
+    }
+}
+
+/// A remote file read in windows, each fetched once; the bytes fetched are counted and capped.
+#[derive(Clone)]
+struct Remote {
+    inner: std::sync::Arc<RemoteInner>,
+}
+
+struct RemoteInner {
+    agent: ureq::Agent,
+    token: Option<String>,
+    endpoint: String,
+    url: String,
+    len: u64,
+    cap: u64,
+    fetched: std::sync::atomic::AtomicU64,
+    /// Fetched spans: start → bytes.
+    spans: std::sync::Mutex<std::collections::BTreeMap<u64, bytes::Bytes>>,
+}
+
+impl Remote {
+    fn new(hub: &Hub, url: &str, len: u64, cap: u64) -> Remote {
+        Remote {
+            inner: std::sync::Arc::new(RemoteInner {
+                agent: hub.agent.clone(),
+                token: hub.token.clone(),
+                endpoint: hub.endpoint.clone(),
+                url: url.to_string(),
+                len,
+                cap,
+                fetched: Default::default(),
+                spans: Default::default(),
+            }),
+        }
+    }
+
+    /// Bytes `start..end`, from fetched spans or by fetching the windows that hold them.
+    fn bytes(&self, start: u64, end: u64) -> Result<bytes::Bytes> {
+        let i = &self.inner;
+        let end = end.min(i.len);
+        if start >= end {
+            return Ok(bytes::Bytes::new());
+        }
+        {
+            let spans = i.spans.lock().expect("not poisoned");
+            if let Some((s, b)) = spans.range(..=start).next_back()
+                && s + b.len() as u64 >= end
+            {
+                return Ok(b.slice((start - s) as usize..(end - s) as usize));
+            }
+        }
+        let from = start / WINDOW * WINDOW;
+        let to = end.div_ceil(WINDOW).saturating_mul(WINDOW).min(i.len);
+        let so_far = i.fetched.load(std::sync::atomic::Ordering::SeqCst);
+        if so_far + (to - from) > i.cap {
+            bail!("预览要读的超过上限 {}（已经读了 {}），停下了", size_text(i.cap), size_text(so_far));
+        }
+        let hub = Hub { endpoint: i.endpoint.clone(), token: i.token.clone(), agent: i.agent.clone() };
+        let got = bytes::Bytes::from(hub.range(&i.url, from, to)?);
+        i.fetched.fetch_add(to - from, std::sync::atomic::Ordering::SeqCst);
+        let out = got.slice((start - from) as usize..(end - from) as usize);
+        i.spans.lock().expect("not poisoned").insert(from, got);
+        Ok(out)
+    }
+
+    /// The first `n` rows, and the columns in the file's order.
+    fn parquet_rows(&self, n: usize) -> Result<(Vec<serde_json::Value>, Vec<String>)> {
+        use parquet::file::reader::{FileReader, SerializedFileReader};
+        let len = self.inner.len;
+        // The footer and the metadata before it, in one request.
+        let tail_from = len.saturating_sub(TAIL);
+        let tail = {
+            let i = &self.inner;
+            let hub = Hub { endpoint: i.endpoint.clone(), token: i.token.clone(), agent: i.agent.clone() };
+            if len - tail_from > i.cap {
+                bail!("预览要读的超过上限 {}", size_text(i.cap));
+            }
+            hub.range(&i.url, tail_from, len)?
+        };
+        self.inner.fetched.fetch_add(len - tail_from, std::sync::atomic::Ordering::SeqCst);
+        self.inner.spans.lock().expect("not poisoned").insert(tail_from, bytes::Bytes::from(tail));
+        let reader = SerializedFileReader::new(self.clone()).context("读不了这个 Parquet 文件的尾部")?;
+        let names =
+            reader.metadata().file_metadata().schema().get_fields().iter().map(|f| f.name().to_string()).collect();
+        let mut out = Vec::new();
+        for row in reader.get_row_iter(None)?.take(n) {
+            out.push(row?.to_json_value());
+        }
+        Ok((out, names))
+    }
+
+    fn jsonl_rows(&self, n: usize) -> Result<Vec<serde_json::Value>> {
+        let mut text: Vec<u8> = Vec::new();
+        let mut at = 0u64;
+        loop {
+            let lines = text.split(|b| *b == b'\n').filter(|l| l.iter().any(|b| !b.is_ascii_whitespace()));
+            let whole = text.iter().filter(|b| **b == b'\n').count() + usize::from(at >= self.inner.len);
+            if whole >= n || at >= self.inner.len {
+                return lines
+                    .take(n.min(whole))
+                    .enumerate()
+                    .map(|(k, l)| serde_json::from_slice(l).with_context(|| format!("第 {} 行不是 JSON", k + 1)))
+                    .collect();
+            }
+            let next = (at + WINDOW).min(self.inner.len);
+            text.extend_from_slice(&self.bytes(at, next)?);
+            at = next;
+        }
+    }
+}
+
+impl parquet::file::reader::Length for Remote {
+    fn len(&self) -> u64 {
+        self.inner.len
+    }
+}
+
+impl parquet::file::reader::ChunkReader for Remote {
+    type T = RemoteRead;
+
+    fn get_read(&self, start: u64) -> parquet::errors::Result<RemoteRead> {
+        Ok(RemoteRead { src: self.clone(), at: start })
+    }
+
+    fn get_bytes(&self, start: u64, length: usize) -> parquet::errors::Result<bytes::Bytes> {
+        self.bytes(start, start + length as u64).map_err(|e| parquet::errors::ParquetError::External(e.into()))
+    }
+}
+
+/// A reader from an offset on: each read fetches at most one window.
+struct RemoteRead {
+    src: Remote,
+    at: u64,
+}
+
+impl Read for RemoteRead {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let end = (self.at + buf.len() as u64).min((self.at / WINDOW + 1) * WINDOW);
+        let got = self.src.bytes(self.at, end).map_err(std::io::Error::other)?;
+        buf[..got.len()].copy_from_slice(&got);
+        self.at += got.len() as u64;
+        Ok(got.len())
+    }
+}

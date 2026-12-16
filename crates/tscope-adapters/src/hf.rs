@@ -40,23 +40,23 @@
 //! - `group_cut = n`: the group is the value without its last `n` `_`-separated parts (verl's
 //!   `uid` is `{group}_{session}_{index}`).
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Mapping {
     /// The preset's name (`nebius/SWE-agent-trajectories`).
     pub name: String,
     /// Columns that all being there picks this preset for a file.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sniff: Vec<String>,
     #[serde(default)]
     pub fields: Fields,
     pub steps: Steps,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Fields {
     pub task_id: Option<String>,
@@ -75,7 +75,7 @@ pub struct Fields {
     /// The RL trainer's advantage for the sample (06 M6-7).
     pub advantage: Option<String>,
     /// With no group: samples of the same prompt and step are one (06 M6-7).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub derive_group: bool,
     /// Drop this many `_`-separated parts from the end of the group's value.
     pub group_cut: Option<usize>,
@@ -83,13 +83,15 @@ pub struct Fields {
     pub eval_log: Option<String>,
     /// Endings (`exit_status` values, matched exactly) that are problems of the environment
     /// (06 M6-15): such samples are counted apart, not as failures.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub infra: Vec<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Steps {
+    /// Default `openai_messages`.
+    #[serde(default)]
     pub shape: Shape,
     /// Where the list of steps is.
     pub column: String,
@@ -101,7 +103,7 @@ pub struct Steps {
     pub verdicts: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Shape {
     #[default]
@@ -723,5 +725,21 @@ mod tests {
         let p = presets();
         assert_eq!(p.len(), 6 + RL_PRESETS);
         assert!(p.iter().all(|m| !m.sniff.is_empty()));
+    }
+}
+
+#[cfg(test)]
+mod mapping_text {
+    use super::*;
+
+    /// A mapping written out reads back the same (06 M6-8: mappings edited in the apps are saved
+    /// as TOML files), every preset included.
+    #[test]
+    fn mappings_round_trip_as_toml() {
+        for m in presets() {
+            let text = toml::to_string(&m).unwrap();
+            assert_eq!(toml::from_str::<Mapping>(&text).unwrap(), m, "{text}");
+            assert!(!text.contains("derive_group = false") && !text.contains("infra = []"), "{text}");
+        }
     }
 }

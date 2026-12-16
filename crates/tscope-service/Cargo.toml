@@ -16,6 +16,7 @@ tscope-query.workspace = true
 tscope-analysis.workspace = true
 parquet = { version = "60.2", default-features = false, features = ["arrow", "json", "zstd", "snap"] }
 zstd.workspace = true
+bytes = "1"
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
