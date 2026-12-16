@@ -97,20 +97,27 @@ pub fn sniff(bytes: &[u8]) -> bool {
         || (bytes.first() == Some(&b'{') && bytes.windows(13).take(1 << 20).any(|w| w == b"\"sessionId\":\""))
 }
 
-/// Whether the bytes could be a Claude Code session, more loosely than [`sniff`]: a record
-/// with a `sessionId` among the first lines, or the `summary` records a resumed session starts
-/// with. What fails it is read as records of an unknown kind (06 M6-10).
+/// Whether the bytes could be a Claude Code session, as a dropped file is told (06 M6-10): a
+/// record among the first lines with a `sessionId` and Claude Code's own `uuid` or record type,
+/// or the `summary` records a resumed session starts with; or a first record too long to read
+/// whole that has both keys. A log that only has a `sessionId` is not one: what fails is read as
+/// records of an unknown kind.
 pub fn looks_like(bytes: &[u8]) -> bool {
-    sniff(bytes)
-        || bytes
-            .split(|&b| b == b'\n')
-            .filter(|l| !l.iter().all(u8::is_ascii_whitespace))
-            .take(50)
-            .filter_map(|l| serde_json::from_slice::<Value>(l).ok())
-            .any(|r| {
-                r.get("sessionId").is_some_and(Value::is_string)
-                    || (r.get("type").and_then(Value::as_str) == Some("summary") && r.get("leafUuid").is_some())
-            })
+    const TYPES: [&str; 6] = ["user", "assistant", "system", "summary", "attachment", "progress"];
+    let ours = |r: &Value| {
+        r.get("sessionId").is_some_and(Value::is_string)
+            && (r.get("uuid").is_some_and(Value::is_string)
+                || r.get("type").and_then(Value::as_str).is_some_and(|t| TYPES.contains(&t)))
+            || (r.get("type").and_then(Value::as_str) == Some("summary") && r.get("leafUuid").is_some())
+    };
+    let mut lines = bytes.split(|&b| b == b'\n').filter(|l| !l.iter().all(u8::is_ascii_whitespace)).take(50).peekable();
+    let first_whole = lines.peek().is_some_and(|l| serde_json::from_slice::<Value>(l).is_ok());
+    if lines.filter_map(|l| serde_json::from_slice::<Value>(l).ok()).any(|r| ours(&r)) {
+        return true;
+    }
+    // A first record longer than what was read (a big pasted prompt) does not parse.
+    let has = |k: &[u8]| bytes.windows(k.len()).take(1 << 20).any(|w| w == k);
+    !first_whole && bytes.first() == Some(&b'{') && has(b"\"sessionId\":\"") && has(b"\"uuid\":\"")
 }
 
 /// Whether a file is a Claude Code session or subagent file (`.jsonl`, sniffed).

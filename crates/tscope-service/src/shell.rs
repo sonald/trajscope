@@ -665,12 +665,16 @@ impl Shell {
     /// else is said why not. What it was taken for is in the notice.
     pub fn open_dropped(&mut self, path: &Path) -> crate::sniff::Kind {
         use crate::sniff::Kind;
+        // Over a box (export, 用一句话问, the Hub dialog, a dataset being added) nothing opens
+        // underneath it.
+        if self.export.is_some() || self.tql_ask.is_some() || self.hub_open.is_some() || self.dropped.is_some() {
+            let why =
+                if self.dropped.is_some() { "上一个拖进来的还没导入好" } else { "先关掉上面的框" };
+            self.notice = Some(format!("没有打开 {}：{why}", path.display()));
+            return crate::sniff::Kind::No(why.into());
+        }
         let config = self.config();
         let kind = crate::sniff::sniff(path, config.as_deref());
-        let stem = || {
-            let n = path.file_name().and_then(|n| n.to_str()).unwrap_or("dataset");
-            n.split('.').next().filter(|s| !s.is_empty()).unwrap_or("dataset").to_string()
-        };
         let work = match &kind {
             Kind::Session(_) => {
                 self.open(path);
@@ -701,7 +705,7 @@ impl Shell {
                     self.notice = Some(format!("没有叫 {preset} 的映射"));
                     return kind;
                 };
-                let name = stem();
+                let name = crate::sniff::dropped_name(&self.data, path);
                 self.notice = Some(format!("正在导入 {name}（{}）…", kind.label()));
                 crate::hub_open::Work::Import {
                     job: crate::hub_open::next_job(),
@@ -711,7 +715,7 @@ impl Shell {
                     data: self.data.clone(),
                 }
             }
-            Kind::Folder(_) => {
+            Kind::Folder(harness) => {
                 let Some(config) = config else {
                     self.notice = Some("没有放设置的目录，加不了文件夹".into());
                     return kind;
@@ -720,6 +724,7 @@ impl Shell {
                 crate::hub_open::Work::Folder {
                     job: crate::hub_open::next_job(),
                     dir: path.to_path_buf(),
+                    harness: *harness,
                     data: self.data.clone(),
                     config,
                 }

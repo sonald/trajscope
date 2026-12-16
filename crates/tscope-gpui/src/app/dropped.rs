@@ -12,38 +12,8 @@ use tscope_service::sniff::{self, Kind};
 use super::AppView;
 
 impl AppView {
-    /// The whole window takes dropped files. Not with `on_drop`: gpui asks whether the element
-    /// is hovered, and after a key press (the app is driven by keys) nothing is, until the mouse
-    /// moves; a file dragged in moves no mouse, so the drop would be lost. Instead the paths are
-    /// kept while they are dragged over, and taken when let go, while the drag is still on (a
-    /// drag that left the window is over, and its paths are not opened by a later click).
     pub(crate) fn drop_target(&self, el: Div, cx: &mut Context<Self>) -> Div {
-        let me = cx.entity().downgrade();
-        el.on_drag_move(cx.listener(|this, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
-            this.dragged = Some(ev.drag(cx).clone());
-        }))
-        .child(
-            canvas(
-                |_, _, _| (),
-                move |_, _, window, _| {
-                    let me = me.clone();
-                    window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
-                        if phase != DispatchPhase::Capture || !cx.has_active_drag() {
-                            return;
-                        }
-                        let _ = me.update(cx, |this, cx| {
-                            if let Some(paths) = this.dragged.take() {
-                                cx.stop_active_drag(window);
-                                cx.stop_propagation();
-                                this.on_paths_dropped(&paths, window, cx);
-                            }
-                        });
-                    });
-                },
-            )
-            .absolute()
-            .size_0(),
-        )
+        crate::drop::drop_target(el, cx, |v| &mut v.dragged, Self::on_paths_dropped)
     }
 
     /// Paths dropped on the window: the first is opened (a drop of many is not a dataset).
@@ -55,6 +25,14 @@ impl AppView {
 
     /// Open what was dropped by what it is; what it was taken for is returned.
     pub fn open_dropped(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> Kind {
+        // Over a box (export, 用一句话问, the Hub dialog) nothing opens underneath it.
+        if self.export.is_some() || self.tql_ask.is_some() || self.opening.is_some() || self.importing.is_some() {
+            let why =
+                if self.importing.is_some() { "上一个拖进来的还没导入好" } else { "先关掉上面的框" };
+            self.notice = Some(format!("没有打开 {}：{why}", path.display()));
+            cx.notify();
+            return Kind::No(why.into());
+        }
         let kind = sniff::sniff(path, self.o.config.as_deref());
         match &kind {
             Kind::Session(_) => self.open_session(path, window, cx),
@@ -72,9 +50,9 @@ impl AppView {
                 self.notice = Some(format!("{}：{}", path.display(), kind.label()));
                 cx.notify();
             }
-            Kind::Folder(_) => {
+            Kind::Folder(harness) => {
                 // The home page shows the folder being indexed.
-                self.add_source(path, window, cx);
+                self.add_source_as(path, Some(*harness), window, cx);
                 self.enter_home(window, cx);
             }
             Kind::Rows { preset } => self.import_dropped(path, preset, &kind, window, cx),
@@ -95,8 +73,7 @@ impl AppView {
             cx.notify();
             return;
         };
-        let file = path.file_name().and_then(|n| n.to_str()).unwrap_or("dataset");
-        let name = file.split('.').next().filter(|s| !s.is_empty()).unwrap_or("dataset").to_string();
+        let name = sniff::dropped_name(&self.o.data, path);
         self.enter_datasets(window, cx);
         self.notice = Some(format!("正在导入 {name}（{}）…", kind.label()));
         let (data, asked) = (self.o.data.clone(), name.clone());

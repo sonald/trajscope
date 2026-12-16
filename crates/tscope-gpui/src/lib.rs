@@ -2,6 +2,7 @@
 //! reading state lives in `tscope_service::nav::ReaderNav`, shared with the terminal front end.
 
 pub mod app;
+pub mod drop;
 pub mod theme;
 pub mod view;
 

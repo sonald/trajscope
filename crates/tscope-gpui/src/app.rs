@@ -540,12 +540,28 @@ impl AppView {
 
     /// Add a folder (from the folder picker): remember it and index it.
     pub fn add_source(&mut self, dir: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_source_as(dir, None, window, cx);
+    }
+
+    /// Add a folder whose harness may be known already (a dropped one, sniffed): then it is not
+    /// walked again here.
+    pub fn add_source_as(
+        &mut self,
+        dir: &Path,
+        harness: Option<tscope_model::Harness>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(config) = self.o.config.clone() else {
             self.notice = Some("不知道把添加的目录记在哪里（没有配置目录）".into());
             cx.notify();
             return;
         };
-        match sources::add(&config, dir) {
+        let added = match harness {
+            Some(h) => sources::add_as(&config, dir, h),
+            None => sources::add(&config, dir),
+        };
+        match added {
             Ok(s) => {
                 self.notice = None;
                 self.job.add(s);

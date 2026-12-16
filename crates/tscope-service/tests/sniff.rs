@@ -105,8 +105,10 @@ fn files_are_known_by_what_is_in_them() {
     std::fs::copy(&cc, sessions.join("0b0e0000-0000-4000-8000-0000000000aa.jsonl")).unwrap();
     assert_eq!(sniff(&d.join("sessions"), None), Kind::Folder(Harness::ClaudeCode));
 
-    // JSON nothing recognises: read as records.
+    // JSON nothing recognises: read as records. A log that only has a `sessionId` is not a
+    // Claude Code session.
     for (name, text) in [
+        ("svc.jsonl", "{\"sessionId\":\"s1\",\"level\":\"info\"}\n{\"sessionId\":\"s1\",\"level\":\"warn\"}\n"),
         ("log.jsonl", "{\"level\":\"info\",\"msg\":\"a\"}\n{\"level\":\"warn\",\"msg\":\"b\"}\n"),
         ("chat.json", "{\"messages\": [{\"role\": \"user\", \"content\": \"hi\"}]}"),
         ("list.json", "[{\"step\": 1}, {\"step\": 2}, {\"step\": 3}]"),
@@ -165,6 +167,10 @@ fn a_pasted_path_is_read_as_terminals_paste_a_dropped_file() {
     assert_eq!(pasted_path("/a/my\\ file.jsonl"), Some(PathBuf::from("/a/my file.jsonl")));
     assert_eq!(pasted_path("file:///a/my%20file.jsonl"), Some(PathBuf::from("/a/my file.jsonl")));
     assert_eq!(pasted_path("/a/one.jsonl\n/a/two.jsonl"), Some(PathBuf::from("/a/one.jsonl")));
+    // Several dropped at once, on one line: the first.
+    assert_eq!(pasted_path("'/a/my one.jsonl' '/a/two.jsonl'"), Some(PathBuf::from("/a/my one.jsonl")));
+    assert_eq!(pasted_path("/a/my\\ one.jsonl /a/two.jsonl"), Some(PathBuf::from("/a/my one.jsonl")));
+    assert_eq!(pasted_path("file:///a/one.jsonl file:///a/two.jsonl"), Some(PathBuf::from("/a/one.jsonl")));
     assert_eq!(pasted_path("hello world"), None);
     assert_eq!(pasted_path("relative/path.jsonl"), None);
     assert_eq!(pasted_path(""), None);
@@ -228,6 +234,31 @@ fn the_shell_opens_what_is_dropped_by_what_it_is() {
     assert_eq!(sh.notice.as_deref(), Some("vf-results 导入好了"));
     let page = &sh.vm()["page"];
     assert_eq!((page["trajectories"].as_u64(), page["rows"][0]["task"].as_str()), (Some(3), Some("7")));
+
+    // Another run's file of the same name does not replace it: its folder's name goes in front.
+    let other = d.join("run-b");
+    std::fs::create_dir(&other).unwrap();
+    jsonl(&other.join("vf-results.jsonl"), &vf_rows(2));
+    sh.open_dropped(&other.join("vf-results.jsonl"));
+    wait(&mut sh);
+    assert_eq!(sh.dataset.as_deref(), Some("run-b-vf-results"));
+    jsonl(&d.join("vf-results.jsonl"), &vf_rows(1));
+    sh.open_dropped(&d.join("vf-results.jsonl"));
+    wait(&mut sh);
+    sh.enter_datasets();
+    let names: Vec<(String, usize)> = sh.datasets.iter().map(|d| (d.name.clone(), d.trajectories)).collect();
+    assert_eq!(
+        names.iter().map(|(n, t)| (n.as_str(), *t)).collect::<Vec<_>>(),
+        [("run-b-vf-results", 2), ("vf-results", 3), ("vf-results-2", 1)]
+    );
+
+    // Over a box nothing opens underneath it.
+    sh.open_hub();
+    let before = sh.screen;
+    assert!(matches!(sh.open_dropped(&repo().join("fixtures/claude_code/basic.jsonl")), Kind::No(_)));
+    assert_eq!(sh.screen, before);
+    assert!(sh.notice.as_deref().unwrap().contains("先关掉上面的框"));
+    sh.hub_open = None;
 
     // A folder of sessions: added (to this config folder) and indexed; home lists them.
     let sessions = d.join("sessions/proj");

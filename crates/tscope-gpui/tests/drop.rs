@@ -74,6 +74,14 @@ fn what_is_dropped_on_the_window_opens_by_what_it_is(cx: &mut TestAppContext) {
     // A session: the reader. Back home.
     drop_on(cx, &repo().join("fixtures/claude_code/basic.jsonl"));
     assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Reader);
+    // Dropped on the reader, after a key: the app takes it (sniffed), not the reader alone.
+    fs::write(d.join("other.jsonl"), "{\"event\":\"x\"}\n").unwrap();
+    cx.simulate_keystrokes("j");
+    drop_on(cx, &d.join("other.jsonl"));
+    let reader = app.read_with(cx, |v, _| v.reader().cloned()).unwrap();
+    let (title, notice) = reader.read_with(cx, |r, _| (r.nav.model.title.clone(), r.notice().map(str::to_string)));
+    assert_eq!(title, "other.jsonl");
+    assert!(notice.is_some_and(|n| n.starts_with("未识别")));
     cx.simulate_keystrokes("backspace");
     cx.run_until_parked();
 
@@ -135,6 +143,19 @@ fn what_is_dropped_on_the_window_opens_by_what_it_is(cx: &mut TestAppContext) {
         app.read_with(cx, |v, _| (v.screen, v.job_state.sources.iter().any(|s| s.source.added), v.home.recent.len()));
     assert_eq!((screen, added, recent), (Screen::Home, true, 1));
 
+    // Over the 打开 HuggingFace 数据集 dialog nothing opens underneath it.
+    app.update_in(cx, |v, window, cx| {
+        v.enter_datasets(window, cx);
+        v.open_dialog(window, cx);
+    });
+    drop_on(cx, &repo().join("fixtures/claude_code/basic.jsonl"));
+    assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Datasets);
+    assert!(app.read_with(cx, |v, _| v.notice.clone()).is_some_and(|n| n.contains("先关掉上面的框")));
+    app.update_in(cx, |v, window, cx| {
+        v.opening = None;
+        v.enter_home(window, cx);
+    });
+
     // A drag that leaves the window again opens nothing, then or at a later click.
     let at = point(px(400.), px(300.));
     cx.simulate_event(FileDropEvent::Entered {
@@ -145,4 +166,19 @@ fn what_is_dropped_on_the_window_opens_by_what_it_is(cx: &mut TestAppContext) {
     cx.simulate_click(at, gpui::Modifiers::default());
     cx.run_until_parked();
     assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Home);
+}
+
+/// A reader in a window of its own (`tscope-gpui FILE`) takes a dropped session too, after keys.
+#[gpui::test]
+fn the_reader_window_opens_a_dropped_session(cx: &mut TestAppContext) {
+    use tscope_service::nav::ReaderNav;
+    cx.update(gpui_kit::init);
+    let first = repo().join("fixtures/claude_code/basic.jsonl");
+    let nav = ReaderNav::new(tscope_service::open(&first).unwrap(), false, 0);
+    let theme = Rc::new(Theme::load(&[]));
+    let (view, cx) = cx.add_window_view(|window, cx| tscope_gpui::ReaderView::new(nav, theme, Some(false), window, cx));
+    cx.simulate_keystrokes("2 j j");
+    let other = repo().join("fixtures/claude_code/rounds.jsonl");
+    drop_on(cx, &other);
+    assert_eq!(view.read_with(cx, |v, _| v.nav.traj.path.clone()), other.display().to_string());
 }

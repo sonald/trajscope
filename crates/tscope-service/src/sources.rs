@@ -143,6 +143,13 @@ pub fn add(config: &Path, dir: &Path) -> Result<Source> {
     let Some(harness) = detect(&dir) else {
         bail!("{} 里没有认得的会话文件（Claude Code、Codex、pi）", dir.display());
     };
+    add_as(config, &dir, harness)
+}
+
+/// Like [`add`], when which harness wrote the folder is known already (a dropped folder,
+/// sniffed): the folder is not walked again.
+pub fn add_as(config: &Path, dir: &Path, harness: Harness) -> Result<Source> {
+    let dir = fs::canonicalize(dir).with_context(|| format!("找不到 {}", dir.display()))?;
     let source = Source { harness, root: dir, added: true };
     let mut c = read_config(config);
     if !c.added.iter().any(|s| s.root == source.root) {

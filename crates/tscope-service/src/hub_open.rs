@@ -68,6 +68,7 @@ pub enum Work {
     Folder {
         job: u64,
         dir: PathBuf,
+        harness: tscope_model::Harness,
         data: PathBuf,
         config: PathBuf,
     },
@@ -151,10 +152,10 @@ impl Work {
                 })());
                 HubDone { job, name, what }
             }
-            Work::Folder { job, dir, data, config } => {
+            Work::Folder { job, dir, harness, data, config } => {
                 let name = dir.display().to_string();
                 let what = Done::Added((|| {
-                    let source = crate::sources::add(&config, &dir)?;
+                    let source = crate::sources::add_as(&config, &dir, harness)?;
                     let scan = crate::index::scan(&source);
                     let n = source.files().len();
                     let mut store = crate::index::open_store(&data)?;

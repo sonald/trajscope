@@ -81,23 +81,22 @@ pub fn first_row(path: &Path) -> Option<Value> {
         let mut rows = reader.get_row_iter(None).ok()?;
         return rows.next()?.ok().map(|r| r.to_json_value());
     }
-    if name.ends_with(".jsonl.zst") {
-        let mut first = None;
-        let _ = crate::datasets::read_rows(path).map(|r| first = r.into_iter().next());
-        return first;
+    let bytes = if name.ends_with(".jsonl.zst") {
+        // Only as much as the first lines need, decompressed.
+        let mut v = Vec::new();
+        let decoder = zstd::Decoder::new(std::fs::File::open(path).ok()?).ok()?;
+        let _ = decoder.take(HEAD).read_to_end(&mut v);
+        v
+    } else {
+        head(path)
+    };
+    let start = bytes.iter().position(|b| !b.is_ascii_whitespace())?;
+    if bytes[start] == b'[' {
+        // A list: its first item, when it ends within the head.
+        return serde_json::Deserializer::from_slice(&bytes[start + 1..]).into_iter::<Value>().next()?.ok();
     }
-    let bytes = head(path);
     let text = String::from_utf8_lossy(&bytes);
-    let t = text.trim_start();
-    if t.starts_with('[') {
-        // A list: its first item, when the whole file is small enough to read.
-        let size = std::fs::metadata(path).ok()?.len();
-        if size > 8 << 20 {
-            return None;
-        }
-        return crate::datasets::read_rows(path).ok()?.into_iter().next();
-    }
-    t.lines().find(|l| !l.trim().is_empty()).and_then(|l| serde_json::from_str(l).ok())
+    text.lines().find(|l| !l.trim().is_empty()).and_then(|l| serde_json::from_str(l).ok())
 }
 
 /// What `path` is. `config` has your mappings, recognised before the presets.
@@ -150,8 +149,81 @@ fn rows_or(path: &Path, config: Option<&Path>, otherwise: Kind) -> Kind {
     }
 }
 
+/// How much of a dropped folder is looked at: entries walked, session files read.
+const FOLDER_ENTRIES: usize = 5000;
+const FOLDER_FILES: usize = 40;
+
+/// Which harness wrote the sessions in a folder, from a bounded look (a folder as big as a
+/// home folder must not hold the app up): breadth first, hidden folders skipped, at most
+/// [`FOLDER_ENTRIES`] entries and [`FOLDER_FILES`] session-like files read (their heads).
+fn sessions_in(dir: &Path) -> Option<Harness> {
+    let mut queue = std::collections::VecDeque::from([(dir.to_path_buf(), 0u8)]);
+    let (mut seen, mut read) = (0usize, 0usize);
+    let mut counts = [(Harness::ClaudeCode, 0usize), (Harness::Codex, 0), (Harness::Pi, 0)];
+    'walk: while let Some((d, depth)) = queue.pop_front() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            seen += 1;
+            if seen > FOLDER_ENTRIES {
+                break 'walk;
+            }
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().into_owned();
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                if depth < 6 && !name.starts_with('.') {
+                    queue.push_back((p, depth + 1));
+                }
+                continue;
+            }
+            if !(name.ends_with(".jsonl") || name.ends_with(".jsonl.zst")) {
+                continue;
+            }
+            read += 1;
+            let h = if codex::is_rollout(&p) || codex::sniff(&head(&p)) {
+                Some(Harness::Codex)
+            } else if pi::is_session(&p) {
+                Some(Harness::Pi)
+            } else if claude_code::is_session_file(&p) {
+                Some(Harness::ClaudeCode)
+            } else {
+                None
+            };
+            if let Some(c) = counts.iter_mut().find(|c| Some(c.0) == h) {
+                c.1 += 1;
+            }
+            if read >= FOLDER_FILES {
+                break 'walk;
+            }
+        }
+    }
+    counts.into_iter().filter(|c| c.1 > 0).max_by_key(|c| c.1).map(|c| c.0)
+}
+
+/// The name a dropped dataset is imported under: the file's (or folder's) name; when a
+/// dataset has it already, with its folder's name in front (`run-a-results`), else numbered.
+/// Different runs write the same names (`results.jsonl`, `completions/`): one never replaces
+/// another.
+pub fn dropped_name(data: &Path, path: &Path) -> String {
+    let stem = |p: &Path| {
+        let n = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        n.split('.').next().filter(|s| !s.is_empty()).map(str::to_string)
+    };
+    let base = stem(path).unwrap_or_else(|| "dataset".into());
+    let taken: std::collections::HashSet<String> = crate::datasets::listed(data).into_iter().map(|d| d.name).collect();
+    if !taken.contains(&base) {
+        return base;
+    }
+    if let Some(parent) = path.parent().and_then(stem) {
+        let n = format!("{parent}-{base}");
+        if !taken.contains(&n) {
+            return n;
+        }
+    }
+    (2..).map(|i| format!("{base}-{i}")).find(|n| !taken.contains(n)).unwrap_or(base)
+}
+
 fn folder(dir: &Path, config: Option<&Path>) -> Kind {
-    if let Some(h) = crate::sources::detect(dir) {
+    if let Some(h) = sessions_in(dir) {
         return Kind::Folder(h);
     }
     let files: Vec<PathBuf> = crate::datasets::files_in(dir).unwrap_or_default();
@@ -165,6 +237,29 @@ fn folder(dir: &Path, config: Option<&Path>) -> Kind {
 /// the quotes or backslashes a shell would need, or a `file://` URL. None: not a path.
 pub fn pasted_path(text: &str) -> Option<PathBuf> {
     let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    // Several files on one line (`'/a' '/b'`, `/a\ b /c`): the first.
+    let line = if line.starts_with(['\'', '"']) {
+        let q = &line[..1];
+        line[1..].find(q).map_or(line, |end| &line[..end + 2])
+    } else if std::path::Path::new(line).exists() || line.starts_with("file://") {
+        line
+    } else {
+        let mut end = line.len();
+        let mut esc = false;
+        for (i, c) in line.char_indices() {
+            match c {
+                _ if esc => esc = false,
+                '\\' => esc = true,
+                ' ' => {
+                    end = i;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        &line[..end]
+    };
+    let line = line.split_whitespace().next().filter(|_| line.starts_with("file://")).unwrap_or(line);
     let quoted =
         [('\'', '\''), ('"', '"')].iter().find_map(|&(a, b)| line.strip_prefix(a).and_then(|l| l.strip_suffix(b)));
     let path = if let Some(inner) = quoted {

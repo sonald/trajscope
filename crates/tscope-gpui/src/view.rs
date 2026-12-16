@@ -54,6 +54,8 @@ pub struct ReaderView {
     scrolls: Vec<ListOffset>,
     /// A message at the top of the window, e.g. a dropped file that could not be read.
     notice: Option<String>,
+    /// Files being dragged over the window.
+    dragged: Option<ExternalPaths>,
     /// The open file, watched for growth (01 LV-2), and the task that looks at it.
     follower: Option<Follower>,
     poll_task: Option<Task<()>>,
@@ -230,6 +232,7 @@ impl ReaderView {
             depth: 0,
             scrolls: Vec::new(),
             notice: None,
+            dragged: None,
             follower: None,
             poll_task: None,
             replay_task: None,
@@ -2218,101 +2221,105 @@ impl Render for ReaderView {
         if let Some(a) = panel {
             body = body.child(a);
         }
-        div()
-            .id("reader")
-            .key_context("Reader")
-            .track_focus(&self.focus)
-            // While the search box has focus, Esc is the reader's (clear the search) before the
-            // box sees it; every other key goes to the box, so typing j or n types j or n.
-            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                // Whether the box has the keys is where focus is (a click can move it too).
-                this.nav.searching = this.search.read(cx).focus_handle(cx).is_focused(window);
-                if this.nav.searching && key_name(&ev.keystroke).as_deref() == Some("escape") {
-                    this.end_search("escape", window, cx);
-                    cx.stop_propagation();
-                }
-                // The note box: Esc drops the edit.
-                if this.note_focused(window, cx) && key_name(&ev.keystroke).as_deref() == Some("escape") {
-                    this.end_note("escape", window, cx);
-                    cx.stop_propagation();
-                }
-                // The ask box likewise: Esc closes the panel, the rest is typed.
-                if this.ask_focused(window, cx) && key_name(&ev.keystroke).as_deref() == Some("escape") {
-                    this.close_ask(window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                if this.nav.searching || this.ask_focused(window, cx) || this.note_focused(window, cx) {
-                    return;
-                }
-                if let Some(k) = key_name(&ev.keystroke)
-                    && this.nav.is_back_key(&k)
-                    && !this.nav.can_go_back()
-                    && this.nav.depth() == 0
-                    && let Some(back) = this.on_back.clone()
-                {
-                    cx.stop_propagation();
-                    back(window, cx);
-                    return;
-                }
-                if let Some(k) = key_name(&ev.keystroke)
-                    && this.press(&k, cx)
-                {
-                    cx.stop_propagation();
-                    if this.nav.searching {
-                        this.start_search(window, cx);
-                    }
-                    if this.nav.ask_typing() {
-                        this.start_ask(window, cx);
-                    }
-                    if this.nav.note_typing() {
-                        this.start_note(window, cx);
-                    }
-                }
-            }))
-            .size_full()
-            .relative()
-            .flex()
-            .flex_col()
-            .bg(p.bg)
-            .text_color(p.ink)
-            .font_family(t.sans.clone())
-            .text_size(px(t.body))
-            .line_height(relative(1.6))
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+        crate::drop::drop_target(
+            div(),
+            cx,
+            |v| &mut v.dragged,
+            |v, paths, window, cx| {
                 if let Some(path) = paths.paths().first() {
-                    this.open_path(&path.clone(), window, cx);
+                    v.open_path(&path.clone(), window, cx);
                 }
-            }))
-            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(p.sel))
-            .child(self.top_bar(p, cx))
-            .children(self.note_band(p))
-            .children(self.nav.marked.clone().filter(|_| self.notice.is_none()).map(|m| {
-                div()
-                    .flex_none()
-                    .px(px(20.))
-                    .py(px(8.))
-                    .bg(p.card)
-                    .border_b_1()
-                    .border_color(p.line)
-                    .text_color(p.accent)
-                    .child(m)
-            }))
-            .children(self.notice.clone().map(|n| {
-                div()
-                    .flex_none()
-                    .px(px(20.))
-                    .py(px(8.))
-                    .bg(p.card)
-                    .border_b_1()
-                    .border_color(p.line)
-                    .text_color(p.bad)
-                    .child(n)
-            }))
-            .child(body)
-            .when(self.nav.help, |d| d.child(self.help(p)))
-            .children(self.send_box(p, cx))
+            },
+        )
+        .id("reader")
+        .key_context("Reader")
+        .track_focus(&self.focus)
+        // While the search box has focus, Esc is the reader's (clear the search) before the
+        // box sees it; every other key goes to the box, so typing j or n types j or n.
+        .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+            // Whether the box has the keys is where focus is (a click can move it too).
+            this.nav.searching = this.search.read(cx).focus_handle(cx).is_focused(window);
+            if this.nav.searching && key_name(&ev.keystroke).as_deref() == Some("escape") {
+                this.end_search("escape", window, cx);
+                cx.stop_propagation();
+            }
+            // The note box: Esc drops the edit.
+            if this.note_focused(window, cx) && key_name(&ev.keystroke).as_deref() == Some("escape") {
+                this.end_note("escape", window, cx);
+                cx.stop_propagation();
+            }
+            // The ask box likewise: Esc closes the panel, the rest is typed.
+            if this.ask_focused(window, cx) && key_name(&ev.keystroke).as_deref() == Some("escape") {
+                this.close_ask(window, cx);
+                cx.stop_propagation();
+            }
+        }))
+        .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+            if this.nav.searching || this.ask_focused(window, cx) || this.note_focused(window, cx) {
+                return;
+            }
+            if let Some(k) = key_name(&ev.keystroke)
+                && this.nav.is_back_key(&k)
+                && !this.nav.can_go_back()
+                && this.nav.depth() == 0
+                && let Some(back) = this.on_back.clone()
+            {
+                cx.stop_propagation();
+                back(window, cx);
+                return;
+            }
+            if let Some(k) = key_name(&ev.keystroke)
+                && this.press(&k, cx)
+            {
+                cx.stop_propagation();
+                if this.nav.searching {
+                    this.start_search(window, cx);
+                }
+                if this.nav.ask_typing() {
+                    this.start_ask(window, cx);
+                }
+                if this.nav.note_typing() {
+                    this.start_note(window, cx);
+                }
+            }
+        }))
+        .size_full()
+        .relative()
+        .flex()
+        .flex_col()
+        .bg(p.bg)
+        .text_color(p.ink)
+        .font_family(t.sans.clone())
+        .text_size(px(t.body))
+        .line_height(relative(1.6))
+        .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(p.sel))
+        .child(self.top_bar(p, cx))
+        .children(self.note_band(p))
+        .children(self.nav.marked.clone().filter(|_| self.notice.is_none()).map(|m| {
+            div()
+                .flex_none()
+                .px(px(20.))
+                .py(px(8.))
+                .bg(p.card)
+                .border_b_1()
+                .border_color(p.line)
+                .text_color(p.accent)
+                .child(m)
+        }))
+        .children(self.notice.clone().map(|n| {
+            div()
+                .flex_none()
+                .px(px(20.))
+                .py(px(8.))
+                .bg(p.card)
+                .border_b_1()
+                .border_color(p.line)
+                .text_color(p.bad)
+                .child(n)
+        }))
+        .child(body)
+        .when(self.nav.help, |d| d.child(self.help(p)))
+        .children(self.send_box(p, cx))
     }
 }
 
