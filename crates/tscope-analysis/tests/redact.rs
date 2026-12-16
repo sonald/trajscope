@@ -171,3 +171,53 @@ fn json_values() {
     let kinds: Vec<_> = r.changes().iter().map(|c| c.kind).collect();
     assert!(kinds.contains(&Kind::User) && kinds.contains(&Kind::Email) && kinds.contains(&Kind::Account));
 }
+
+/// A secret may hold a `/` (base64): only values that look like paths or URLs are let go.
+#[test]
+fn secrets_with_a_slash() {
+    let mut r = Redactor::new([]);
+    let line = "aws_secret_access_key=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+    let mut v = json!({"aws_secret_access_key": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"});
+    r.json(&mut v, "a");
+    assert_eq!(v["aws_secret_access_key"], "[REDACTED_NAMED_SECRET_1]");
+    assert!(!r.text(line, "b").contains("wJalr"), "{line}");
+    let mut v = json!({"token_path": "/run/secrets/x9Kd2", "secret_url": "https://h.io/a9Zk3x"});
+    let before = v.clone();
+    Redactor::new([]).json(&mut v, "c");
+    assert_eq!(v, before);
+}
+
+/// As text: the same strings change as with [`Redactor::json`], and nothing else does: key
+/// order, spacing and escapes stay.
+#[test]
+fn json_text_keeps_the_rest() {
+    let key = noise(24, 41);
+    let doc = format!(
+        r#"{{"z":1, "cwd" : "/home/alice/w","apiKey":"{key}","list":["a\"b", {{"accountUuid":"0b0e0000-0000-4000-8000-00000000abcd"}}],"/home/alice/k":{{"lines":3}},"esc":"\u00e9 \n"}}"#
+    );
+    let mut r = Redactor::new([]);
+    let out = r.json_text(&doc, "x").unwrap();
+    assert!(out.starts_with(r#"{"z":1, "cwd" : "/home/user1/w","apiKey":"[REDACTED_NAMED_SECRET_1]","list":["a\"b", {"accountUuid":"[REDACTED_ACCOUNT_1]"}],"/home/user1/k""#), "{out}");
+    assert!(out.ends_with(r#""esc":"\u00e9 \n"}"#), "{out}");
+    let mut v: serde_json::Value = serde_json::from_str(&doc).unwrap();
+    let mut r2 = Redactor::new([]);
+    r2.json(&mut v, "x");
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&out).unwrap(), v);
+    let rules = |r: &Redactor| {
+        // Not `field`: the first place a value is met depends on the order keys are gone over.
+        let mut x: Vec<_> = r.changes().iter().map(|c| (c.rule, c.count)).collect();
+        x.sort();
+        x
+    };
+    assert_eq!(rules(&r), rules(&r2));
+    assert!(Redactor::new([]).json_text("not json", "x").is_none());
+    assert!(Redactor::new([]).json_text(r#"{"a":"#, "x").is_none());
+}
+
+#[test]
+fn fields_shown_only_when_names() {
+    use tscope_analysis::redact::shown_field;
+    assert_eq!(shown_field("apiKey"), "apiKey");
+    assert_eq!(shown_field("/home/user1/k"), "（键）");
+    assert_eq!(shown_field("a b"), "（键）");
+}

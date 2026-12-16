@@ -36,8 +36,7 @@ use sha2::{Digest, Sha256};
 pub const VERSION: u32 = 1;
 
 /// What the rules do not find: said wherever redaction is offered.
-pub const NOT_COVERED: &str =
-    "不会找出：正文里的人名、公司名、内部主机名和 IP 地址，以及没有固定格式、又没写在“密钥”“密码”一类名字后面的密钥。";
+pub const NOT_COVERED: &str = "不会找出：正文里的人名、公司名、内部主机名和 IP 地址；没有固定格式、又没写在“密钥”“密码”一类名字后面的密钥；写在这类名字后面、但不带数字的密码（如 correct-horse-staple）。";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -136,7 +135,7 @@ static SHAPES: LazyLock<Vec<(&'static str, Regex, usize)>> = LazyLock::new(|| {
 
 /// JSON keys whose string value is a secret, whatever it looks like (if random enough).
 static SECRET_KEY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(?:.*(?:api[_-]?key|secret|passw(?:or)?d|passwd|private[_-]?key|credentials?)|(?:access|auth|refresh|id|session|bearer)[_-]?token|token|apikey)$").unwrap()
+    Regex::new(r"(?i)^(?:.*(?:api[_-]?key|secret|secret[_-]?(?:access[_-]?)?key|passw(?:or)?d|passwd|private[_-]?key|credentials?)|(?:access|auth|refresh|id|session|bearer)[_-]?token|token|apikey)$").unwrap()
 });
 
 /// JSON keys whose value is an account id.
@@ -238,7 +237,16 @@ fn looks_secret(v: &str) -> bool {
     .filter(|b| **b)
     .count();
     let has_digit = v.chars().any(|c| c.is_ascii_digit());
-    classes >= 2 && has_digit && entropy(v) >= 3.0 && !v.contains('/') && !v.contains("()")
+    // A path is not a secret; base64 with a / in it may be.
+    let path = v.starts_with('/') || v.starts_with("./") || v.starts_with('~') || v.contains("://");
+    classes >= 2 && has_digit && entropy(v) >= 3.0 && !path && !v.contains("()")
+}
+
+/// A JSON key as it may be shown: a key can be a file path or a value, so only names that look
+/// like identifiers are shown.
+pub fn shown_field(f: &str) -> &str {
+    static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z_][A-Za-z0-9_.-]{0,40}$").unwrap());
+    if NAME.is_match(f) { f } else { "（键）" }
 }
 
 /// What may be shown of a value: its first characters, then how long it was.
@@ -479,6 +487,64 @@ impl Redactor {
             return self.note("named_secret", s, at).unwrap_or_else(|| s.to_string());
         }
         self.text(s, at)
+    }
+
+    /// A JSON document as text, gone over without parsing it into a value: each string literal
+    /// (keys too) is decoded, gone over as [`Redactor::json`] would, and written back; every other
+    /// byte, the order of keys and the spacing stay as they were. None when it is not JSON.
+    pub fn json_text(&mut self, doc: &str, at: &str) -> Option<String> {
+        serde_json::from_str::<serde::de::IgnoredAny>(doc).ok()?;
+        let b = doc.as_bytes();
+        let mut out = String::with_capacity(doc.len());
+        // Per open container: is it an object, and the key last seen in it.
+        let mut stack: Vec<(bool, Option<String>)> = Vec::new();
+        let mut i = 0;
+        let mut last = 0;
+        while i < b.len() {
+            match b[i] {
+                b'{' => stack.push((true, None)),
+                b'[' => stack.push((false, None)),
+                b'}' | b']' => {
+                    stack.pop();
+                }
+                b'"' => {
+                    let start = i;
+                    i += 1;
+                    while i < b.len() && b[i] != b'"' {
+                        i += if b[i] == b'\\' { 2 } else { 1 };
+                    }
+                    let end = i + 1;
+                    let lit = &doc[start..end];
+                    let s: String = serde_json::from_str(lit).ok()?;
+                    let in_object = stack.last().is_some_and(|c| c.0);
+                    let is_key = in_object && doc[end..].trim_start().starts_with(':');
+                    // The key that names this string: for a value, the nearest object's current
+                    // key; for a key, the key its object sits under.
+                    let skip = usize::from(is_key);
+                    let key = stack.iter().rev().skip(skip).find(|c| c.0).and_then(|c| c.1.clone());
+                    let outer = std::mem::replace(&mut self.field, key.clone());
+                    let new = match (&key, is_key) {
+                        (Some(k), false) => self.keyed(k, &s, at),
+                        _ => self.text(&s, at),
+                    };
+                    self.field = outer;
+                    if is_key && let Some(top) = stack.last_mut() {
+                        top.1 = Some(s.clone());
+                    }
+                    if new != s {
+                        out.push_str(&doc[last..start]);
+                        out.push_str(&serde_json::to_string(&new).ok()?);
+                        last = end;
+                    }
+                    i = end;
+                    continue;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        out.push_str(&doc[last..]);
+        Some(out)
     }
 
     /// A JSON value, in place: every string, object keys included.

@@ -1028,7 +1028,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Redact { file, out, skip, counts } => {
-            let (lines, changes) = tscope_service::redact::file(&file, &skip)?;
+            let (body, changes) = tscope_service::redact::file(&file, &skip)?;
             if counts {
                 print!("{}", tscope_service::redact::counts(&changes));
             } else {
@@ -1040,8 +1040,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 if out.exists() && same(&out, &file) {
                     anyhow::bail!("不写回读的那个文件：换一个 --out");
                 }
-                let mut body = lines.join("\n");
-                body.push('\n');
                 std::fs::write(&out, body).with_context(|| format!("写不了 {}", out.display()))?;
                 println!("写好了 {}", out.display());
             }
