@@ -36,7 +36,7 @@ use sha2::{Digest, Sha256};
 pub const VERSION: u32 = 1;
 
 /// What the rules do not find: said wherever redaction is offered.
-pub const NOT_COVERED: &str = "不会找出：正文里的人名、公司名、内部主机名和 IP 地址；没有固定格式、又没写在“密钥”“密码”一类名字后面的密钥；写在这类名字后面、但不带数字的密码（如 correct-horse-staple）。";
+pub const NOT_COVERED: &str = "不会找出：正文里的人名（在 home 路径里出现过的用户名除外）、公司名、内部主机名和 IP 地址；没有固定格式、又没写在“密钥”“密码”一类名字后面的密钥；写在这类名字后面、但不带数字的密码（如 correct-horse-staple）。";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -290,6 +290,8 @@ struct Found {
     rule: &'static str,
     start: usize,
     end: usize,
+    /// The value to note instead of the text found (a known user name, as first seen).
+    canon: Option<String>,
 }
 
 /// Goes over everything one export writes; see the module.
@@ -322,7 +324,7 @@ impl Redactor {
 
     /// Everything found so far, in the order first found.
     pub fn changes(&self) -> Vec<Change> {
-        self.order.iter().map(|id| self.changes[id].clone()).collect()
+        self.order.iter().map(|id| &self.changes[id]).filter(|c| c.count > 0).cloned().collect()
     }
 
     /// The placeholder for this value (the same each time), and whether it is skipped.
@@ -404,24 +406,25 @@ impl Redactor {
                     _ => true,
                 };
                 if keep {
-                    found.push(Found { rule, start: m.start(), end: m.end() });
+                    found.push(Found { rule, start: m.start(), end: m.end(), canon: None });
                 }
             }
         }
-        // A user name found before, in Claude Code's folder names: -home-<name>-…
-        for (name, _) in &self.users {
-            for prefix in ["-home-", "-Users-"] {
-                let pat = format!("{prefix}{name}");
-                let mut from = 0;
-                while let Some(i) = s[from..].find(&pat) {
-                    let start = from + i + prefix.len();
-                    let end = start + name.len();
-                    let boundary = s[end..].chars().next().is_none_or(|c| c == '-' || c == '/' || !c.is_alphanumeric());
-                    if boundary {
-                        found.push(Found { rule: "home_user", start, end });
-                    }
-                    from = end;
+        // A user name found before in a home path, wherever it stands as a word: in Claude
+        // Code's folder names (-home-<name>-…), and in text ("alice 的分支", "Alice"). Short
+        // names only in paths: too many words are two letters long.
+        let lower = s.to_ascii_lowercase();
+        let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        for (known, _) in self.users.iter().filter(|(n, _)| n.len() >= 3) {
+            let name = known.to_ascii_lowercase();
+            let mut from = 0;
+            while let Some(i) = lower[from..].find(&name) {
+                let start = from + i;
+                let end = start + name.len();
+                if !word(s[..start].chars().next_back()) && !word(s[end..].chars().next()) {
+                    found.push(Found { rule: "home_user", start, end, canon: Some(known.clone()) });
                 }
+                from = end;
             }
         }
         // Where two overlap, the rule listed first wins (secrets before e-mail addresses: a
@@ -439,17 +442,17 @@ impl Redactor {
         kept
     }
 
-    /// One string, found at `at` (a place name for the preview: "第 12 步的输入" …).
-    pub fn text(&mut self, s: &str, at: &str) -> String {
-        // Home paths first, so that the user names they show are known for the folder names in
-        // the same string.
+    /// Learn the user names in home paths in `s` without changing anything: an export goes over
+    /// everything it will write with this first, so that a name met as a word before its home
+    /// path is replaced too. A name learned but never met is not listed.
+    pub fn learn(&mut self, s: &str, at: &str) {
         for f in self.find(s) {
-            if f.rule == "home_user" {
+            if f.rule == "home_user" && f.canon.is_none() {
                 let v = &s[f.start..f.end];
                 if !self.users.iter().any(|(u, _)| u == v) {
                     let id = id_of("home_user", v);
                     if !self.changes.contains_key(&id) {
-                        // Registered with a count of 0; the pass below counts it.
+                        // Registered with a count of 0; finding it later counts it.
                         self.note("home_user", v, at);
                         if let Some(c) = self.changes.get_mut(&id) {
                             c.count -= 1;
@@ -458,6 +461,13 @@ impl Redactor {
                 }
             }
         }
+    }
+
+    /// One string, found at `at` (a place name for the preview: "第 12 步的输入" …).
+    pub fn text(&mut self, s: &str, at: &str) -> String {
+        // Home paths first, so that the user names they show are known for the rest of the
+        // same string.
+        self.learn(s, at);
         let found = self.find(s);
         if found.is_empty() {
             return s.to_string();
@@ -467,7 +477,7 @@ impl Redactor {
         for f in found {
             let v = &s[f.start..f.end];
             out.push_str(&s[last..f.start]);
-            match self.note(f.rule, v, at) {
+            match self.note(f.rule, f.canon.as_deref().unwrap_or(v), at) {
                 Some(p) => out.push_str(&p),
                 None => out.push_str(v),
             }

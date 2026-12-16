@@ -15,6 +15,8 @@
 
 pub mod tql;
 
+pub use duckdb;
+
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 

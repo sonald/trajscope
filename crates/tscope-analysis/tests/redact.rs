@@ -221,3 +221,29 @@ fn fields_shown_only_when_names() {
     assert_eq!(shown_field("/home/user1/k"), "（键）");
     assert_eq!(shown_field("a b"), "（键）");
 }
+
+/// A user name once seen in a home path is replaced wherever it stands as a word.
+#[test]
+fn a_known_user_name_in_text() {
+    let mut r = Redactor::new([]);
+    assert_eq!(r.text("cd /home/alice/w", "a"), "cd /home/user1/w");
+    assert_eq!(r.text("推送 alice 的分支，Alice 说的", "b"), "推送 user1 的分支，user1 说的");
+    assert_eq!(r.text("malice alice_x alice2", "c"), "malice alice_x alice2");
+    // Two letters: only in paths.
+    let mut r = Redactor::new([]);
+    r.text("/home/jo/w", "a");
+    assert_eq!(r.text("jo said", "b"), "jo said");
+}
+
+/// Learned first, a name is replaced before its home path is met; a name learned but never
+/// met is not listed.
+#[test]
+fn learned_before_met() {
+    let mut r = Redactor::new([]);
+    r.learn("cwd /home/alice/w", "a");
+    r.learn("cwd /home/bob/w", "a");
+    assert_eq!(r.text("alice 说", "b"), "user1 说");
+    let c = r.changes();
+    assert_eq!(c.len(), 1);
+    assert_eq!((c[0].placeholder.as_str(), c[0].count), ("user1", 1));
+}

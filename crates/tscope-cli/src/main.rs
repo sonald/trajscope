@@ -176,6 +176,27 @@ enum Cmd {
         #[arg(long)]
         counts: bool,
     },
+    /// Export a TQL query's result: the table as Parquet or CSV, or the trajectories it names as
+    /// TSM JSONL or STS-Format files. Redacted unless --no-redact; --dry-run lists what would be
+    /// changed and writes nothing.
+    Export {
+        tql: String,
+        /// parquet, csv, tsm (JSONL, one trajectory a line) or sts (a folder, one file each).
+        #[arg(long)]
+        format: String,
+        /// The file (the folder, for sts) to write; must not exist yet.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Change ids from the dry run not to make, comma-separated.
+        #[arg(long, value_delimiter = ',')]
+        skip: Vec<String>,
+        #[arg(long)]
+        no_redact: bool,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        data: Option<PathBuf>,
+    },
     /// Counts over the whole index (sessions, turns, tools, tokens, cost, this week).
     Stats {
         /// The 统计 page instead: week or month, by project and day, costliest sessions.
@@ -1099,6 +1120,28 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let q = tscope_query::Query::open(&store)?;
             let t = q.table(&sql)?;
             print!("{}", if tsv { tsv_text(&t) } else { table_text(&t) });
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Export { tql, format, out, skip, no_redact, dry_run, data } => {
+            use tscope_service::export::{Format, Options, check_out, describe, export, protected_dirs};
+            let f = Format::parse(&format).context("--format 只认 parquet、csv、tsm、sts")?;
+            let data = data.or_else(tscope_service::index::default_root).context("找不到索引的目录，用 --data 指定")?;
+            let out = match (out, dry_run) {
+                (_, true) => None,
+                (Some(o), false) => {
+                    check_out(&o, &protected_dirs(&data))?;
+                    Some(o)
+                }
+                (None, false) => anyhow::bail!("给 --out，或者先用 --dry-run 看看会导出什么"),
+            };
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
+            let sql = tscope_query::tql::compile(&tql, now)?;
+            let store = tscope_service::index::open_store_reader(&data)
+                .with_context(|| format!("{} 里没有能用的索引，先运行 tscope index", data.display()))?;
+            let q = tscope_query::Query::open(&store)?;
+            let opts = Options { redact: !no_redact, skip };
+            let o = export(&q, &sql, f, out.as_deref(), &opts)?;
+            print!("{}", describe(&o, f, opts.redact));
             Ok(ExitCode::SUCCESS)
         }
         Cmd::SegCounts { paths } => {

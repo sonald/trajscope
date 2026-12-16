@@ -7,6 +7,7 @@ pub mod compare;
 pub mod datasets;
 pub mod detail;
 pub mod dump;
+pub mod export;
 pub mod filter;
 pub mod find;
 pub mod flags;

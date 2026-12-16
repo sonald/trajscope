@@ -13,6 +13,9 @@ pub fn file(path: &Path, skip: &[String]) -> Result<(String, Vec<Change>)> {
     let bytes = std::fs::read(path).with_context(|| format!("读不了 {}", path.display()))?;
     let text = String::from_utf8_lossy(&bytes);
     let mut r = Redactor::new(skip.iter().cloned());
+    for (i, line) in text.lines().enumerate() {
+        r.learn(line, &format!("第 {} 行", i + 1));
+    }
     let mut out = String::with_capacity(text.len());
     for (i, piece) in text.split_inclusive('\n').enumerate() {
         let body = piece.trim_end_matches(['\n', '\r']);
