@@ -1,7 +1,7 @@
 // The terminal app (05 M4-2/M4-3): it keeps nothing of its own but the view model the core
 // last sent and, in the reader, the rows on screen. Keys and typed text go to the core; each
 // answer is drawn.
-import { type AppOptions, type Frame, type Key } from "tui"
+import { type AppOptions, type ColorDepth, colorDepthOf, type Frame, type Key } from "tui"
 import { draw } from "./pages.ts"
 import type { Backend, Json } from "./rpc.ts"
 
@@ -15,6 +15,8 @@ export interface Ui {
   /** Rows the reader's body had when last drawn. */
   height: number
   error?: string
+  /** How many colours the terminal shows: a theme is used at 256 and true colour only. */
+  colors: ColorDepth
 }
 
 /** A key as the core names it: `j`, `G`, `enter`, `shift+tab`. */
@@ -41,8 +43,8 @@ function typing(vm: Json): boolean {
 /** How often the state is asked for while the core is waiting on a model. */
 const POLL_MS = 250
 
-export function createApp(core: Backend, redraw: () => void = () => {}) {
-  const ui: Ui = { vm: null, offset: 0, rows: [], total: 0, height: 20 }
+export function createApp(core: Backend, redraw: () => void = () => {}, colors: ColorDepth = colorDepthOf(process.env)) {
+  const ui: Ui = { vm: null, offset: 0, rows: [], total: 0, height: 20, colors }
   let queue: Promise<void> = Promise.resolve()
   let pending = 0
 

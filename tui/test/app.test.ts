@@ -8,7 +8,7 @@ import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, before, test } from "node:test"
-import { createKeyReader, createTestApp } from "tui"
+import { type ColorDepth, createKeyReader, createRenderer, createTestApp } from "tui"
 import { createApp, keyName } from "../src/app.ts"
 import { Rpc } from "../src/rpc.ts"
 
@@ -54,7 +54,9 @@ let open: { core: Rpc; t: ReturnType<typeof createTestApp>; idle: () => Promise<
 after(() => open.forEach((o) => o.core.close()))
 
 // Settings come from a folder of the test's own (none there: no model), never the user's.
-async function start(opts: { config?: string; env?: NodeJS.ProcessEnv; data?: string } = {}) {
+async function start(
+  opts: { config?: string; env?: NodeJS.ProcessEnv; data?: string; colors?: ColorDepth; background?: string } = {},
+) {
   const config = opts.config ?? join(dir, "config")
   const core = new Rpc(bin, ["--data", opts.data ?? index, "--utc-offset", "+00:00", "--config", config], opts.env)
   let t: ReturnType<typeof createTestApp>
@@ -62,14 +64,15 @@ async function start(opts: { config?: string; env?: NodeJS.ProcessEnv; data?: st
     t?.frame.redraw()
     t?.settle()
   }
-  const made = createApp(core, draw)
-  t = createTestApp({ ...made.app, columns: 120, rows: 40 })
+  const made = createApp(core, draw, opts.colors ?? "truecolor")
+  t = createTestApp({ ...made.app, columns: 120, rows: 40, background: opts.background })
   const o = { core: { close: () => (made.stop(), core.close()) } as Rpc, t, idle: made.idle }
   open.push(o)
   await made.idle()
   draw()
   return {
     ui: made.ui,
+    t,
     screen: () => t.screen().join("\n"),
     press: async (...keys: string[]) => {
       for (const k of keys) {
@@ -399,6 +402,105 @@ test("打开 HuggingFace 数据集: o on 数据集, the first rows, 改映射, s
   } finally {
     server.close()
   }
+})
+
+// The colours a 256-colour terminal shows for an index (as tui's renderer has them).
+function rgbOf256(i: number): number {
+  const basic = [0x000000, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0xc0c0c0, 0x808080, 0xff0000, 0x00ff00, 0xffff00, 0x0000ff, 0xff00ff, 0x00ffff, 0xffffff]
+  if (i < 16) return basic[i]
+  if (i >= 232) return 0x010101 * (8 + (i - 232) * 10)
+  const cube = [0, 95, 135, 175, 215, 255]
+  const v = i - 16
+  return (cube[Math.floor(v / 36)] << 16) | (cube[Math.floor(v / 6) % 6] << 8) | cube[v % 6]
+}
+function contrast(a: number, b: number): number {
+  const lum = (c: number) =>
+    [16, 8, 0]
+      .map((s) => ((c >> s) & 0xff) / 255)
+      .map((x) => (x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4))
+      .reduce((acc, x, k) => acc + x * [0.2126, 0.7152, 0.0722][k], 0)
+  const [x, y] = [lum(a), lum(b)]
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05)
+}
+
+/** Each character's text and background colour as a 256-colour terminal gets them: the frame
+ *  written by tui's renderer at 256 colours, its SGR codes followed. */
+function at256(t: ReturnType<typeof createTestApp>): { fg: number; bg: number; ch: string }[] {
+  const out = new TextDecoder().decode(createRenderer(t.frame.styles, { colors: "256" }).render(t.frame.cells))
+  const seen: { fg: number; bg: number; ch: string }[] = []
+  let fg = -1
+  let bg = -1
+  for (const m of out.matchAll(/\x1b\[([0-9;]*)m|\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|([^\x1b])/g)) {
+    if (m[1] !== undefined) {
+      const p = m[1].split(";").map(Number)
+      for (let i = 0; i < p.length; i++) {
+        if (p[i] === 0) [fg, bg] = [-1, -1]
+        else if (p[i] === 38 && p[i + 1] === 5) (fg = p[i + 2]), (i += 2)
+        else if (p[i] === 48 && p[i + 1] === 5) (bg = p[i + 2]), (i += 2)
+        else if (p[i] === 39) fg = -1
+        else if (p[i] === 49) bg = -1
+      }
+    } else if (m[2] !== undefined && m[2].trim()) seen.push({ fg, bg, ch: m[2] })
+  }
+  return seen
+}
+
+test("主题: at 256 colours and true colour the chosen theme's background is painted and every character reads; at 16 the terminal's own colours", async () => {
+  for (const name of ["浅色", "dark", "high-contrast"]) {
+    const env = { ...process.env, TSCOPE_THEME: name }
+    const a = await start({ env, colors: "256" })
+    await a.press("d")
+    const theme = a.ui.vm.theme
+    assert.ok(theme?.colors, name)
+    // Everywhere the theme's background, but the cursor's row, which is the selection's.
+    const bgs = new Set<string>()
+    for (let y = 0; y < 40; y++) for (let x = 0; x < 120; x += 7) bgs.add(String(a.t.cell(x, y).bg).toLowerCase())
+    const [bg, sel] = [theme.colors.bg.toLowerCase(), theme.colors.sel.toLowerCase()]
+    assert.ok(bgs.has(bg) && bgs.has(sel), `${name}: ${[...bgs]}`)
+    assert.ok([...bgs].every((b) => b === bg || b === sel), `${name}: ${[...bgs]}`)
+    const cells = at256(a.t)
+    assert.ok(cells.length > 50, `${name}: ${cells.length}`)
+    for (const c of cells) {
+      assert.ok(c.fg >= 0 && c.bg >= 0, `${name}: ${JSON.stringify(c)} drawn in the terminal's own colour`)
+      const r = contrast(rgbOf256(c.fg), rgbOf256(c.bg))
+      assert.ok(r >= 4.5, `${name}: "${c.ch}" ${c.fg} on ${c.bg} contrast ${r.toFixed(2)}`)
+    }
+    const tc = await start({ env, colors: "truecolor" })
+    await tc.press("d")
+    assert.equal(String(tc.t.cell(0, 39).bg).toLowerCase(), bg)
+  }
+  // 16 colours: the theme is not used, the terminal's own colours are.
+  const a = await start({ env: { ...process.env, TSCOPE_THEME: "dark" }, colors: "16" })
+  assert.equal(a.t.cell(0, 39).bg, "default")
+  assert.equal(a.t.cell(a.t.find("TrajScope")!.x, 0).fg, "default")
+  // None chosen, and the terminal doesn't say its background: the terminal's own colours.
+  const env = { ...process.env }
+  delete env.TSCOPE_THEME
+  const n = await start({ env, colors: "truecolor" })
+  assert.equal(n.ui.vm.theme.follow, true)
+  assert.equal(n.t.cell(0, 39).bg, "default")
+  const title = (a: Awaited<ReturnType<typeof start>>) => String(a.t.cell(a.t.find("TrajScope")!.x, 0).fg).toLowerCase()
+  assert.equal(title(n), "default")
+  // It says: the built-in light or dark set by it, on its own background (nothing painted).
+  const light = n.ui.vm.theme.light
+  const dark = n.ui.vm.theme.dark
+  for (const [bg, set] of [["#ffffff", light], ["#1e1e1e", dark]] as const) {
+    for (const colors of ["truecolor", "256"] as const) {
+      const f = await start({ env, colors, background: bg })
+      assert.equal(title(f), set.ink.toLowerCase(), `${bg} ${colors}`)
+      assert.equal(f.t.cell(0, 39).bg, "default", "the terminal's background is left as it is")
+      for (const c of at256(f.t).filter(() => colors === "256")) {
+        if (c.fg < 0) continue
+        assert.ok(contrast(rgbOf256(c.fg), c.bg < 0 ? parseInt(bg.slice(1), 16) : rgbOf256(c.bg)) >= 4.5, `${bg}: ${JSON.stringify(c)}`)
+      }
+    }
+  }
+  // A middling background neither set reads on: the terminal's own colours.
+  const grey = await start({ env, colors: "truecolor", background: "#808080" })
+  assert.equal(title(grey), "default")
+  // 16 colours: the terminal's own whatever it says.
+  const s16 = await start({ env, colors: "16", background: "#1e1e1e" })
+  assert.equal(title(s16), "default")
 })
 
 test("settings: on, the next model, the send box; the key is not typed here", async () => {

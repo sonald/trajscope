@@ -5,7 +5,8 @@
 //! - `TSCOPE_HOME=dir` looks for the harness folders under this folder instead of `$HOME`;
 //!   `TSCOPE_DATA_DIR` and `TSCOPE_CONFIG_DIR` put the index and the added folders elsewhere;
 //! - `TSCOPE_INDEX_HOLD=N` stops indexing after N files (a screenshot of the progress);
-//! - `TSCOPE_THEME=dark|light` forces a theme (default: follow the system, light if unknown);
+//! - `TSCOPE_THEME=dark|light|<name>` uses that theme (06 M6-12; default: `tscope theme use`, else
+//!   follow the system, light if unknown);
 //! - `TSCOPE_SEARCH="cargo test"` searches the session after opening, before the keys;
 //! - `TSCOPE_DATASET=name` starts the app shell on that dataset's task table, `TSCOPE_OPEN=org/name`
 //!   with the 打开 HuggingFace 数据集 dialog showing that name;
@@ -50,12 +51,14 @@ fn local_offset_minutes() -> i32 {
     }
 }
 
-fn forced_dark() -> Option<bool> {
-    match std::env::var("TSCOPE_THEME").as_deref() {
-        Ok("dark") => Some(true),
-        Ok("light") => Some(false),
-        _ => None,
+/// The theme chosen (`TSCOPE_THEME`, else `tscope theme use`), and the light or dark it fixes.
+fn themed(installed: &[String]) -> (Theme, Option<bool>) {
+    let config = tscope_service::sources::config_root();
+    let (t, missing) = tscope_service::theme::chosen(config.as_deref());
+    if let Some(m) = missing {
+        eprintln!("{m}");
     }
+    Theme::load(installed).with_chosen(t.as_ref())
 }
 
 /// No file given: the app shell.
@@ -69,7 +72,8 @@ fn run_app(started: std::time::Instant) -> anyhow::Result<()> {
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
         let installed = cx.text_system().all_font_names();
-        let theme = Rc::new(Theme::load(&installed));
+        let (theme, forced_dark) = themed(&installed);
+        let theme = Rc::new(theme);
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -78,7 +82,7 @@ fn run_app(started: std::time::Instant) -> anyhow::Result<()> {
         };
         let o = tscope_gpui::app::AppOpts {
             theme,
-            forced_dark: forced_dark(),
+            forced_dark,
             home,
             config,
             data,
@@ -129,7 +133,6 @@ fn main() -> anyhow::Result<()> {
     }
     let llm = data.zip(llm_env());
     let opened = started.elapsed();
-    let forced_dark = forced_dark();
     let keys: Vec<String> =
         std::env::var("TSCOPE_KEYS").map(|s| s.split_whitespace().map(str::to_string).collect()).unwrap_or_default();
     let search = std::env::var("TSCOPE_SEARCH").ok();
@@ -145,7 +148,8 @@ fn main() -> anyhow::Result<()> {
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
         let installed = cx.text_system().all_font_names();
-        let theme = Rc::new(Theme::load(&installed));
+        let (theme, forced_dark) = themed(&installed);
+        let theme = Rc::new(theme);
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),

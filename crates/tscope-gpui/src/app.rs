@@ -229,6 +229,7 @@ impl AppView {
         let dark = o
             .forced_dark
             .unwrap_or(matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark));
+        crate::theme::sync_components(&o.theme, dark, cx);
         let first = tscope_service::home::is_first_open(&o.data);
         let list = match (&o.home, &o.config) {
             (Some(h), Some(c)) => sources::load(h, c),

@@ -1,0 +1,19 @@
+{
+  "name": "高对比",
+  "base": "dark",
+  "bg": "#000000",
+  "side": "#0A0A0A",
+  "card": "#111111",
+  "sel": "#1F3A73",
+  "line": "#5A5A5A",
+  "line2": "#8A8A8A",
+  "ink": "#FFFFFF",
+  "muted": "#D8D8D8",
+  "faint": "#BDBDBD",
+  "accent": "#8DB4FF",
+  "accent_hover": "#B8D0FF",
+  "bad": "#FF8A75",
+  "bad_soft": "#3A1410",
+  "code": "#161616",
+  "scrim": "rgba(0,0,0,0.6)"
+}

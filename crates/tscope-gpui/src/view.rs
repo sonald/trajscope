@@ -164,11 +164,11 @@ impl ReaderView {
         let list = ListState::new(rows.len(), ListAlignment::Top, px(800.));
         let dark = forced_dark
             .unwrap_or(matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark));
-        component_theme(dark, cx);
+        crate::theme::sync_components(&theme, dark, cx);
         cx.observe_window_appearance(window, |this, window, cx| {
             if this.forced_dark.is_none() {
                 this.dark = matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark);
-                component_theme(this.dark, cx);
+                crate::theme::sync_components(&this.theme, this.dark, cx);
                 cx.notify();
             }
         })
@@ -655,14 +655,6 @@ impl ReaderView {
 
     pub fn outline_items(&self) -> &[OutlineItem] {
         &self.outline
-    }
-}
-
-/// The search box is a gpui-component input: give its theme the same light or dark.
-fn component_theme(dark: bool, cx: &mut App) {
-    use gpui_kit::component::{Theme as ComponentTheme, ThemeMode};
-    if cx.has_global::<ComponentTheme>() {
-        ComponentTheme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
     }
 }
 

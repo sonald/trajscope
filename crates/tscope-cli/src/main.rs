@@ -108,6 +108,12 @@ enum Cmd {
         #[command(subcommand)]
         cmd: DatasetCmd,
     },
+    /// Themes (06 M6-12): `list` the built-in ones and yours (`<config>/themes/*.json`), `use`
+    /// one (or `system` to follow the system), `check` a file at true colour and 256 colours.
+    Theme {
+        #[command(subcommand)]
+        cmd: Option<ThemeCmd>,
+    },
     /// The LLM features (off by default): settings, the key, what a question would send, asking.
     Llm {
         #[command(subcommand)]
@@ -267,6 +273,16 @@ enum Cmd {
         /// Session files, or directories to search.
         paths: Vec<PathBuf>,
     },
+}
+
+#[derive(Subcommand)]
+enum ThemeCmd {
+    /// The themes there are, the chosen one marked, with what can't be read in each.
+    List,
+    /// Choose a theme by name for both apps; `system` follows the system again.
+    Use { name: String },
+    /// What can't be read in a theme file (exit 1 if anything).
+    Check { file: PathBuf },
 }
 
 #[derive(Subcommand)]
@@ -827,6 +843,73 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
             print!("{}", tscope_service::stats::dump(&tscope_service::stats::stats(&q, now)?));
             Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Theme { cmd } => {
+            use tscope_service::theme;
+            let config = tscope_service::sources::config_root();
+            match cmd.unwrap_or(ThemeCmd::List) {
+                ThemeCmd::List => {
+                    let (chosen, missing) = theme::chosen(config.as_deref());
+                    let mark = |t: &theme::Theme| chosen.as_ref().is_some_and(|c| c.name == t.name && c.path == t.path);
+                    let system = if chosen.is_none() { "＊" } else { "  " };
+                    println!("{system}跟随系统（桌面版按系统的浅色或深色，终端版用终端自己的颜色）");
+                    for t in theme::builtin() {
+                        let tail = t.alias.as_deref().map(|a| format!("（{a}）")).unwrap_or_default();
+                        println!("{}{}{tail}", if mark(&t) { "＊" } else { "  " }, t.name);
+                    }
+                    if let Some(c) = &config {
+                        for r in theme::user_themes(c) {
+                            match r {
+                                Ok(t) => {
+                                    let p = theme::problems(&t);
+                                    let file = t.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+                                    println!("{}{}  {file}", if mark(&t) { "＊" } else { "  " }, t.name);
+                                    for n in t.notes.iter().chain(&p) {
+                                        println!("      {n}");
+                                    }
+                                }
+                                Err((p, e)) => println!("  （读不了）{}：{e}", p.display()),
+                            }
+                        }
+                    }
+                    if let Some(m) = missing {
+                        println!("{m}");
+                    }
+                    if std::env::var_os("TSCOPE_THEME").is_some() {
+                        println!("（现在用的是环境变量 TSCOPE_THEME 选的）");
+                    }
+                    Ok(ExitCode::SUCCESS)
+                }
+                ThemeCmd::Use { name } => {
+                    let config = config.context("找不到配置目录")?;
+                    theme::choose(&config, Some(&name))?;
+                    match theme::find(Some(&config), &name) {
+                        Some(t) => {
+                            println!("两边都用 {}，下次打开时生效", t.name);
+                            for n in theme::problems(&t) {
+                                println!("  {n}");
+                            }
+                        }
+                        None => println!("跟随系统，下次打开时生效"),
+                    }
+                    Ok(ExitCode::SUCCESS)
+                }
+                ThemeCmd::Check { file } => {
+                    let text = std::fs::read_to_string(&file).with_context(|| format!("读不了 {}", file.display()))?;
+                    let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                    let t = theme::parse(&text, &stem)?;
+                    let p = theme::problems(&t);
+                    for n in t.notes.iter().chain(&p) {
+                        println!("{n}");
+                    }
+                    if t.notes.is_empty() && p.is_empty() {
+                        println!("{}：真彩和 256 色下都看得清", t.name);
+                        Ok(ExitCode::SUCCESS)
+                    } else {
+                        Ok(ExitCode::from(1))
+                    }
+                }
+            }
         }
         Cmd::Llm { cmd, data } => {
             use tscope_service::llm::{Keys, Settings, SystemKeys};

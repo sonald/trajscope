@@ -105,6 +105,8 @@ pub struct Shell {
     pub hub_endpoint: Option<String>,
     /// Where your mappings are saved; None: the LLM settings' folder, else the config folder.
     pub config_dir: Option<PathBuf>,
+    /// The chosen theme's colours for the terminal app (06 M6-12), read once.
+    theme: std::sync::OnceLock<Value>,
     hub_tx: std::sync::mpsc::Sender<crate::hub_open::HubDone>,
     hub_rx: std::sync::mpsc::Receiver<crate::hub_open::HubDone>,
     running: usize,
@@ -184,6 +186,7 @@ impl Shell {
             hub_open: None,
             hub_endpoint: None,
             config_dir: None,
+            theme: Default::default(),
             hub_tx,
             hub_rx,
             running: 0,
@@ -640,13 +643,25 @@ impl Shell {
         Some(crate::ask::LlmCtx { settings, config: env.config.clone(), data: self.data.clone() })
     }
 
-    /// 打开 HuggingFace 数据集 (`o` on 数据集).
-    pub fn open_hub(&mut self) {
-        let config = self
-            .config_dir
+    /// Where the user's settings are: the one set for this shell, the LLM's, else the default.
+    fn config(&self) -> Option<PathBuf> {
+        self.config_dir
             .clone()
             .or_else(|| self.llm.as_ref().map(|e| e.config.clone()))
-            .or_else(crate::sources::config_root);
+            .or_else(crate::sources::config_root)
+    }
+
+    /// The chosen theme for the terminal app, or null: the terminal's own colours.
+    fn theme_vm(&self) -> &Value {
+        self.theme.get_or_init(|| {
+            let (t, _) = crate::theme::chosen(self.config().as_deref());
+            crate::theme::vm(t.as_ref())
+        })
+    }
+
+    /// 打开 HuggingFace 数据集 (`o` on 数据集).
+    pub fn open_hub(&mut self) {
+        let config = self.config();
         self.hub_open = Some(crate::hub_open::HubOpen::new(self.data.clone(), config, self.hub_endpoint.clone()));
     }
 
@@ -1081,7 +1096,7 @@ impl Shell {
         let ask_tql = matches!(self.screen, Screen::Stats | Screen::Review) && self.llm_ctx().is_some();
         json!({"screen": self.screen, "cursor": self.cursor, "keyed": self.keyed, "notice": self.notice, "editing": self.editing, "busy": self.busy(), "page": page,
             "export": self.export.as_ref().map(|s| s.vm()), "ask_tql": ask_tql, "tql_ask": self.tql_ask.as_ref().map(|a| a.vm()),
-            "hub_open": self.hub_open.as_ref().map(crate::hub_open::HubOpen::vm)})
+            "hub_open": self.hub_open.as_ref().map(crate::hub_open::HubOpen::vm), "theme": self.theme_vm()})
     }
 
     /// Rows `from..from + count` of the reader's conversation (at most 100, 02 §7.2).

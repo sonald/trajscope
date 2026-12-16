@@ -36,6 +36,7 @@ pub mod similar;
 pub mod sources;
 pub mod stats;
 pub mod tasks;
+pub mod theme;
 pub mod tql_ask;
 pub mod train;
 

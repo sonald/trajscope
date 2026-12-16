@@ -1,6 +1,6 @@
 // Each page drawn from the core's view model (05 M4-3), in the v0.3 manner: one line per item,
 // secondary text faint, red only for failures, the cursor in reverse.
-import { type Frame, split, text, truncate, widthOf } from "tui"
+import { type Frame, paint, split, text, truncate, widthOf } from "tui"
 import type { Json } from "./rpc.ts"
 import type { Ui } from "./app.ts"
 
@@ -12,6 +12,8 @@ interface Rect {
 }
 
 interface Styles {
+  /** Text with no other style: the theme's ink on its background, or the terminal's own. */
+  base: any
   muted: any
   bold: any
   sel: any
@@ -19,20 +21,93 @@ interface Styles {
   accent: any
 }
 
-function styles(frame: Frame): Styles {
-  return {
+/** What text with no style of its own is drawn in, this frame. */
+let base: any = undefined
+
+function hex(s: string): number {
+  return parseInt(s.slice(1), 16)
+}
+
+const CUBE = [0, 95, 135, 175, 215, 255]
+
+/** The colour a 256-colour terminal shows for `#rrggbb`: tui's renderer's reduction. */
+function at256(c: number): number {
+  const ch = [(c >> 16) & 0xff, (c >> 8) & 0xff, c & 0xff]
+  const lv = ch.map((v) => CUBE.reduce((b, x, i) => (Math.abs(x - v) < Math.abs(CUBE[b] - v) ? i : b), 0))
+  const cubeDist = ch.reduce((d, v, i) => d + (CUBE[lv[i]] - v) ** 2, 0)
+  const gray = Math.max(0, Math.min(23, Math.round((ch.reduce((a, b) => a + b, 0) / 3 - 8) / 10)))
+  const g = 8 + gray * 10
+  const grayDist = ch.reduce((d, v) => d + (g - v) ** 2, 0)
+  return grayDist < cubeDist ? g * 0x010101 : (CUBE[lv[0]] << 16) | (CUBE[lv[1]] << 8) | CUBE[lv[2]]
+}
+
+function luminance(c: number): number {
+  return [16, 8, 0]
+    .map((s) => ((c >> s) & 0xff) / 255)
+    .map((x) => (x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4))
+    .reduce((acc, x, k) => acc + x * [0.2126, 0.7152, 0.0722][k], 0)
+}
+
+/** WCAG contrast of two colours as the terminal shows them. */
+function contrast(a: string, b: string, depth: string): number {
+  const [x, y] = [a, b].map(hex).map((c) => (depth === "256" ? at256(c) : c)).map(luminance)
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05)
+}
+
+/** The styles for this frame (06 M6-12, `vm.theme`), at 256 colours and true colour:
+ *  - a chosen theme: its colours, with its background painted under everything;
+ *  - none chosen, and the terminal has said what its background is: the built-in light or dark
+ *    set by that background (02 §8.3), on the terminal's own background, each colour only where
+ *    it reads there (else the terminal's own);
+ *  - otherwise, and always at 16 colours: the terminal's own colours, which follow its light or
+ *    dark. */
+function styles(frame: Frame, ui: Ui): Styles {
+  const t = ui.vm?.theme
+  const deep = ui.colors === "truecolor" || ui.colors === "256"
+  if (t?.colors && deep) {
+    const c = t.colors
+    const on = (o: object) => frame.styles.style({ fg: c.ink, bg: c.bg, ...o })
+    base = on({})
+    return {
+      base,
+      muted: on({ fg: c.muted }),
+      bold: on({ bold: true }),
+      sel: frame.styles.style({ fg: c.ink, bg: c.sel }),
+      bad: on({ fg: c.bad }),
+      accent: on({ fg: c.accent }),
+    }
+  }
+  const own: Styles = {
+    base: undefined,
     muted: frame.theme.muted,
     bold: frame.styles.style({ bold: true }),
     sel: frame.styles.style({ inverse: true }),
     bad: frame.styles.style({ fg: 1 }),
     accent: frame.styles.style({ fg: 4 }),
   }
+  const bg = frame.background
+  base = undefined
+  if (!t?.follow || !deep || !bg || !/^#[0-9a-fA-F]{6}$/.test(bg)) return own
+  const c = luminance(hex(bg)) < 0.2 ? t.dark : t.light
+  const reads = (fg: string, on = bg) => contrast(fg, on, ui.colors) >= 4.5
+  const fg = (k: string, o: object, fallback: any) => (reads(c[k]) ? frame.styles.style({ fg: c[k], ...o }) : fallback)
+  const ink = reads(c.ink)
+  base = ink ? frame.styles.style({ fg: c.ink }) : undefined
+  const selOk = ink && reads(c.ink, c.sel) && (ui.colors !== "256" || at256(hex(c.sel)) !== at256(hex(bg)))
+  return {
+    base,
+    muted: fg("muted", {}, own.muted),
+    bold: ink ? frame.styles.style({ fg: c.ink, bold: true }) : own.bold,
+    sel: selOk ? frame.styles.style({ fg: c.ink, bg: c.sel }) : own.sel,
+    bad: fg("bad", {}, own.bad),
+    accent: fg("accent", {}, own.accent),
+  }
 }
 
 /** Text clipped to a width. */
 function put(frame: Frame, x: number, y: number, s: string, width: number, style?: any) {
   if (width <= 0) return
-  text(frame, x, y, truncate(s ?? "", width), style)
+  text(frame, x, y, truncate(s ?? "", width), style ?? base)
 }
 
 /** `left` with `right` flush against the right edge. */
@@ -53,7 +128,8 @@ const SCREENS: [string, string, string][] = [
 ]
 
 export function draw(frame: Frame, ui: Ui) {
-  const st = styles(frame)
+  const st = styles(frame, ui)
+  if (st.base !== undefined) paint(frame, frame.rect, st.base)
   const [top, body, foot] = split(frame.rect, "rows", [1, -1, 1]) as Rect[]
   const vm = ui.vm
   if (!vm) {
@@ -542,7 +618,7 @@ function cols(frame: Frame, r: Rect, y: number, cells: string[], widths: number[
     const w = i === cells.length - 1 ? r.columns - (x - r.x) : widths[i]
     const s = truncate(c ?? "", Math.max(0, w - 2))
     const pad = rightAlign[i] ? Math.max(0, w - 2 - widthOf(s)) : 0
-    text(frame, x + pad, y, s, style)
+    text(frame, x + pad, y, s, style ?? base)
     x += w
   })
 }
