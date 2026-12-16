@@ -704,6 +704,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             use tscope_service::remote::{Got, Hub, size_text};
             let data =
                 data.or_else(tscope_service::index::default_root).context("找不到放索引的目录，用 --data 指定")?;
+            let mapping = preset.as_deref().map(tscope_service::datasets::preset_named).transpose()?;
             let hub = Hub::from_env();
             if list {
                 let m = hub.manifest(&dataset, &revision)?;
@@ -736,15 +737,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     last = std::time::Instant::now();
                 }
             };
-            match tscope_service::remote::get(
-                &data,
-                &hub,
-                &dataset,
-                &revision,
-                preset.as_deref(),
-                &mut agree,
-                &mut progress,
-            )? {
+            match tscope_service::remote::get(&data, &hub, &dataset, &revision, mapping, &mut agree, &mut progress)? {
                 Got::Declined => {
                     println!("没有下载");
                     return Ok(ExitCode::FAILURE);

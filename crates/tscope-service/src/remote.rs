@@ -205,12 +205,13 @@ pub enum Got {
 /// Get a dataset from the Hub into the index: list its files, ask `agree` (given the list and
 /// the bytes still to download) when anything is missing, download, import. With every file
 /// already here it needs no network: the saved list is used when the Hub cannot be reached.
+/// `mapping`: the one to import with (a preset, or one you made); None picks it by the columns.
 pub fn get(
     data: &Path,
     hub: &Hub,
     dataset: &str,
     revision: &str,
-    preset: Option<&str>,
+    mapping: Option<tscope_adapters::hf::Mapping>,
     agree: &mut dyn FnMut(&Manifest, u64) -> bool,
     progress: &mut dyn FnMut(&str, u64, u64),
 ) -> Result<Got> {
@@ -248,7 +249,7 @@ pub fn get(
     let imported = if crate::datasets::is_imported(data, dataset) && missing == 0 {
         None
     } else {
-        Some(crate::datasets::import_files(data, &local_files(data, &m), preset, Some(dataset))?)
+        Some(crate::datasets::import_mapped(data, &local_files(data, &m), mapping, Some(dataset), &[])?)
     };
     Ok(Got::Ready { files: m.files.len(), bytes: m.bytes(), downloaded: missing, offline, imported })
 }

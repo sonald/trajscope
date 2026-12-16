@@ -79,3 +79,56 @@ fn a_mapping_that_uses_no_column_is_not_saved() {
     let m = Mapping { name: "empty".into(), ..Default::default() };
     assert!(save_mapping(config.path(), &m).is_err());
 }
+
+#[test]
+fn the_editor_shows_what_each_change_makes() {
+    use tscope_service::mapedit::{Field, MapEdit};
+    let config = tempfile::tempdir().unwrap();
+    let cols = vec!["attempt".to_string(), "conv".into(), "meta".into(), "q_id".into()];
+    let mut e = MapEdit::new("demo/qa", rows(), cols.clone(), Some(config.path()));
+    assert_eq!(e.preset, None);
+    assert_eq!(e.get(Field::Steps), "conv", "the first column holding a list");
+    assert_eq!(e.mapping.name, "我的/demo/qa");
+    assert_eq!(e.status(), "你改的映射 我的/demo/qa，还没存");
+    assert_eq!(e.found_line(), "4 行 → 4 条轨迹 · 题目 0/4 · 奖励 0/4 · 步骤 4/4");
+    e.set(Field::Task, " q_id ");
+    e.set(Field::Reward, "meta.score");
+    assert_eq!(e.found_line(), "4 行 → 4 条轨迹 · 题目 4/4 · 奖励 3/4 · 步骤 4/4");
+    assert_eq!(e.sample_lines(1), ["题目 q0 · 奖励 0 · 4 步 · Question 0 please"]);
+    e.set(Field::Steps, "");
+    assert!(e.found_line().ends_with("步骤 0/4"), "{}", e.found_line());
+    assert_eq!(e.status(), "认不出这是哪种数据集：改一下映射");
+    e.set(Field::Steps, "conv");
+    let first = e.shape_name();
+    e.next_shape();
+    assert_ne!(e.shape_name(), first);
+    for _ in 1..tscope_service::mapedit::SHAPES.len() {
+        e.next_shape();
+    }
+    assert_eq!(e.shape_name(), first, "round and back");
+    let path = e.save(config.path()).unwrap();
+    assert!(path.is_file());
+    assert_eq!(e.status(), "用你的映射 我的/demo/qa");
+    assert_eq!(e.to_import().unwrap().name, "我的/demo/qa");
+
+    // Next time the same rows are recognised by it.
+    let again = MapEdit::new("demo/qa", rows(), cols, Some(config.path()));
+    assert_eq!(again.status(), "认作 我的/demo/qa");
+    assert_eq!(again.to_import(), None);
+    assert_eq!(again.found_line(), "4 行 → 4 条轨迹 · 题目 4/4 · 奖励 3/4 · 步骤 4/4");
+}
+
+#[test]
+fn changing_a_preset_makes_it_yours() {
+    use tscope_service::mapedit::{Field, MapEdit};
+    let (_, rows) = fixtures_gen::dataset_rows().remove(0);
+    let mut e = MapEdit::new("demo/swe", rows, vec![], None);
+    let preset = e.preset.clone().unwrap();
+    assert_eq!(e.status(), format!("认作 {preset}"));
+    let task = e.get(Field::Task);
+    e.set(Field::Task, &task);
+    assert_eq!(e.preset.as_deref(), Some(preset.as_str()), "the same value is no change");
+    e.set(Field::Model, "nothing.here");
+    assert_eq!((e.preset.as_deref(), e.mapping.name.as_str()), (None, "我的/demo/swe"));
+    assert!(e.mapping.sniff.is_empty(), "matched again by the columns it uses once saved");
+}

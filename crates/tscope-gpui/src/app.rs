@@ -4,6 +4,7 @@
 
 mod export;
 mod judges;
+mod mapping;
 mod review;
 mod settings;
 mod tql_ask;
@@ -203,6 +204,14 @@ pub struct AppView {
     tql_input: Entity<InputState>,
     tql_work: Option<Task<()>>,
     tql_running: bool,
+    /// The dataset's first rows and the mapping for them (06 M6-8), once listed.
+    pub map_edit: Option<tscope_service::mapedit::MapEdit>,
+    /// Why there is no preview, or what saving the mapping did.
+    pub map_note: Option<String>,
+    /// 改映射 is open, with one box per field.
+    pub editing_map: bool,
+    map_inputs: Vec<Entity<InputState>>,
+    hub_endpoint: Option<String>,
 }
 
 const POLL: Duration = Duration::from_millis(100);
@@ -249,7 +258,9 @@ impl AppView {
             InputState::new(window, cx).placeholder("组织/名字，比如 SWE-Gym/OpenHands-Sampled-Trajectories")
         });
         cx.subscribe_in(&ds_input, window, |this, _, ev: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = ev {
+            if let InputEvent::PressEnter { .. } = ev
+                && !this.editing_map
+            {
                 match this.opening {
                     Some(Opening::Listed { .. }) => this.get_dataset(window, cx),
                     Some(Opening::Typing | Opening::Failed(_)) => this.list_dataset(cx),
@@ -350,6 +361,11 @@ impl AppView {
             tql_input,
             tql_work: None,
             tql_running: false,
+            map_edit: None,
+            map_note: None,
+            editing_map: false,
+            map_inputs: Vec::new(),
+            hub_endpoint: None,
             found_every: Vec::new(),
             cursor: 0,
             keyed: false,
@@ -716,6 +732,8 @@ impl AppView {
         // A download keeps going in the background only while the dialog shows it.
         self.getting = None;
         self.opening = None;
+        self.editing_map = false;
+        self.map_inputs.clear();
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -729,10 +747,17 @@ impl AppView {
             return;
         }
         self.opening = Some(Opening::Listing);
+        self.map_edit = None;
+        self.map_note = None;
         let data = self.o.data.clone();
+        let config = self.o.config.clone();
         let asked = name.clone();
+        let hub = self.hub();
         let work = cx.background_spawn(async move {
-            let hub = tscope_service::remote::Hub::from_env();
+            // The first rows too, read with Range requests (nothing downloaded).
+            let peek = hub
+                .peek(&asked, "main", tscope_service::remote::PEEK_ROWS, tscope_service::remote::PEEK_CAP)
+                .map(|p| tscope_service::mapedit::MapEdit::new(&asked, p.rows, p.columns, config.as_deref()));
             hub.manifest(&asked, "main").map(|m| {
                 let d = tscope_service::remote::dir(&data, &asked);
                 let missing: u64 = m
@@ -742,14 +767,20 @@ impl AppView {
                         f.size.saturating_sub(std::fs::metadata(d.join(&f.path)).map_or(0, |x| x.len()).min(f.size))
                     })
                     .sum();
-                (m.files.len(), m.bytes(), missing)
+                (m.files.len(), m.bytes(), missing, peek)
             })
         });
         self.getting = Some(cx.spawn(async move |this, cx| {
             let r = work.await;
             let _ = this.update(cx, |v, cx| {
                 v.opening = Some(match r {
-                    Ok((files, bytes, missing)) => Opening::Listed { name, files, bytes, missing },
+                    Ok((files, bytes, missing, peek)) => {
+                        match peek {
+                            Ok(e) => v.map_edit = Some(e),
+                            Err(e) => v.map_note = Some(format!("看不了前几行：{e:#}")),
+                        }
+                        Opening::Listed { name, files, bytes, missing }
+                    }
                     Err(e) => Opening::Failed(format!("{e:#}")),
                 });
                 v.getting = None;
@@ -764,9 +795,10 @@ impl AppView {
         let Some(Opening::Listed { name, .. }) = self.opening.clone() else { return };
         self.opening = Some(Opening::Getting { name: name.clone(), file: String::new(), have: 0, size: 0 });
         let (data, asked, progress) = (self.o.data.clone(), name.clone(), self.get_progress.clone());
+        let mapping = self.map_edit.as_ref().and_then(tscope_service::mapedit::MapEdit::to_import);
+        let hub = self.hub();
         let work = cx.background_spawn(async move {
-            let hub = tscope_service::remote::Hub::from_env();
-            tscope_service::remote::get(&data, &hub, &asked, "main", None, &mut |_, _| true, &mut |f, have, size| {
+            tscope_service::remote::get(&data, &hub, &asked, "main", mapping, &mut |_, _| true, &mut |f, have, size| {
                 if let Ok(mut p) = progress.lock() {
                     *p = (f.to_string(), have, size);
                 }
@@ -986,7 +1018,11 @@ impl AppView {
             return true;
         }
         if self.opening.is_some() {
-            // The dialog has the keys: Esc closes it, the rest go to its box.
+            // The dialog has the keys: Esc closes it (改映射 first), the rest go to its box.
+            if key == "escape" && self.editing_map {
+                self.close_map_edit(window, cx);
+                return true;
+            }
             if key == "escape" {
                 self.close_dialog(window, cx);
                 return true;
@@ -2370,6 +2406,11 @@ impl AppView {
     /// The 打开 HuggingFace 数据集 dialog over the page (board Data-open).
     fn dialog(&self, o: &Opening, p: Palette, cx: &mut Context<Self>) -> Div {
         use tscope_service::remote::size_text;
+        if self.editing_map
+            && let Some(e) = &self.map_edit
+        {
+            return self.map_editor(e, p, cx);
+        }
         let t = &self.o.theme;
         let field = div()
             .flex()
@@ -2411,6 +2452,7 @@ impl AppView {
             Opening::Failed(e) => (Some(e.clone()), Some(("再试一次", false))),
         };
         let failed = matches!(o, Opening::Failed(_));
+        let listed = matches!(o, Opening::Listed { .. });
         let action = primary.map(|(label, primary)| {
             button("dialog-go", label, primary, p).on_click(cx.listener(|this, _, window, cx| match this.opening {
                 Some(Opening::Listed { .. }) => this.get_dataset(window, cx),
@@ -2431,6 +2473,8 @@ impl AppView {
             .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child("打开 HuggingFace 数据集"))
             .child(field)
             .children(text.map(|x| div().text_color(if failed { p.bad } else { p.ink }).child(x)))
+            .children(listed.then(|| self.map_edit.as_ref().map(|e| self.map_preview(e, 3, p))).flatten())
+            .children(listed.then(|| self.map_note.clone().map(|n| div().text_color(p.muted).child(n))).flatten())
             .child(
                 div()
                     .flex()
@@ -2440,6 +2484,10 @@ impl AppView {
                         button("dialog-cancel", "取消", false, p)
                             .on_click(cx.listener(|this, _, window, cx| this.close_dialog(window, cx))),
                     )
+                    .children((listed && self.map_edit.is_some()).then(|| {
+                        button("dialog-map", "改映射", false, p)
+                            .on_click(cx.listener(|this, _, window, cx| this.open_map_edit(window, cx)))
+                    }))
                     .children(action),
             );
         div()
@@ -2618,6 +2666,11 @@ impl Render for AppView {
                 let Some(k) = key_name(&ev.keystroke) else { return };
                 let page_key = this.screen == Screen::Sessions && matches!(k.as_str(), "up" | "down" | "escape");
                 let dialog_key = this.opening.is_some() && k == "escape" || this.export.is_some() || k == "ctrl+e";
+                if this.editing_map && matches!(k.as_str(), "tab" | "shift+tab") {
+                    this.map_tab(k == "tab", window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if k == "escape" && this.tql_typing(window, cx) {
                     this.tql_ask_key("escape", window, cx);
                     cx.stop_propagation();
