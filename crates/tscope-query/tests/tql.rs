@@ -229,3 +229,51 @@ fn only_a_passed_judge_column_can_be_queried() {
         ["3", "4", "5", "6"]
     );
 }
+
+/// 06 M6-5: sealed, the views still work; other files, writing files and changing the
+/// settings back do not.
+#[test]
+fn a_sealed_query_reads_no_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = query(dir.path());
+    let (t, s) = (dir.path().join("traj.parquet"), dir.path().join("steps.parquet"));
+    let outside = tempfile::tempdir().unwrap();
+    let secret = outside.path().join("secret.txt");
+    std::fs::write(&secret, "not for you").unwrap();
+    let lit = |p: &std::path::Path| format!("'{}'", p.display());
+    assert!(open.table(&format!("select * from read_text({})", lit(&secret))).is_ok());
+    let q = Query::over_sealed(&[t], &[s], dir.path()).unwrap();
+    assert_eq!(q.tql("| agg n = count()", NOW).unwrap().rows, vec![vec![Some("6".to_string())]]);
+    assert_eq!(q.tql("tool_calls | agg n = count()", NOW).unwrap().rows, vec![vec![Some("5".to_string())]]);
+    q.table("select count(*) from outcomes").unwrap();
+    for sql in [
+        format!("select * from read_text({})", lit(&secret)),
+        format!("copy (select 1) to {}", lit(&outside.path().join("out.csv"))),
+        format!("copy (select 1) to {}", lit(&dir.path().join("out.csv"))),
+        format!("select * from read_parquet({})", lit(&dir.path().join("traj.parquet"))),
+        "set enable_external_access = true".to_string(),
+        "set allowed_directories = ['/']".to_string(),
+        "select * from read_csv('https://example.com/x.csv')".to_string(),
+    ] {
+        assert!(q.table(&sql).is_err(), "{sql}");
+    }
+    assert!(!outside.path().join("out.csv").exists());
+    assert!(!dir.path().join("out.csv").exists());
+}
+
+#[test]
+fn a_long_query_is_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let q = query(dir.path());
+    let t = std::time::Instant::now();
+    let e = q
+        .table_within(
+            "select count(*) from range(1000000000) a, range(1000000) b",
+            std::time::Duration::from_millis(300),
+        )
+        .unwrap_err();
+    assert!(e.to_string().contains("停下了"), "{e}");
+    assert!(t.elapsed() < std::time::Duration::from_secs(5));
+    // The connection still works afterwards.
+    assert_eq!(q.table_within("select 1", std::time::Duration::from_secs(5)).unwrap().rows.len(), 1);
+}

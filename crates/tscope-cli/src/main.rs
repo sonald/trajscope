@@ -145,6 +145,21 @@ enum Cmd {
         #[arg(long)]
         config: Option<PathBuf>,
     },
+    /// The index for coding agents over MCP (stdio): TQL queries, search, reading
+    /// trajectories and steps, comparing two. Read-only unless --allow-label.
+    Mcp {
+        #[arg(long)]
+        data: Option<PathBuf>,
+        /// Let the agent add labels (off by default).
+        #[arg(long)]
+        allow_label: bool,
+        /// Show clock times at this offset from UTC. Default: TSCOPE_UTC_OFFSET, else UTC.
+        #[arg(long, allow_hyphen_values = true)]
+        utc_offset: Option<String>,
+        /// Print the guide written for agents and stop.
+        #[arg(long)]
+        guide: bool,
+    },
     /// Other steps in the index that used the same tool on the same path as step TURN.STEP.
     Similar {
         file: PathBuf,
@@ -1130,6 +1145,21 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 });
             }
             tscope_rpc::serve(&mut shell, std::io::stdin().lock(), std::io::stdout().lock())?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Mcp { data, allow_label, utc_offset, guide } => {
+            if guide {
+                print!("{}", tscope_service::mcp::guide_text());
+                return Ok(ExitCode::SUCCESS);
+            }
+            let data = data.or_else(tscope_service::index::default_root).context("找不到索引的目录，用 --data 指定")?;
+            let tz = match utc_offset.or_else(|| std::env::var("TSCOPE_UTC_OFFSET").ok()) {
+                Some(o) => parse_offset(&o).with_context(|| format!("看不懂时区偏移 {o}"))?,
+                None => 0,
+            };
+            let mut mcp = tscope_service::mcp::Mcp::open(&data, allow_label, tz)?;
+            eprintln!("tscope mcp：{}，{}", data.display(), if allow_label { "可以写标注" } else { "只读" });
+            tscope_service::mcp::serve(&mut mcp, std::io::stdin().lock(), std::io::stdout().lock())?;
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Query { tql, sql, explain, tsv, data } => {

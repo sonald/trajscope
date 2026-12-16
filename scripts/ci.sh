@@ -38,6 +38,13 @@ else
     echo "tui/node_modules 不在：先 cd tui && npm install && npm install-scripts approve scriptc；这次跳过"
 fi
 
+step "MCP: tscope mcp driven by the official SDK client (synthetic index)"
+if [ -d tests/mcp-client/node_modules ]; then
+    (cd tests/mcp-client && npm test --silent)
+else
+    echo "tests/mcp-client/node_modules 不在：先 cd tests/mcp-client && npm ci；这次跳过"
+fi
+
 step "bench smoke"
 cargo bench -q --locked -p tscope-payload --bench step_payload
 cargo bench -q --locked -p tscope-service --bench reader_open

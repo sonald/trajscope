@@ -20,6 +20,7 @@ pub mod judge;
 pub mod labels;
 pub mod lanes;
 pub mod llm;
+pub mod mcp;
 pub mod nav;
 pub mod outcome;
 pub mod overview;

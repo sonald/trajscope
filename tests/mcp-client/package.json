@@ -1,0 +1,10 @@
+{
+  "name": "tscope-mcp-client-test",
+  "private": true,
+  "type": "module",
+  "description": "06 M6-5: `tscope mcp` driven by the official MCP TypeScript SDK client",
+  "scripts": {
+    "test": "cargo build -q -p tscope-cli --manifest-path ../../Cargo.toml && node --test"
+  },
+  "devDependencies": { "@modelcontextprotocol/sdk": "1.32.2" }
+}

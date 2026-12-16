@@ -192,6 +192,24 @@ fn lex(src: &str) -> Result<Vec<Tok>> {
 }
 
 /// The columns each source has (to tell a column from a bare word).
+/// Where a TQL query can start.
+pub const SOURCES: [&str; 7] = ["trajectories", "steps", "tool_calls", "turns", "labels", "judged", "outcomes"];
+
+/// The columns a query starting at `source` can name (before `derive` and `agg`), and the
+/// other names some of them go by.
+pub fn columns(source: &str) -> Vec<String> {
+    columns_of(source).into_iter().collect()
+}
+
+/// Other names TQL accepts for columns: (name, column).
+pub const ALIASES: [(&str, &str); 5] = [
+    ("started_at", "started"),
+    ("ended_at", "ended"),
+    ("n_steps", "n_tool_calls"),
+    ("cost", "cost_usd"),
+    ("tool", "tool_name"),
+];
+
 fn columns_of(source: &str) -> BTreeSet<String> {
     let schema = match source {
         "steps" => tscope_store::StepRow::schema(),
@@ -261,14 +279,7 @@ fn columns_of(source: &str) -> BTreeSet<String> {
 
 /// 02's names for some columns.
 fn alias(name: &str) -> &str {
-    match name {
-        "started_at" => "started",
-        "ended_at" => "ended",
-        "n_steps" => "n_tool_calls",
-        "cost" => "cost_usd",
-        "tool" => "tool_name",
-        other => other,
-    }
+    ALIASES.iter().find(|(a, _)| *a == name).map_or(name, |(_, c)| c)
 }
 
 struct Parser<'a> {

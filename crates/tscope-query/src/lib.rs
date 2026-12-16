@@ -234,6 +234,51 @@ impl Query {
     pub fn connection(&self) -> &Connection {
         &self.db
     }
+
+    /// Like [`Query::open_loaded`], labels and judged answers too, and then no file is read
+    /// or written again, nothing is fetched from the network, and the settings cannot be
+    /// changed back (06 M6-5: queries from an agent that has read untrusted text). Open it
+    /// again to see later labels.
+    pub fn open_sealed(store: &Store) -> Result<Query> {
+        Query::over_sealed(&store.segment_paths("traj")?, &store.segment_paths("steps")?, store.root())
+    }
+
+    /// [`Query::open_sealed`] over these segments, with the label and judge snapshots in `dir`.
+    pub fn over_sealed(traj: &[PathBuf], steps: &[PathBuf], dir: &std::path::Path) -> Result<Query> {
+        let q = Query::build(traj, steps, true)?;
+        let labels = tscope_store::labels::Labels::snapshot_path(dir);
+        if labels.is_file() {
+            q.replace("labels", &source("labels", &[labels], &tscope_store::labels::label_schema(), true))?;
+        }
+        let judged = tscope_store::judges::Judges::snapshot_path(dir);
+        if judged.is_file() {
+            q.replace("judged", &source("judged", &[judged], &tscope_store::judges::judged_schema(), true))?;
+        }
+        q.db.execute_batch("SET enable_external_access = false; SET lock_configuration = true;")?;
+        Ok(q)
+    }
+
+    /// Like [`Query::table`], but stopped after `limit` (DuckDB's interrupt) with an error
+    /// saying so.
+    pub fn table_within(&self, sql: &str, limit: std::time::Duration) -> Result<Table> {
+        let handle = self.db.interrupt_handle();
+        let (done, wait) = std::sync::mpsc::channel::<()>();
+        let timer = std::thread::spawn(move || {
+            if wait.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                handle.interrupt();
+                true
+            } else {
+                false
+            }
+        });
+        let out = self.table(sql);
+        let _ = done.send(());
+        let stopped = timer.join().unwrap_or(false);
+        match out {
+            Err(_) if stopped => anyhow::bail!("查询超过 {} 秒，停下了", limit.as_secs()),
+            other => other,
+        }
+    }
 }
 
 /// A view over the files, or an empty table of the same columns when there are none

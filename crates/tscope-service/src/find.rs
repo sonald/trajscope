@@ -123,7 +123,7 @@ const WIDTH: usize = 90;
 
 /// The strings of the hit's record (and its result's), one line around the first place the
 /// query is, or the start of the longest string when the words are found apart.
-fn excerpt_of(h: &FtsHit, query: &str) -> (String, Option<(usize, usize)>) {
+pub(crate) fn excerpt_of(h: &FtsHit, query: &str) -> (String, Option<(usize, usize)>) {
     let mut parts = Vec::new();
     let mut take = |(offset, len): (u64, u32)| {
         if let Ok(b) = read_at(Path::new(&h.path), offset, len)
