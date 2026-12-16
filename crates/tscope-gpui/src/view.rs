@@ -133,6 +133,10 @@ impl Measure {
 /// (`enter`, `escape`) as they are.
 pub fn key_name(k: &Keystroke) -> Option<String> {
     let m = &k.modifiers;
+    // Ctrl and a letter has a name of its own (ctrl+e: 导出); other chords are the system's.
+    if m.control && !(m.alt || m.platform || m.function) && k.key.chars().count() == 1 {
+        return Some(format!("ctrl+{}", k.key.to_lowercase()));
+    }
     if m.control || m.alt || m.platform || m.function {
         return None;
     }

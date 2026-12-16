@@ -2,6 +2,7 @@
 //! with the home page (board Home, 05 M2-7) and searching every session (board Sessions,
 //! 05 M2-6), and the reader. Started without a file.
 
+mod export;
 mod judges;
 mod review;
 mod settings;
@@ -188,6 +189,9 @@ pub struct AppView {
     pub judges: Option<tscope_service::judge::JudgePage>,
     judge_input: Entity<InputState>,
     judge_work: Option<Task<()>>,
+    /// 导出 (05 M6-2): the sheet, and the writing while it runs.
+    pub export: Option<tscope_service::export::Sheet>,
+    export_work: Option<Task<()>>,
     judge_tick: Option<Task<()>>,
 }
 
@@ -311,6 +315,8 @@ impl AppView {
             judges: None,
             judge_input,
             judge_work: None,
+            export: None,
+            export_work: None,
             judge_tick: None,
             found_every: Vec::new(),
             cursor: 0,
@@ -907,6 +913,14 @@ impl AppView {
     }
 
     pub fn press(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.export.is_some() {
+            self.export_key(key, cx);
+            return true;
+        }
+        if key == "ctrl+e" && matches!(self.screen, Screen::Sessions | Screen::Tasks | Screen::Review) {
+            self.open_export(cx);
+            return true;
+        }
         if self.opening.is_some() {
             // The dialog has the keys: Esc closes it, the rest go to its box.
             if key == "escape" {
@@ -2508,13 +2522,17 @@ impl Render for AppView {
             Some(o) => div().flex_1().min_h_0().flex().relative().child(body).child(self.dialog(&o, p, cx)),
             None => body,
         };
+        let body = match &self.export {
+            Some(s) => div().flex_1().min_h_0().flex().relative().child(body).child(self.export_sheet(s, p, cx)),
+            None => body,
+        };
         div()
             .track_focus(&self.focus)
             // On the search page the box has the keys; these are the page's before it sees them.
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let Some(k) = key_name(&ev.keystroke) else { return };
                 let page_key = this.screen == Screen::Sessions && matches!(k.as_str(), "up" | "down" | "escape");
-                let dialog_key = this.opening.is_some() && k == "escape";
+                let dialog_key = this.opening.is_some() && k == "escape" || this.export.is_some() || k == "ctrl+e";
                 if k == "escape" && this.judge_typing(window, cx) {
                     this.judge_key("escape", cx);
                     window.focus(&this.focus, cx);

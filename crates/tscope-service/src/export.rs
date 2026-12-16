@@ -738,3 +738,277 @@ pub fn describe(o: &Outcome, format: Format, redact: bool) -> String {
     }
     s
 }
+
+// ---- the plan sheet both ends show (05 M6-2) ----
+
+/// Where the apps put exports: `TSCOPE_EXPORT_DIR`, else `~/Downloads` when there is one, else
+/// the home folder.
+pub fn export_dir() -> Option<PathBuf> {
+    if let Some(d) = std::env::var_os("TSCOPE_EXPORT_DIR").filter(|d| !d.is_empty()) {
+        return Some(PathBuf::from(d));
+    }
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let dl = home.join("Downloads");
+    Some(if dl.is_dir() { dl } else { home })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SheetStage {
+    /// What, how many, which format, where: waiting for Enter.
+    Plan,
+    Writing,
+    Done,
+    Failed,
+}
+
+/// The formats the sheet offers, in Tab order.
+pub const FORMATS: [Format; 4] = [Format::Parquet, Format::Csv, Format::Tsm, Format::Sts];
+
+/// 导出 (05 M6-2): what is about to be exported, how many, as what, to where; nothing is
+/// written before Enter. The same in both apps: they hand it keys and draw [`Sheet::vm`].
+#[derive(Clone, Debug)]
+pub struct Sheet {
+    data: PathBuf,
+    sql: String,
+    /// What is exported, in words ("会话列表里的 12 条会话").
+    pub what: String,
+    /// Rows of the result, and the trajectories it names.
+    pub rows: usize,
+    pub trajectories: usize,
+    pub format: Format,
+    dir: PathBuf,
+    /// Stamp for the file name (yyyymmdd-hhmm, local time).
+    stamp: String,
+    pub stage: SheetStage,
+    /// What the export did, or why it failed.
+    pub result: String,
+    work: bool,
+}
+
+/// What [`Sheet::vm`] gives the front ends.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct SheetVm {
+    pub what: String,
+    pub size: String,
+    pub formats: Vec<(String, bool)>,
+    pub to: String,
+    pub redaction: String,
+    pub stage: SheetStage,
+    pub result: String,
+    pub help: String,
+}
+
+/// Writing one export, off the key path.
+pub struct SheetWork {
+    data: PathBuf,
+    sql: String,
+    format: Format,
+    out: PathBuf,
+}
+
+impl SheetWork {
+    /// Write it: the text to show, or why not.
+    pub fn run(self) -> std::result::Result<String, String> {
+        let go = || -> Result<String> {
+            check_out(&self.out, &protected_dirs(&self.data))?;
+            let store = crate::index::open_store_reader(&self.data)?;
+            let q = Query::open(&store)?;
+            let opts = Options { redact: true, skip: Vec::new() };
+            let o = export(&q, &self.sql, self.format, Some(&self.out), &opts)?;
+            Ok(describe(&o, self.format, true))
+        };
+        go().map_err(|e| format!("{e:#}"))
+    }
+}
+
+fn sql_list(xs: &[String]) -> String {
+    xs.iter().map(|x| format!("'{}'", x.replace('\'', "''"))).collect::<Vec<_>>().join(", ")
+}
+
+impl Sheet {
+    /// A sheet for the rows of `sql`; None (with why) when the index cannot be read.
+    pub fn new(
+        data: &Path,
+        what: String,
+        sql: String,
+        now_ms: i64,
+        tz_offset_min: i32,
+    ) -> std::result::Result<Sheet, String> {
+        let dir = export_dir().ok_or("没有放导出文件的目录（设 TSCOPE_EXPORT_DIR）")?;
+        let count = || -> Result<(usize, usize)> {
+            let store = crate::index::open_store_reader(data)?;
+            let q = Query::open(&store)?;
+            let rows = q.number(&format!("SELECT count(*) FROM ({sql})"))? as usize;
+            let trajectories = paths_of(&q, &sql).map(|p| p.len()).unwrap_or(0);
+            Ok((rows, trajectories))
+        };
+        let (rows, trajectories) = count().map_err(|e| format!("{e:#}"))?;
+        let stamp = stamp(now_ms, tz_offset_min);
+        Ok(Sheet {
+            data: data.to_path_buf(),
+            sql,
+            what,
+            rows,
+            trajectories,
+            format: if trajectories > 0 { Format::Tsm } else { Format::Parquet },
+            dir,
+            stamp,
+            stage: SheetStage::Plan,
+            result: String::new(),
+            work: false,
+        })
+    }
+
+    /// The sessions a list shows (the search page's list, or what a search found).
+    pub fn for_sessions(
+        data: &Path,
+        paths: &[String],
+        search: &str,
+        now_ms: i64,
+        tz: i32,
+    ) -> std::result::Result<Sheet, String> {
+        if paths.is_empty() {
+            return Err("列表是空的，没有可导出的".into());
+        }
+        let what = if search.trim().is_empty() {
+            format!("会话列表里的 {} 条会话", paths.len())
+        } else {
+            format!("搜索“{}”找到的 {} 条会话", search.trim(), paths.len())
+        };
+        let sql = format!("SELECT * FROM trajectories WHERE path IN ({})", sql_list(paths));
+        Sheet::new(data, what, sql, now_ms, tz)
+    }
+
+    /// The samples of the tasks a task table shows (its tab).
+    pub fn for_tasks(
+        data: &Path,
+        t: &crate::tasks::TaskTable,
+        tab: &str,
+        now_ms: i64,
+        tz: i32,
+    ) -> std::result::Result<Sheet, String> {
+        if t.rows.is_empty() {
+            return Err("这一栏没有题目，没有可导出的".into());
+        }
+        let ids: Vec<String> = t.rows.iter().map(|r| r.task_id.clone()).collect();
+        let what = format!("数据集 {} 里“{tab}”的 {} 道题的全部样本", t.dataset, ids.len());
+        let sql = format!(
+            "SELECT * FROM trajectories WHERE harness = 'dataset' AND dataset = {} AND coalesce(task_id, native_id) IN ({})",
+            sql_list(std::slice::from_ref(&t.dataset)),
+            sql_list(&ids)
+        );
+        Sheet::new(data, what, sql, now_ms, tz)
+    }
+
+    /// What the review queue's query picks (all of it, labelled or not).
+    pub fn for_review(
+        data: &Path,
+        r: &crate::labels::Review,
+        now_ms: i64,
+        tz: i32,
+    ) -> std::result::Result<Sheet, String> {
+        let sql = tscope_query::tql::compile(&r.ran, now_ms).map_err(|e| format!("{e:#}"))?;
+        Sheet::new(data, format!("审查队列的查询 {} 选出的全部", r.ran), sql, now_ms, tz)
+    }
+
+    /// Where it will be written: the folder and a name from the time, never a title.
+    pub fn out(&self) -> PathBuf {
+        let ext = match self.format {
+            Format::Parquet => ".parquet",
+            Format::Csv => ".csv",
+            Format::Tsm => ".jsonl",
+            Format::Sts => "-sts",
+        };
+        let mut n = 1;
+        loop {
+            let tail = if n == 1 { String::new() } else { format!("-{n}") };
+            let p = self.dir.join(format!("trajscope-{}{tail}{ext}", self.stamp));
+            if !p.exists() && !sidecar(&p).exists() {
+                return p;
+            }
+            n += 1;
+        }
+    }
+
+    /// A key. False: the sheet is done with and should close.
+    pub fn key(&mut self, k: &str) -> bool {
+        match self.stage {
+            SheetStage::Writing => true,
+            SheetStage::Done | SheetStage::Failed => !matches!(k, "enter" | "escape" | "backspace"),
+            SheetStage::Plan => {
+                let i = FORMATS.iter().position(|f| *f == self.format).unwrap_or(0);
+                match k {
+                    "tab" | "right" | "l" => self.format = FORMATS[(i + 1) % FORMATS.len()],
+                    "shift+tab" | "left" | "h" => self.format = FORMATS[(i + FORMATS.len() - 1) % FORMATS.len()],
+                    "enter" => {
+                        if self.format.per_trajectory() && self.trajectories == 0 {
+                            self.result = "选出的行里没有 path 或 traj_id，只能导成 Parquet 或 CSV".into();
+                        } else {
+                            self.stage = SheetStage::Writing;
+                            self.result.clear();
+                            self.work = true;
+                        }
+                    }
+                    "escape" | "backspace" => return false,
+                    _ => {}
+                }
+                true
+            }
+        }
+    }
+
+    /// The write Enter asked for, once.
+    pub fn take_work(&mut self) -> Option<SheetWork> {
+        if !std::mem::take(&mut self.work) {
+            return None;
+        }
+        Some(SheetWork { data: self.data.clone(), sql: self.sql.clone(), format: self.format, out: self.out() })
+    }
+
+    pub fn work_done(&mut self, r: std::result::Result<String, String>) {
+        (self.stage, self.result) = match r {
+            Ok(t) => (SheetStage::Done, t),
+            Err(e) => (SheetStage::Failed, format!("没有导出：{e}")),
+        };
+    }
+
+    pub fn vm(&self) -> SheetVm {
+        let size = if self.format.per_trajectory() {
+            format!("{} 条轨迹", self.trajectories)
+        } else {
+            format!("{} 行", self.rows)
+        };
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let out = self.out();
+        let to = match home.as_deref().and_then(|h| out.strip_prefix(h).ok()) {
+            Some(rest) => format!("~/{}", rest.display()),
+            None => out.display().to_string(),
+        };
+        let help = match self.stage {
+            SheetStage::Plan => "Tab 换格式 · Enter 导出 · Esc 不导了",
+            SheetStage::Writing => "正在写……",
+            _ => "Enter 或 Esc 关掉",
+        };
+        SheetVm {
+            what: self.what.clone(),
+            size,
+            formats: FORMATS.iter().map(|f| (f.name().to_string(), *f == self.format)).collect(),
+            to,
+            redaction: format!(
+                "默认脱敏（规则第 {VERSION} 版）：已知格式的密钥、写在密钥名字后面的值、路径里的用户名、邮箱、账号 id；换了几处，导出后告诉你。{}",
+                tscope_analysis::redact::NOT_COVERED
+            ),
+            stage: self.stage,
+            result: self.result.clone(),
+            help: help.into(),
+        }
+    }
+}
+
+/// yyyymmdd-hhmm at `ms` in the given offset.
+fn stamp(ms: i64, tz_offset_min: i32) -> String {
+    let (y, m, d) = crate::home::civil(ms, tz_offset_min);
+    let secs = (ms.div_euclid(1000) + i64::from(tz_offset_min) * 60).rem_euclid(86_400);
+    format!("{y:04}{m:02}{d:02}-{:02}{:02}", secs / 3600, secs % 3600 / 60)
+}

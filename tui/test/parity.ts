@@ -14,10 +14,15 @@ const index = join(root, "target", "parity", "data", "index")
 const scripts = JSON.parse(readFileSync(join(root, "tests", "parity", "scripts.json"), "utf8"))
 const out = join(root, "target", "parity", "tui")
 mkdirSync(out, { recursive: true })
+// 05 M6-2: exports go where the desktop side's went.
+const exports = join(root, "target", "parity", "exports")
+mkdirSync(exports, { recursive: true })
+process.env.TSCOPE_EXPORT_DIR = exports
 
 /** What both front ends show, from the terminal app's last state. */
 function state(vm: any, rows: any[]): any {
-  const s: any = { screen: vm.screen }
+  const e = vm.export
+  const s: any = { screen: vm.screen, export: e ? { what: e.what, size: e.size, formats: e.formats, stage: e.stage } : null }
   const p = vm.page
   switch (vm.screen) {
     case "reader":

@@ -19,6 +19,7 @@ export interface Ui {
 
 /** A key as the core names it: `j`, `G`, `enter`, `shift+tab`. */
 export function keyName(key: Key): string | undefined {
+  if (key.name === "char" && key.ctrl) return `ctrl+${key.base}`
   if (key.name === "char") return key.text
   if (key.name === "tab" && key.shift) return "shift+tab"
   return key.name
@@ -27,7 +28,7 @@ export function keyName(key: Key): string | undefined {
 /** Whether typed text goes to a text box now: the search page, the stats query, the reader's
  *  search, its note box. */
 function typing(vm: Json): boolean {
-  if (!vm) return false
+  if (!vm || vm.export) return false
   if (vm.screen === "sessions") return true
   if (vm.screen === "stats" || vm.screen === "review") return !!vm.editing
   if (vm.screen === "reader") return !!vm.page?.search?.on || !!vm.page?.note || vm.page?.ask?.stage === "typing"
@@ -103,7 +104,7 @@ export function createApp(core: Backend, redraw: () => void = () => {}) {
     keys(key: Key) {
       const name = keyName(key)
       if (!name) return false
-      if (key.ctrl && name === "c") return false
+      if (name === "ctrl+c") return false
       const text = typing(ui.vm) && key.name === "char" && !key.ctrl
       run(async () => {
         const r = text ? await core.call("type", { text: key.text }) : await core.call("key", { key: name })

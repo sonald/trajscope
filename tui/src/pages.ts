@@ -107,6 +107,7 @@ export function draw(frame: Frame, ui: Ui) {
       reader(frame, { x: body.x, y: top.y, columns: body.columns, rows: body.rows + 1 }, ui, st)
       break
   }
+  if (vm.export) exportBox(frame, body, vm.export, st)
   // The bottom line: what went wrong, else the keys.
   const msg = ui.error ?? vm.notice
   if (msg) put(frame, foot.x + 1, foot.y, msg, foot.columns - 2, st.bad)
@@ -115,13 +116,14 @@ export function draw(frame: Frame, ui: Ui) {
 }
 
 function hints(vm: Json): string {
+  if (vm.export) return vm.export.help
   switch (vm.screen) {
     case "home":
       return "j/k 移动 · Enter 打开 · / 搜索全部会话 · Ctrl+C 退出"
     case "sessions":
-      return "打字就搜 · ↑/↓ 移动 · Enter 打开 · Esc 清空或回主页"
+      return "打字就搜 · ↑/↓ 移动 · Enter 打开 · Ctrl+E 导出 · Esc 清空或回主页"
     case "tasks":
-      return "j/k 移动 · Tab 换页签 · Enter 看这道题的采样 · Backspace 回数据集"
+      return "j/k 移动 · Tab 换页签 · Enter 看这道题的采样 · Ctrl+E 导出 · Backspace 回数据集"
     case "group":
       return "←/→ 或 j/k 选采样 · Enter 打开 · Backspace 回题目表"
     case "settings":
@@ -137,7 +139,7 @@ function hints(vm: Json): string {
       return `j/k 换判定列 · Tab 换页签${next} · n 加一列 · Esc 回主页`
     }
     case "review":
-      return vm.editing ? "改查询（要有 traj_id 列）· Enter 运行 · Esc 不改了" : "j/k 移动（往下就是跳过）· Enter 打开去标 · / 改查询 · Esc 回主页"
+      return vm.editing ? "改查询（要有 traj_id 列）· Enter 运行 · Esc 不改了" : "j/k 移动（往下就是跳过）· Enter 打开去标 · / 改查询 · Ctrl+E 导出 · Esc 回主页"
     case "stats":
       return vm.editing ? "改查询 · Enter 运行 · Esc 不改了" : "/ 改查询 · w 周 · m 月 · j/k 移动 · Enter 打开"
     case "reader": {
@@ -334,6 +336,35 @@ function judgeBox(frame: Frame, area: Rect, s: Json, st: Styles) {
     text(frame, x, y0 + i, edge, st.muted)
   }
   put(frame, x + 2, y0 + 1, "发送给模型之前", inner, st.bold)
+  body.slice(0, h - 4).forEach(([l, style], i) => put(frame, x + 2, y0 + 3 + i, l, inner, style))
+}
+
+/** 导出 (05 M6-2): what, how many, which format, where; nothing is written before Enter. */
+function exportBox(frame: Frame, area: Rect, s: Json, st: Styles) {
+  const w = Math.min(area.columns - 8, 84)
+  const inner = w - 4
+  const body: [string, any][] = []
+  for (const l of wrap(s.what, inner)) body.push([l, undefined])
+  body.push(["", undefined])
+  body.push([`大小  ${s.size}`, undefined])
+  body.push([`格式  ${s.formats.map(([n, on]: [string, boolean]) => (on ? `[${n}]` : n)).join("  ")}`, undefined])
+  body.push([`写到  ${s.to}`, undefined])
+  body.push(["", undefined])
+  for (const l of wrap(s.redaction, inner)) body.push([l, st.muted])
+  if (s.result) {
+    body.push(["", undefined])
+    for (const l of wrap(s.result, inner)) body.push([l, s.stage === "failed" ? st.bad : undefined])
+  }
+  body.push(["", undefined])
+  body.push([s.help, st.bold])
+  const h = Math.min(area.rows - 2, body.length + 4)
+  const x = area.x + Math.floor((area.columns - w) / 2)
+  const y0 = area.y + Math.max(1, Math.floor((area.rows - h) / 2))
+  for (let i = 0; i < h; i++) {
+    const edge = i === 0 ? `┌${"─".repeat(w - 2)}┐` : i === h - 1 ? `└${"─".repeat(w - 2)}┘` : `│${" ".repeat(w - 2)}│`
+    text(frame, x, y0 + i, edge, st.muted)
+  }
+  put(frame, x + 2, y0 + 1, s.stage === "done" ? "导出好了" : "导出", inner, st.bold)
   body.slice(0, h - 4).forEach(([l, style], i) => put(frame, x + 2, y0 + 3 + i, l, inner, style))
 }
 

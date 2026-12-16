@@ -11,6 +11,9 @@
 //! - `goto {screen}` → `{state}`: `home`, `sessions`, `datasets`, `stats`
 //! - `filter {everything}` → `{state}`: the session list's filter; `everything: true` keeps all
 //!
+//! The state has `export` (05 M6-2) while the export sheet shows (Ctrl+E on the session list,
+//! the task table and the review queue): it then takes every key.
+//!
 //! Every response is at most 1 MiB encoded (02 §7.2); long texts in the state are cut at 256
 //! KiB and a rows window shrinks until it fits.
 

@@ -255,3 +255,65 @@ fn where_not_to_write() {
         .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".part"));
     assert_eq!(parts.count(), 0);
 }
+
+/// 05 M6-2: the sheet both apps show. Nothing is written before Enter; Tab changes the
+/// format; a write ends in the file and its summary; Esc closes; a result without paths
+/// cannot be written as trajectories.
+#[test]
+fn the_sheet() {
+    use tscope_service::export::{Sheet, SheetStage};
+    let dir = tempfile::tempdir().unwrap();
+    let data = indexed(dir.path());
+    let to = dir.path().join("exports");
+    fs::create_dir(&to).unwrap();
+    // SAFETY: only this test in this file reads the variable.
+    unsafe { std::env::set_var("TSCOPE_EXPORT_DIR", &to) };
+    let q = query(&data);
+    let paths: Vec<String> = q
+        .table("select path from trajectories order by path")
+        .unwrap()
+        .rows
+        .into_iter()
+        .filter_map(|r| r[0].clone())
+        .collect();
+    let mut s = Sheet::for_sessions(&data, &paths, "", START, 480).unwrap();
+    assert_eq!(s.trajectories, paths.len());
+    assert_eq!(s.format, Format::Tsm);
+    let vm = s.vm();
+    assert!(vm.to.contains("trajscope-20261212-") && vm.to.ends_with(".jsonl"), "{}", vm.to);
+    assert!(vm.redaction.contains("不会找出"));
+    s.key("tab");
+    assert_eq!(s.format, Format::Sts);
+    s.key("shift+tab");
+    s.key("shift+tab");
+    assert_eq!(s.format, Format::Csv);
+    assert!(s.take_work().is_none(), "nothing before Enter");
+    assert_eq!(fs::read_dir(&to).unwrap().count(), 0);
+    assert!(s.key("enter"));
+    assert_eq!(s.stage, SheetStage::Writing);
+    assert!(s.key("escape"), "a write going on keeps the sheet");
+    let w = s.take_work().unwrap();
+    assert!(s.take_work().is_none());
+    s.work_done(w.run());
+    assert_eq!(s.stage, SheetStage::Done, "{}", s.result);
+    assert!(s.result.contains("读回") && !s.result.contains("alice"), "{}", s.result);
+    let names: Vec<String> =
+        fs::read_dir(&to).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into()).collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(!s.key("enter"), "Enter closes it now");
+    // The next one gets a name of its own.
+    let s2 = Sheet::for_sessions(&data, &paths, "", START, 480).unwrap();
+    let mut s2 = s2;
+    s2.key("shift+tab");
+    assert!(s2.out().to_string_lossy().ends_with("-2.csv"), "{}", s2.out().display());
+    assert!(!s2.key("escape"));
+    // A query without paths: only tables.
+    let mut s3 = Sheet::new(&data, "x".into(), sql("| group harness | agg n = count()"), START, 0).unwrap();
+    assert_eq!((s3.trajectories, s3.format), (0, Format::Parquet));
+    s3.key("tab");
+    s3.key("tab");
+    s3.key("enter");
+    assert_eq!(s3.stage, SheetStage::Plan);
+    assert!(s3.result.contains("只能导成 Parquet 或 CSV"));
+    assert!(Sheet::for_sessions(&data, &[], "", START, 0).is_err());
+}

@@ -188,9 +188,18 @@ fn settings_state(config: &Path) -> Value {
     json!({"enabled": v.enabled, "kind": v.kind, "model": v.model, "confirm_first": v.confirm_first, "key": v.key})
 }
 
+/// 05 M6-2: the export sheet, without where it writes (the file name has the minute in it,
+/// and the second side's name gets a -2).
+fn sheet_state(s: Option<&tscope_service::export::Sheet>) -> Value {
+    s.map_or(Value::Null, |s| {
+        let vm = s.vm();
+        json!({"what": vm.what, "size": vm.size, "formats": vm.formats, "stage": vm.stage})
+    })
+}
+
 fn shell_state(s: &Shell) -> Value {
     let screen = serde_json::to_value(s.screen).unwrap();
-    let mut v = json!({"screen": screen});
+    let mut v = json!({"screen": screen, "export": sheet_state(s.export.as_ref())});
     match s.screen {
         tscope_service::shell::Screen::Reader => v["reader"] = s.reader.as_ref().map_or(Value::Null, reader_state),
         tscope_service::shell::Screen::Home if s.keyed => v["cursor"] = json!(s.cursor),
@@ -232,7 +241,8 @@ fn gpui_state(app: &Entity<AppView>, cx: &mut VisualTestContext) -> Value {
             v.compare.as_ref().map(|c| c.summary()),
         )
     });
-    let mut out = json!({"screen": screen_name(screen)});
+    let export = app.read_with(cx, |v, _| sheet_state(v.export.as_ref()));
+    let mut out = json!({"screen": screen_name(screen), "export": export});
     match screen {
         Screen::Reader => out["reader"] = reader.map_or(Value::Null, |r| r.read_with(cx, |r, _| reader_state(&r.nav))),
         Screen::Home if keyed => out["cursor"] = json!(cursor),
@@ -271,7 +281,12 @@ fn settle(app: &Entity<AppView>, cx: &mut VisualTestContext) {
     loop {
         cx.run_until_parked();
         let busy = app.read_with(cx, |v, _| {
-            v.is_searching() || v.is_loading_tasks() || v.is_loading_stats() || v.is_filtering() || v.is_judging()
+            v.is_searching()
+                || v.is_loading_tasks()
+                || v.is_loading_stats()
+                || v.is_filtering()
+                || v.is_judging()
+                || v.is_exporting()
         });
         if !busy {
             break;
@@ -284,6 +299,7 @@ fn settle(app: &Entity<AppView>, cx: &mut VisualTestContext) {
 fn gpui_key(k: &str) -> String {
     match k {
         "shift+tab" => "shift-tab".into(),
+        k if k.starts_with("ctrl+") => k.replace('+', "-"),
         k => k.into(),
     }
 }
@@ -291,6 +307,12 @@ fn gpui_key(k: &str) -> String {
 #[gpui::test]
 fn the_desktop_app_and_the_core_agree(cx: &mut TestAppContext) {
     let dir = prepare();
+    // 05 M6-2: exports go here (the terminal app's run sets the same).
+    let exports = root().join("target/parity/exports");
+    let _ = fs::remove_dir_all(&exports);
+    fs::create_dir_all(&exports).unwrap();
+    // SAFETY: set before anything else in this test reads the environment.
+    unsafe { std::env::set_var("TSCOPE_EXPORT_DIR", &exports) };
     let scripts: Vec<Value> =
         serde_json::from_slice(&fs::read(root().join("tests/parity/scripts.json")).unwrap()).unwrap();
     let out = root().join("target/parity/gpui");

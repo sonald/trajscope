@@ -83,6 +83,11 @@ pub struct Shell {
     // 判定列
     pub judges: Option<crate::judge::JudgePage>,
     pub review: Option<crate::labels::Review>,
+    /// 导出 (05 M6-2): the plan sheet over the session list, the task table or the review queue
+    /// (Ctrl+E); while it shows it has the keys.
+    pub export: Option<crate::export::Sheet>,
+    export_tx: std::sync::mpsc::Sender<Result<String, String>>,
+    export_rx: std::sync::mpsc::Receiver<Result<String, String>>,
     /// Requests running off the key path, and where their answers arrive.
     done_tx: std::sync::mpsc::Sender<crate::ask::Done>,
     done_rx: std::sync::mpsc::Receiver<crate::ask::Done>,
@@ -118,6 +123,7 @@ impl Shell {
     pub fn new(data: &Path, tz_offset_min: i32) -> Shell {
         let (tx, rx) = std::sync::mpsc::channel();
         let (judge_tx, judge_rx) = std::sync::mpsc::channel();
+        let (export_tx, export_rx) = std::sync::mpsc::channel();
         let mut s = Shell {
             data: data.to_path_buf(),
             tz_offset_min,
@@ -152,6 +158,9 @@ impl Shell {
             done_rx: rx,
             judge_tx,
             judge_rx,
+            export: None,
+            export_tx,
+            export_rx,
             running: 0,
         };
         s.enter_home();
@@ -323,6 +332,37 @@ impl Shell {
         self.cursor = self.cursor.min(len.saturating_sub(1));
     }
 
+    /// 导出 (05 M6-2): the sheet for what this page lists.
+    pub fn open_export(&mut self) {
+        let (now, tz) = (self.now(), self.tz_offset_min);
+        let sheet = match self.screen {
+            Screen::Sessions => {
+                let paths: Vec<String> = if self.query.trim().is_empty() {
+                    self.all.iter().map(|r| r.path.clone()).collect()
+                } else {
+                    self.found.iter().map(|s| s.session.path.clone()).collect()
+                };
+                crate::export::Sheet::for_sessions(&self.data, &paths, &self.query, now, tz)
+            }
+            Screen::Tasks => match &self.tasks {
+                Some(t) => crate::export::Sheet::for_tasks(&self.data, t, self.task_tab.text(), now, tz),
+                None => Err("题目表还没出来".into()),
+            },
+            Screen::Review => match &self.review {
+                Some(r) => crate::export::Sheet::for_review(&self.data, r, now, tz),
+                None => Err("审查队列还没出来".into()),
+            },
+            _ => return,
+        };
+        match sheet {
+            Ok(s) => {
+                self.export = Some(s);
+                self.notice = None;
+            }
+            Err(e) => self.notice = Some(e),
+        }
+    }
+
     pub fn enter_stats(&mut self) {
         self.screen = Screen::Stats;
         self.cursor = 0;
@@ -442,6 +482,13 @@ impl Shell {
 
     /// Start what the reader or the 判定列 page asked to run (LLM requests) on a thread.
     fn pump(&mut self) {
+        if let Some(w) = self.export.as_mut().and_then(crate::export::Sheet::take_work) {
+            let tx = self.export_tx.clone();
+            self.running += 1;
+            std::thread::spawn(move || {
+                let _ = tx.send(w.run());
+            });
+        }
         let Some(env) = self.llm.clone() else { return };
         if let Some(w) = self.reader.as_mut().and_then(ReaderNav::take_work) {
             let (env, tx) = (env.clone(), self.done_tx.clone());
@@ -480,6 +527,13 @@ impl Shell {
             self.judge_done(d);
             got = true;
         }
+        while let Ok(r) = self.export_rx.try_recv() {
+            self.running -= 1;
+            if let Some(s) = &mut self.export {
+                s.work_done(r);
+            }
+            got = true;
+        }
         // A plan that came back may be followed by nothing; a send starts here.
         self.pump();
         got
@@ -501,6 +555,16 @@ impl Shell {
     }
 
     fn key_inner(&mut self, k: &str) -> bool {
+        if let Some(sheet) = &mut self.export {
+            if !sheet.key(k) {
+                self.export = None;
+            }
+            return true;
+        }
+        if k == "ctrl+e" && matches!(self.screen, Screen::Sessions | Screen::Tasks | Screen::Review) {
+            self.open_export();
+            return true;
+        }
         if self.screen == Screen::Reader {
             return self.reader_key(k);
         }
@@ -853,7 +917,8 @@ impl Shell {
                 self.review.as_ref().map_or(Value::Null, |r| serde_json::to_value(r.vm()).unwrap_or(Value::Null))
             }
         };
-        json!({"screen": self.screen, "cursor": self.cursor, "keyed": self.keyed, "notice": self.notice, "editing": self.editing, "busy": self.busy(), "page": page})
+        json!({"screen": self.screen, "cursor": self.cursor, "keyed": self.keyed, "notice": self.notice, "editing": self.editing, "busy": self.busy(), "page": page,
+            "export": self.export.as_ref().map(|s| s.vm())})
     }
 
     /// Rows `from..from + count` of the reader's conversation (at most 100, 02 §7.2).
