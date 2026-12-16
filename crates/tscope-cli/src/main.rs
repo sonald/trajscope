@@ -162,6 +162,20 @@ enum Cmd {
         #[arg(long)]
         count: bool,
     },
+    /// Redact a JSONL file (keys, tokens, passwords, user names in paths, e-mail addresses,
+    /// account ids): list what would change (values masked), or write the redacted file.
+    Redact {
+        file: PathBuf,
+        /// Write the redacted file here (never over the file read).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Ids (from the list) not to change, comma separated.
+        #[arg(long, value_delimiter = ',')]
+        skip: Vec<String>,
+        /// Only how many per rule and under which keys (no values at all).
+        #[arg(long)]
+        counts: bool,
+    },
     /// Counts over the whole index (sessions, turns, tools, tokens, cost, this week).
     Stats {
         /// The 统计 page instead: week or month, by project and day, costliest sessions.
@@ -1011,6 +1025,26 @@ fn run(cli: Cli) -> Result<ExitCode> {
             };
             let c = tscope_service::compare::compare_files(&at(left)?, &at(right)?)?;
             print!("{}", tscope_service::compare::dump(&c));
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Redact { file, out, skip, counts } => {
+            let (lines, changes) = tscope_service::redact::file(&file, &skip)?;
+            if counts {
+                print!("{}", tscope_service::redact::counts(&changes));
+            } else {
+                print!("{}", tscope_service::redact::dump(&changes));
+            }
+            if let Some(out) = out {
+                let same =
+                    |a: &Path, b: &Path| a.canonicalize().ok().zip(b.canonicalize().ok()).is_some_and(|(x, y)| x == y);
+                if out.exists() && same(&out, &file) {
+                    anyhow::bail!("不写回读的那个文件：换一个 --out");
+                }
+                let mut body = lines.join("\n");
+                body.push('\n');
+                std::fs::write(&out, body).with_context(|| format!("写不了 {}", out.display()))?;
+                println!("写好了 {}", out.display());
+            }
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Detect { file, count } => {

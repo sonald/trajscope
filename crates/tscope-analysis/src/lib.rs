@@ -6,3 +6,4 @@ pub mod align;
 pub mod detect;
 pub mod judge;
 pub mod llm;
+pub mod redact;

@@ -21,6 +21,7 @@ pub mod llm;
 pub mod nav;
 pub mod overview;
 pub mod reader;
+pub mod redact;
 pub mod remote;
 pub mod sample;
 pub mod search;
