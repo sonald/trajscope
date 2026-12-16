@@ -161,6 +161,8 @@ impl AppView {
             .items_center()
             .justify_center()
             .bg(gpui_kit::hsla(0., 0., 0., 0.25))
+            // The page under it takes no clicks while it shows.
+            .occlude()
             .child(card)
     }
 }

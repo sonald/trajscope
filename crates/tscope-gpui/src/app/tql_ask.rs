@@ -229,6 +229,14 @@ impl AppView {
             .when(vm.stage != Stage::Typing, |d| d.child(div().child(format!("你问：{}", vm.asked))))
             .child(body)
             .child(div().text_size(px(13.5)).text_color(p.faint).child(vm.help));
-        div().absolute().inset_0().flex().items_center().justify_center().bg(hsla(0., 0., 0., 0.28)).child(card)
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(hsla(0., 0., 0., 0.28))
+            .occlude()
+            .child(card)
     }
 }

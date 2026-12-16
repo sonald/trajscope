@@ -288,10 +288,18 @@ impl AppView {
         .detach();
         let tql_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("例如：上个月花费超过 5 美元、用了 Opus 的会话"));
-        cx.subscribe_in(&tql_input, window, |this, _, ev: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = ev {
-                this.tql_sentence_done(window, cx);
+        cx.subscribe_in(&tql_input, window, |this, input, ev: &InputEvent, window, cx| match ev {
+            // Kept as typed, so focus moving away and back does not lose it.
+            InputEvent::Change => {
+                let q = input.read(cx).value().to_string();
+                if let Some(a) = &mut this.tql_ask
+                    && a.stage == tscope_service::tql_ask::Stage::Typing
+                {
+                    a.draft = q;
+                }
             }
+            InputEvent::PressEnter { .. } => this.tql_sentence_done(window, cx),
+            _ => {}
         })
         .detach();
         let mut v = AppView {
@@ -2441,6 +2449,8 @@ impl AppView {
             .items_center()
             .justify_center()
             .bg(gpui_kit::hsla(0., 0., 0., 0.25))
+            // The page under it takes no clicks while it shows.
+            .occlude()
             .child(card)
     }
 }

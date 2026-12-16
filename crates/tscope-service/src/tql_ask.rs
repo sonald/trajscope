@@ -19,8 +19,9 @@ use crate::llm::Keys;
 pub const PLACE: &str = "tql:用一句话问";
 /// The prompt's version (part of what a request is).
 pub const PROMPT_VERSION: &str = "tql-1";
-/// At most this many tokens of answer: one query.
-const MAX_OUTPUT: u64 = 1_000;
+/// At most this many tokens of answer: the query is one line, but a model that thinks first
+/// counts its thinking here too.
+const MAX_OUTPUT: u64 = 4_000;
 
 /// Which box the query goes to: it decides what the query may be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

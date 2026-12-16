@@ -494,7 +494,17 @@ impl AppView {
                         this.judge_key("enter", cx);
                     }))),
             );
-        Some(div().absolute().inset_0().flex().items_center().justify_center().bg(hsla(0., 0., 0., 0.28)).child(card))
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(hsla(0., 0., 0., 0.28))
+                .occlude()
+                .child(card),
+        )
     }
 }
 

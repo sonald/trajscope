@@ -129,6 +129,12 @@ fn a_sentence_becomes_a_query_in_the_stats_box(cx: &mut TestAppContext) {
     assert!(app.update_in(cx, |v, window, cx| v.tql_typing(window, cx)));
     cx.simulate_input("花费超过一美元的会话 h");
     assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Stats);
+    // Focus moved off the box (a click elsewhere) and a key: the sentence is still there.
+    app.update_in(cx, |v, window, cx| window.focus(&v.focus_handle(cx), cx));
+    cx.simulate_keystrokes("j");
+    let kept =
+        app.update_in(cx, |v, window, cx| (v.tql_input().read(cx).value().to_string(), v.tql_typing(window, cx)));
+    assert_eq!(kept, ("花费超过一美元的会话 h".to_string(), true));
 
     // Enter: what goes out, nothing sent yet; the box is modal.
     cx.simulate_keystrokes("enter");
