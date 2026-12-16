@@ -1,0 +1,15 @@
+# verifiers v1 Episodes (06 M6-7): `vf-run` writes them to outputs/<run>/traces.jsonl, prime-rl's
+# file monitor to <output_dir>/monitors/file/traces/stream/NNNNN.jsonl[.zst] (one episode a line;
+# the trainer's advantage and the step that shipped a trace are updates under
+# traces/annotations/, folded in by the importer). One trajectory per trace; `group.id` is the
+# rollout group; the task is `task.key` (else its hash). The rest is read in `hf::episodes`.
+name = "verifiers/episodes"
+sniff = ["id", "task", "traces"]
+
+[fields]
+task_id = "task.key"
+group = "group.id"
+
+[steps]
+shape = "episodes"
+column = "traces"

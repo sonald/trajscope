@@ -3,7 +3,8 @@
 # `score` (the reward summed over tokens), `step`, `gts` (from 0.5), any reward_extra_info columns,
 # and from the TransferQueue trainer `uid` = `{group}_{session}_{index}`.
 # Without `uid` (released trainers before it) samples of the same input at the same step are one
-# group, marked derived. No advantage on disk; a dialogue is one text, not messages.
+# group, marked derived. Released verl writes no advantage; a fork that adds an `advantage` column
+# has it read (other `advantage…` columns are not reward parts). A dialogue is one text.
 name = "verl/rollout-dump"
 sniff = ["input", "output", "score", "step"]
 
@@ -11,6 +12,7 @@ sniff = ["input", "output", "score", "step"]
 train_step = "step"
 reward = "score"
 reward_parts = "*"
+advantage = "advantage"
 group = "uid"
 group_cut = 2
 derive_group = true

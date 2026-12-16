@@ -49,26 +49,28 @@ pub fn row_files(toml: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Each row of a file in turn, without holding them all: Parquet and JSON Lines are read a
-/// row at a time; a JSON document (a list, or a datasets-server answer) whole.
 /// The file itself, or a folder's Parquet / JSON Lines / JSON files in step order (`9.jsonl`
-/// before `10.jsonl`; `completions_00010.parquet` by its number).
+/// before `10.jsonl`; `completions_00010.parquet` by its number). A prime-rl trace folder
+/// (`traces/`, with `stream/` in it) gives its stream's chunks, sealed (`.jsonl.zst`) or not.
 pub fn files_in(path: &Path) -> Result<Vec<PathBuf>> {
     if !path.is_dir() {
         return Ok(vec![path.to_path_buf()]);
     }
+    let stream = path.join("stream");
+    let path = if stream.is_dir() { stream.as_path() } else { path };
     let mut v: Vec<PathBuf> = fs::read_dir(path)
         .with_context(|| format!("读不了 {}", path.display()))?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| {
             p.is_file()
                 && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                    !n.starts_with('.') && [".parquet", ".jsonl", ".json"].iter().any(|x| n.ends_with(x))
+                    !n.starts_with('.') && [".parquet", ".jsonl", ".json", ".jsonl.zst"].iter().any(|x| n.ends_with(x))
                 })
         })
         .collect();
     let number = |p: &PathBuf| -> u64 {
-        let n = p.file_stem().and_then(|n| n.to_str()).unwrap_or_default();
+        let n = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        let n = n.split('.').next().unwrap_or_default();
         let digits: String =
             n.chars().rev().take_while(char::is_ascii_digit).collect::<Vec<_>>().into_iter().rev().collect();
         digits.parse().unwrap_or(u64::MAX)
@@ -80,8 +82,24 @@ pub fn files_in(path: &Path) -> Result<Vec<PathBuf>> {
     Ok(v)
 }
 
+/// Each row of a file in turn, without holding them all: Parquet and JSON Lines (also
+/// zstd-compressed, `.jsonl.zst`) are read a row at a time; a JSON document (a list, or a
+/// datasets-server answer) whole.
 pub fn for_each_row(path: &Path, f: &mut dyn FnMut(Value) -> Result<()>) -> Result<()> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    if name.ends_with(".jsonl.zst") {
+        use std::io::BufRead;
+        let file = fs::File::open(path).with_context(|| format!("读不了 {}", path.display()))?;
+        let reader = std::io::BufReader::new(zstd::Decoder::new(file)?);
+        for (i, line) in reader.lines().enumerate() {
+            let line = line.with_context(|| format!("{} 解压不了", path.display()))?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            f(serde_json::from_str(&line).with_context(|| format!("第 {} 行不是 JSON", i + 1))?)?;
+        }
+        return Ok(());
+    }
     if name.ends_with(".parquet") {
         use parquet::file::reader::{FileReader, SerializedFileReader};
         let reader = SerializedFileReader::new(fs::File::open(path)?)?;
@@ -115,6 +133,14 @@ pub fn read_rows(path: &Path) -> Result<Vec<Value>> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     if name.ends_with(".parquet") {
         return parquet_rows(path);
+    }
+    if name.ends_with(".jsonl.zst") {
+        let mut rows = Vec::new();
+        for_each_row(path, &mut |r| {
+            rows.push(r);
+            Ok(())
+        })?;
+        return Ok(rows);
     }
     let bytes = fs::read(path).with_context(|| format!("读不了 {}", path.display()))?;
     if name.ends_with(".jsonl") {
@@ -156,6 +182,8 @@ pub struct Imported {
     pub preset: String,
     pub rows: usize,
     pub trajectories: usize,
+    /// Rows that gave no trajectory (an Episode with no trace).
+    pub empty: usize,
     pub dir: PathBuf,
 }
 
@@ -213,7 +241,8 @@ pub fn import_with(
     fs::create_dir_all(tmp.join("rows"))?;
     let mut mapping: Option<Mapping> = named;
     let mut the_name: Option<String> = name.map(str::to_string);
-    let (mut rows, mut n) = (0u64, 0usize);
+    let (mut rows, mut n, mut empty) = (0u64, 0usize, 0usize);
+    let updates = trace_updates(files)?;
     // task → its samples' files, in sample order (for `sample::siblings`).
     let mut tasks: std::collections::BTreeMap<String, Vec<(u64, String)>> = Default::default();
     for f in files {
@@ -231,7 +260,22 @@ pub fn import_with(
             }
             let m = &*m;
             let name = the_name.get_or_insert_with(|| m.name.clone()).clone();
-            for t in hf::convert(&row, m, &name, rows) {
+            let mut row = row;
+            if !updates.is_empty()
+                && let Some(traces) = row.get_mut("traces").and_then(Value::as_array_mut)
+            {
+                for t in traces {
+                    if let Some(info) = t.get("id").and_then(Value::as_str).and_then(|id| updates.get(id)) {
+                        let old = t.get("info").cloned().unwrap_or(Value::Null);
+                        t["info"] = merged(old, info.clone());
+                    }
+                }
+            }
+            let made = hf::convert(&row, m, &name, rows);
+            if made.is_empty() {
+                empty += 1;
+            }
+            for t in made {
                 let file = match t.sample {
                     Some(s) => format!("{rows:08}-{s}.jsonl"),
                     None => format!("{rows:08}.jsonl"),
@@ -269,7 +313,53 @@ pub fn import_with(
     let dir = root(data).join(slug(&name));
     let _ = fs::remove_dir_all(&dir);
     fs::rename(&tmp, &dir)?;
-    Ok(Imported { name, preset: mapping.name, rows: rows as usize, trajectories: n, dir })
+    Ok(Imported { name, preset: mapping.name, rows: rows as usize, trajectories: n, empty, dir })
+}
+
+/// prime-rl's updates to the traces of these stream chunks, by trace id: each producer's
+/// `annotations/<producer>.index.jsonl` (the updates' scalars), folded in write order with the
+/// newest winning, as prime-rl's own reader does. Empty when the files are not a trace stream.
+fn trace_updates(files: &[PathBuf]) -> Result<std::collections::HashMap<String, Value>> {
+    let mut out: std::collections::HashMap<String, Value> = Default::default();
+    let mut dirs: Vec<PathBuf> = files
+        .iter()
+        .filter_map(|f| f.parent().filter(|d| d.file_name().is_some_and(|n| n == "stream"))?.parent())
+        .map(|d| d.join("annotations"))
+        .filter(|d| d.is_dir())
+        .collect();
+    dirs.dedup();
+    for dir in dirs {
+        let mut indexes: Vec<PathBuf> = fs::read_dir(&dir)?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && p.to_str().is_some_and(|n| n.ends_with(".index.jsonl")))
+            .collect();
+        indexes.sort();
+        for index in indexes {
+            for_each_row(&index, &mut |u| {
+                if let (Some(id), Some(info)) = (u.get("trace_id").and_then(Value::as_str), u.get("info")) {
+                    let old = out.remove(id).unwrap_or(Value::Null);
+                    out.insert(id.to_string(), merged(old, info.clone()));
+                }
+                Ok(())
+            })?;
+        }
+    }
+    Ok(out)
+}
+
+/// `new` over `old`, objects merged key by key (prime-rl's `_deep_merge`).
+fn merged(old: Value, new: Value) -> Value {
+    match (old, new) {
+        (Value::Object(mut o), Value::Object(n)) => {
+            for (k, v) in n {
+                let prev = o.remove(&k).unwrap_or(Value::Null);
+                o.insert(k, merged(prev, v));
+            }
+            Value::Object(o)
+        }
+        (_, n) => n,
+    }
 }
 
 /// The file of `hf:<dataset>#<row>[#<sample>]` in the index at `data`.

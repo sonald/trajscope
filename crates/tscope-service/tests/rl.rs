@@ -194,9 +194,11 @@ fn verifiers_results_both_versions() {
     let parts = q.table("SELECT DISTINCT reward_parts FROM trajectories WHERE dataset = 'vf-new'").unwrap().rows;
     assert_eq!(parts, [[s(r#"{"num_turns":1.0}"#)]], "timings are not reward parts");
     // The thinking is kept as thinking.
-    let thinking =
-        q.table("SELECT sum(thinking_without_text) FROM trajectories WHERE dataset = 'vf-new'").unwrap().rows;
-    assert_eq!(thinking[0][0].as_deref(), Some("0"));
+    let thinking = q
+        .table("SELECT count(*) FROM steps WHERE kind = 'thinking' AND traj_id IN (SELECT traj_id FROM trajectories WHERE dataset = 'vf-new')")
+        .unwrap()
+        .rows;
+    assert_eq!(thinking[0][0].as_deref(), Some("3"));
 }
 
 #[test]
@@ -229,8 +231,12 @@ fn verl_dumps_with_and_without_uid() {
     let uid = dir.path().join("3.jsonl");
     let mut u = row("user: c?", "ok", 1.0, 3);
     u["uid"] = json!("g_1_0_0");
+    u["advantage"] = json!(0.5);
+    u["advantage_mean"] = json!(0.0);
     let mut v = row("user: c?", "no", 0.0, 3);
     v["uid"] = json!("g_1_1_0");
+    v["advantage"] = json!(-0.5);
+    v["advantage_mean"] = json!(0.0);
     jsonl(&uid, &[u, v]);
     import_with(&data, &[uid], None, Some("verl-uid"), &[]).unwrap();
     let q = index(&data);
@@ -242,4 +248,208 @@ fn verl_dumps_with_and_without_uid() {
     assert_eq!(new.into_iter().collect::<Vec<_>>(), [("g_1".to_string(), (2, 1.0, 0.0, false))]);
     let parts = q.table("SELECT DISTINCT reward_parts FROM trajectories WHERE reward = 1").unwrap().rows;
     assert_eq!(parts[0][0].as_deref(), Some(r#"{"acc":1.0}"#));
+}
+
+/// A node of a verifiers v1 trace as `Episode.to_json` writes it (`exclude_none`; token streams
+/// as lists). Hand-written from verifiers 0.5.1's `graph.py` / `trace.py`, not produced by it.
+fn node(parent: Option<usize>, message: Value, sampled: bool) -> Value {
+    let logprobs = if sampled { json!([-0.1, -0.2]) } else { json!([]) };
+    let mut n = json!({"message": message, "sampled": sampled, "timestamp": 1765900000.5, "semantic_parents": [],
+        "token_ids": [1, 2, 3], "mask": [false, true, true], "is_content": [], "logprobs": logprobs});
+    if let Some(p) = parent {
+        n["parent"] = json!(p);
+    }
+    n
+}
+
+fn trace(id: &str, nodes: Vec<Value>, rewards: Value, extra: Value) -> Value {
+    let parents: Vec<u64> = nodes.iter().filter_map(|n| n["parent"].as_u64()).collect();
+    let leaves = (0..nodes.len() as u64).filter(|i| !parents.contains(i)).count();
+    let reward: f64 = rewards
+        .as_object()
+        .unwrap()
+        .values()
+        .filter(|r| !r.is_null())
+        .map(|r| r["score"].as_f64().unwrap() * r["weight"].as_f64().unwrap_or(1.0))
+        .sum();
+    let mut t = json!({"version": 1, "id": id, "attempt": 1, "verifiers": {"version": "0.5.1"},
+        "task": {"type": "math", "data": {"question": "q"}, "key": "t", "hash": "h"},
+        "agent": {"config": {"model": "policy"}, "name": "agent", "trainable": true}, "tools": [], "nodes": nodes,
+        "calls": [{"node": 2, "model": "Qwen/Qwen3-4B", "finish_reason": "stop",
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5}, "time": {"start": 0.0, "end": 1.0, "duration": 1.0}}],
+        "rewards": rewards, "metrics": {"turns": 1.0}, "info": {}, "is_completed": true, "ok": true,
+        "stop_condition": "done", "stop_info": {}, "is_timeout": false, "errors": [], "timing": {},
+        "reward": reward, "is_format_violation": false, "has_error": false, "num_input_tokens": 10,
+        "num_output_tokens": 5, "num_total_tokens": 15, "num_branches": leaves, "num_turns": 1, "is_truncated": false});
+    for (k, v) in extra.as_object().unwrap() {
+        match k.strip_prefix('/') {
+            Some(_) => *t.pointer_mut(k).unwrap() = v.clone(),
+            None => t[k] = v.clone(),
+        }
+    }
+    t
+}
+
+fn episode(id: &str, group: Option<&str>, run: Value, traces: Vec<Value>) -> Value {
+    let mut e = json!({"id": id, "attempt": 1, "env": {"id": "math"},
+        "task": {"type": "math", "data": {}, "key": "t", "hash": "h"},
+        "run": run, "ok": !traces.is_empty(), "is_timeout": false, "errors": [], "traces": traces,
+        "num_input_tokens": 0, "num_output_tokens": 0, "num_total_tokens": 0, "num_turns": 0});
+    if let Some(g) = group {
+        e["group"] = json!({ "id": g });
+    }
+    e
+}
+
+#[test]
+fn prime_rl_trace_stream() {
+    let dir = tempfile::tempdir().unwrap();
+    let traces = dir.path().join("traces");
+    let stream = traces.join("stream");
+    let notes = traces.join("annotations");
+    std::fs::create_dir_all(&stream).unwrap();
+    std::fs::create_dir_all(notes.join("orchestrator")).unwrap();
+    let train = |step: i64| json!({"type": "train", "id": "run1", "work": {"type": "train", "step": step}});
+    let sys = json!({"role": "system", "content": "Solve it."});
+    let user = json!({"role": "user", "content": [{"type": "text", "text": "2+2?"}]});
+    let call = json!({"role": "assistant", "content": null, "reasoning_content": "add",
+        "tool_calls": [{"id": "c1", "type": "function", "name": "calc", "arguments": "{\"x\": \"2+2\"}"}]});
+    let result = json!({"role": "tool", "tool_call_id": "c1", "content": "4"});
+    let answer = json!({"role": "assistant", "content": "4"});
+    let one = |w: f64| json!({"correct": {"score": 1.0, "weight": 1.0}, "format": {"score": 0.5, "weight": w}});
+    // e1: a tool call and its answer. e2: forked (a compaction attempt left as a leaf).
+    let e1 = episode(
+        "e1",
+        Some("g1"),
+        train(3),
+        vec![trace(
+            "t1",
+            vec![
+                node(None, sys.clone(), false),
+                node(Some(0), user.clone(), false),
+                node(Some(1), call, true),
+                node(Some(2), result, false),
+                node(Some(3), answer.clone(), true),
+            ],
+            one(0.2),
+            json!({}),
+        )],
+    );
+    let e2 = episode(
+        "e2",
+        Some("g1"),
+        train(3),
+        vec![trace(
+            "t2",
+            vec![
+                node(None, sys, false),
+                node(Some(0), user.clone(), false),
+                node(Some(1), json!({"role": "assistant", "content": "summary"}), true),
+                node(Some(1), json!({"role": "assistant", "content": "5"}), true),
+            ],
+            json!({"correct": {"score": 0.0, "weight": 1.0}, "format": null}),
+            json!({}),
+        )],
+    );
+    // e3: the sandbox failed, nothing was scored. e4: no trace at all.
+    let e3 = episode(
+        "e3",
+        Some("g2"),
+        train(4),
+        vec![trace(
+            "t3",
+            vec![node(None, user.clone(), false)],
+            json!({"correct": null}),
+            json!({"ok": false, "has_error": true, "stop_condition": "error",
+                "errors": [{"type": "SandboxError", "message": "x", "attempt": 1}]}),
+        )],
+    );
+    let e4 = episode("e4", Some("g2"), train(4), vec![]);
+    std::fs::write(stream.join("00000.jsonl"), [&e1, &e2, &e3, &e4].map(|e| e.to_string() + "\n").concat()).unwrap();
+    // A sealed chunk: e5 an eval (no step; the task by its hash), e6 two agents, one dropped.
+    let mut e5 = episode(
+        "e5",
+        None,
+        json!({"type": "eval", "id": "ev"}),
+        vec![trace(
+            "t5",
+            vec![node(None, user.clone(), false), node(Some(0), answer.clone(), true)],
+            one(1.0),
+            json!({}),
+        )],
+    );
+    e5["task"] = json!({"type": "math", "data": {}, "hash": "abc"});
+    let e6 = episode(
+        "e6",
+        Some("g3"),
+        train(4),
+        vec![
+            trace(
+                "t6a",
+                vec![node(None, user.clone(), false), node(Some(0), answer.clone(), true)],
+                one(0.0),
+                json!({}),
+            ),
+            trace(
+                "t6b",
+                vec![node(None, user, false), node(Some(0), answer, true)],
+                one(0.0),
+                json!({"dropped": "filtered", "/agent/name": "second"}),
+            ),
+        ],
+    );
+    let sealed = zstd::encode_all([&e5, &e6].map(|e| e.to_string() + "\n").concat().as_bytes(), 3).unwrap();
+    std::fs::write(stream.join("00001.jsonl.zst"), sealed).unwrap();
+    std::fs::write(traces.join("stream.index.jsonl"), "{}\n").unwrap();
+    // The orchestrator's updates: arrival, then the batch that took the trace (its advantage).
+    let upd = |id: &str, info: Value| json!({"trace_id": id, "chunk": 0, "offset": 0, "info": info}).to_string() + "\n";
+    let arrival = json!({"kind": "train", "arrival": {"step": 4, "time": 1.0}});
+    let ship = |a: f64| json!({"effective": true, "ship": {"step": 5, "time": 2.0}, "advantage": a, "advantage_branches": [0]});
+    let orchestrator = [
+        upd("t1", arrival.clone()),
+        upd("t2", arrival),
+        upd("t1", json!({"advantage": 9.0})),
+        upd("t1", ship(0.55)),
+        upd("t2", ship(-0.55)),
+        upd("t6a", ship(0.0)),
+    ];
+    std::fs::write(notes.join("orchestrator.index.jsonl"), orchestrator.concat()).unwrap();
+    std::fs::write(notes.join("trainer.index.jsonl"), upd("t1", json!({"kind": "train"}))).unwrap();
+
+    let files = files_in(&traces).unwrap();
+    let names: Vec<&str> = files.iter().map(|f| f.file_name().unwrap().to_str().unwrap()).collect();
+    assert_eq!(names, ["00000.jsonl", "00001.jsonl.zst"]);
+    let data = dir.path().join("index");
+    let d = import_with(&data, &files, None, Some("prime"), &[]).unwrap();
+    // Conservation: 6 episodes; 1 + 1 + 1 + 0 + 1 + 2 traces; one episode with none.
+    assert_eq!((d.preset.as_str(), d.rows, d.trajectories, d.empty), ("verifiers/episodes", 6, 6, 1));
+    let q = index(&data);
+    let rows = q
+        .table(
+            "SELECT group_id, task_id, train_step, reward, advantage, infra, exit_status, model, reward_parts \
+             FROM trajectories WHERE dataset = 'prime' ORDER BY path",
+        )
+        .unwrap()
+        .rows;
+    let s = |x: &str| Some(x.to_string());
+    let num = |c: &Option<String>| c.as_ref().map(|x| x.parse::<f64>().unwrap());
+    let head = |r: &Vec<Option<String>>| {
+        (r[0].clone(), r[1].clone(), num(&r[2]), num(&r[3]), num(&r[4]), r[5].clone(), r[6].clone())
+    };
+    assert_eq!(head(&rows[0]), (s("g1"), s("t"), Some(3.0), Some(1.1), Some(0.55), s("false"), s("done")));
+    assert_eq!(rows[0][7..], [s("Qwen/Qwen3-4B"), s(r#"{"correct":1.0,"format":0.1}"#)]);
+    assert_eq!(head(&rows[1]), (s("g1"), s("t"), Some(3.0), Some(0.0), Some(-0.55), s("false"), s("done")));
+    // Not scored is not zero; a failed sandbox is the environment's.
+    assert_eq!(head(&rows[2]), (s("g2"), s("t"), Some(4.0), None, None, s("true"), s("error: SandboxError")));
+    assert_eq!(head(&rows[3]), (None, s("abc"), None, Some(1.5), None, s("false"), s("done")));
+    assert_eq!(head(&rows[4]), (s("g3"), s("t"), Some(4.0), Some(1.0), Some(0.0), s("false"), s("done")));
+    assert_eq!(head(&rows[5]), (s("g3"), s("t"), Some(4.0), Some(1.0), None, s("true"), s("dropped: filtered")));
+    // The tool call has its result; the thinking is kept; the fork says what was left out.
+    let calls = q.table("SELECT count(*), count(result_seq) FROM tool_calls").unwrap().rows;
+    assert_eq!(calls[0], [s("1"), s("1")]);
+    let k = q.table("SELECT count(*) FROM steps WHERE kind = 'thinking'").unwrap().rows;
+    assert_eq!(k[0][0].as_deref(), Some("1"));
+    let fork = std::fs::read_to_string(d.dir.join("rows/00000001-0.jsonl")).unwrap();
+    assert!(fork.contains("2 个分支") && fork.contains("1 条消息") && fork.contains(r#""text":"5""#), "{fork}");
+    assert!(!fork.contains("summary"));
 }

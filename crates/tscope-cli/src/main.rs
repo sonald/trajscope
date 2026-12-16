@@ -585,6 +585,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let files = tscope_service::datasets::files_in(&file)?;
             let d = tscope_service::datasets::import_with(&data, &files, preset.as_deref(), name.as_deref(), &infra)?;
             println!("{}：{} 行，{} 条轨迹（预设 {}）", d.name, d.rows, d.trajectories, d.preset);
+            if d.empty > 0 {
+                println!("其中 {} 行没有轨迹（没有 trace 的 episode）", d.empty);
+            }
             let mut store = tscope_service::index::open_store(&data)?;
             let scan = tscope_service::index::scan(&tscope_service::datasets::source(&data));
             let r = tscope_service::index::index_scan(&mut store, &scan, &mut |_| {})?;

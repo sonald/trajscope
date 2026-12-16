@@ -18,10 +18,19 @@
 //!   own, all in one group.
 //! - `prompt_completion`: RL dumps (06 M6-7): a prompt and a completion, each a string (verl,
 //!   TRL before 1.15) or a list of `openai_messages`.
+//! - `episodes`: verifiers v1 Episodes (`vf-run`'s `traces.jsonl`, prime-rl's trace stream):
+//!   one row, one trajectory per agent trace. A trace is a tree of messages (`nodes`, each with
+//!   its `parent`); the trajectory is the branch that ends at the last leaf, and a note at its
+//!   start says how many branches there were and how many messages are on the others. Reward:
+//!   each named reward's `score × weight` is a part, their sum the reward; none scored, no
+//!   reward. A trace that is not `ok`, timed out, or `dropped` (left out of training) is a
+//!   problem of the environment. The training step is the one that dispatched it
+//!   (`run.work.step`, train work only); `info.advantage` is the trainer's (prime-rl writes it
+//!   in an update, which the importer folds into `info` first).
 //!
 //! RL dumps also use (06 M6-7):
 //! - `reward_parts = "*"`: every number at the top of the row that no other field takes, except
-//!   timings (`…_ms`): verifiers and TRL write each reward function as a column of its own.
+//!   timings (`…_ms`) and advantages (`advantage…`): verifiers and TRL write each reward function as a column of its own.
 //! - `reward = "sum"`: the parts added up, missing ones left out (TRL keeps no total and no
 //!   weights; its default weight is 1 and it adds with nansum).
 //! - `derive_group`: with no group in the row, samples of the same prompt at the same training
@@ -99,6 +108,7 @@ pub enum Shape {
     TextActions,
     MultiSample,
     PromptCompletion,
+    Episodes,
 }
 
 /// The presets that ship with the app (05 M3-1).
@@ -113,10 +123,11 @@ pub const PRESETS: [&str; 6 + RL_PRESETS] = [
     include_str!("../presets/rl-verifiers-eval.toml"),
     include_str!("../presets/rl-verifiers-eval-v015.toml"),
     include_str!("../presets/rl-verl-dump.toml"),
+    include_str!("../presets/rl-verifiers-episodes.toml"),
 ];
 
 /// How many of the presets are RL dumps (06 M6-7).
-pub const RL_PRESETS: usize = 4;
+pub const RL_PRESETS: usize = 5;
 
 pub fn presets() -> Vec<Mapping> {
     PRESETS.iter().map(|p| toml::from_str(p).expect("a preset that parses")).collect()
@@ -296,6 +307,9 @@ pub fn convert(row: &Value, m: &Mapping, dataset: &str, row_idx: u64) -> Vec<Nor
     if m.steps.shape == Shape::MultiSample {
         return multi_sample(row, m, &steps, head, dataset, row_idx);
     }
+    if m.steps.shape == Shape::Episodes {
+        return episodes(row, &steps, head, dataset, row_idx);
+    }
     let mut records = vec![Value::Object(head)];
     records.extend(match m.steps.shape {
         Shape::OpenaiMessages => openai_messages(&steps),
@@ -305,7 +319,7 @@ pub fn convert(row: &Value, m: &Mapping, dataset: &str, row_idx: u64) -> Vec<Nor
         }
         Shape::Events => events(&steps),
         Shape::TextActions => text_actions(&steps, m.steps.text.as_deref(), m.steps.role.as_deref()),
-        Shape::MultiSample => unreachable!("handled above"),
+        Shape::MultiSample | Shape::Episodes => unreachable!("handled above"),
     });
     records.extend(evaluation);
     vec![Normalised { sample: None, records }]
@@ -345,7 +359,7 @@ fn rest_numbers(row: &Value, f: &Fields) -> Map<String, Value> {
     row.as_object()
         .into_iter()
         .flatten()
-        .filter(|(k, _)| !taken.contains(&k.as_str()) && !k.ends_with("_ms"))
+        .filter(|(k, _)| !taken.contains(&k.as_str()) && !k.ends_with("_ms") && !k.starts_with("advantage"))
         .filter_map(|(k, v)| match v {
             Value::Number(n) => n.as_f64().map(|x| (k.clone(), json!(x))),
             _ => None,
@@ -557,6 +571,106 @@ fn multi_sample(
             }
             let records =
                 vec![Value::Object(h), record("user", prompt.clone()), record("assistant", content(Some(answer)))];
+            Normalised { sample: Some(i as u32), records }
+        })
+        .collect()
+}
+
+/// Which verifiers trace versions [`episodes`] was written for.
+const TRACE_VERSION: u64 = 1;
+
+/// A verifiers v1 Episode: one trajectory per trace (see the module's notes).
+fn episodes(row: &Value, traces: &Value, mut head: Map<String, Value>, dataset: &str, row_idx: u64) -> Vec<Normalised> {
+    let train = |run: Option<&Value>| {
+        let work = run.and_then(|r| r.get("work"));
+        let kind = work.and_then(|w| w.get("type")).or_else(|| run.and_then(|r| r.get("type")));
+        (kind.and_then(Value::as_str) == Some("train")).then(|| work.and_then(|w| w.get("step"))?.as_i64()).flatten()
+    };
+    head.remove("train_step");
+    if head.get("task_id").is_none()
+        && let Some(h) = get(row, "task.hash").and_then(|v| text_of(&v))
+    {
+        head.insert("task_id".into(), h.into());
+    }
+    traces
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(i, t)| {
+            let mut h = head.clone();
+            h.insert("sample".into(), json!(i));
+            h.insert("id".into(), format!("{dataset}#{row_idx}#{i}").into());
+            if let Some(step) = train(t.get("run")).or_else(|| train(row.get("run"))) {
+                h.insert("train_step".into(), json!(step));
+            }
+            let model =
+                t.get("calls").and_then(Value::as_array).into_iter().flatten().find_map(|c| c.get("model")?.as_str());
+            let model = model.or_else(|| t.pointer("/agent/config/model")?.as_str());
+            if let Some(m) = model {
+                h.insert("model".into(), m.into());
+            }
+            let scored: Map<String, Value> = t
+                .get("rewards")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .filter_map(|(k, r)| {
+                    let score = r.get("score")?.as_f64()?;
+                    let weight = r.get("weight").and_then(Value::as_f64).unwrap_or(1.0);
+                    Some((k.clone(), json!(score * weight)))
+                })
+                .collect();
+            if !scored.is_empty() {
+                h.insert("reward".into(), json!(scored.values().filter_map(Value::as_f64).sum::<f64>()));
+                h.insert("reward_parts".into(), Value::Object(scored));
+            }
+            if let Some(a) = t.pointer("/info/advantage").and_then(number) {
+                h.insert("advantage".into(), json!(a));
+            }
+            let dropped = t.get("dropped").and_then(Value::as_str);
+            let flag = |k: &str| t.get(k).and_then(Value::as_bool);
+            let error = t.pointer("/errors/0/type").and_then(Value::as_str);
+            let ending = match (dropped, flag("ok"), flag("is_timeout")) {
+                (Some(d), _, _) => Some(format!("dropped: {d}")),
+                (_, _, Some(true)) => Some("timeout".to_string()),
+                (_, Some(false), _) => Some(error.map_or("error".to_string(), |e| format!("error: {e}"))),
+                _ => None,
+            };
+            if let Some(e) = &ending {
+                h.insert("infra".into(), true.into());
+                h.insert("exit_status".into(), e.clone().into());
+            } else if let Some(s) = t.get("stop_condition").and_then(Value::as_str) {
+                h.insert("exit_status".into(), s.into());
+            }
+            let nodes: &[Value] = t.get("nodes").and_then(Value::as_array).map_or(&[], Vec::as_slice);
+            let parent = |n: &Value| n.get("parent").and_then(Value::as_u64).map(|p| p as usize);
+            let has_child: std::collections::HashSet<usize> = nodes.iter().filter_map(parent).collect();
+            let leaves = (0..nodes.len()).filter(|i| !has_child.contains(i)).count();
+            let mut path = Vec::new();
+            let mut cur = (0..nodes.len()).rev().find(|i| !has_child.contains(i));
+            while let Some(c) = cur.filter(|c| *c < nodes.len() && !path.contains(c)) {
+                path.push(c);
+                cur = parent(&nodes[c]);
+            }
+            path.reverse();
+            let mut records = vec![Value::Object(h)];
+            let version = t.get("version").and_then(Value::as_u64).unwrap_or(TRACE_VERSION);
+            let mut notes = Vec::new();
+            if version != TRACE_VERSION {
+                notes.push(format!("这条 trace 是第 {version} 版，按第 {TRACE_VERSION} 版读的，可能有地方没读对。"));
+            }
+            if leaves > 1 {
+                notes.push(format!(
+                    "这条 trace 有 {leaves} 个分支，这里是最后一个；其他分支上的 {} 条消息没有放进来。",
+                    nodes.len() - path.len()
+                ));
+            }
+            if !notes.is_empty() {
+                records.push(record("system", notes.join("\n")));
+            }
+            let messages: Vec<Value> = path.iter().filter_map(|i| nodes[*i].get("message").cloned()).collect();
+            records.extend(openai_messages(&Value::Array(messages)));
             Normalised { sample: Some(i as u32), records }
         })
         .collect()

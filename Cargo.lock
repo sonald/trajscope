@@ -9033,6 +9033,7 @@ dependencies = [
  "tscope-query",
  "tscope-store",
  "ureq",
+ "zstd",
 ]
 
 [[package]]
