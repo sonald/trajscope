@@ -112,6 +112,7 @@ impl AppView {
                     .text_size(px(13.5))
                     .child(Input::new(&self.review_query).appearance(false)),
             )
+            .when(self.tql_ask_offered(), |d| d.child(self.tql_ask_button(p, cx)))
             .child(button("run-review", "运行", false, p).on_click(cx.listener(|this, _, window, cx| {
                 this.run_review(window, cx);
                 window.focus(&this.focus, cx);

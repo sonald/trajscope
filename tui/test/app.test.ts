@@ -282,6 +282,66 @@ test("asking: nothing goes before the confirm box, then the answer with its grou
   }
 })
 
+test("one sentence to a query: on 统计, filled into the box, not run until Enter", async () => {
+  // A made-up model service on this machine: it answers with a query in a fence.
+  const bodies: string[] = []
+  const server = createServer((req, res) => {
+    let body = ""
+    req.on("data", (c) => (body += c))
+    req.on("end", () => {
+      bodies.push(body)
+      res.setHeader("content-type", "application/json")
+      const text = "```\n| where cost > 1\n```"
+      res.end(JSON.stringify({ model: "claude-opus-5-5", stop_reason: "end_turn", content: [{ type: "text", text }], usage: { input_tokens: 800, output_tokens: 20 } }))
+    })
+  })
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r))
+  const port = (server.address() as AddressInfo).port
+  const config = join(dir, "config-tql")
+  mkdirSync(config, { recursive: true })
+  writeFileSync(
+    join(config, "llm.toml"),
+    `enabled = true\n\n[provider]\nkind = "anthropic"\nbase_url = "http://127.0.0.1:${port}"\nmodel = "claude-opus-5-5"\ncontext_tokens = 1000000\nmax_output = 16000\nprice_in = 4.0\nprice_out = 20.0\n`,
+  )
+  try {
+    // Without a model, nothing is offered.
+    const off = await start()
+    await off.press("t")
+    assert.doesNotMatch(off.screen(), /用一句话问/)
+    await off.press("a")
+    assert.equal(off.ui.vm.tql_ask, null)
+
+    const a = await start({ config, env: { ...process.env, TSCOPE_LLM_KEY: "fake-key" } })
+    await a.press("t")
+    assert.equal(a.ui.vm.screen, "stats")
+    assert.match(a.screen(), /a 用一句话问/)
+    await a.press("a")
+    assert.equal(a.ui.vm.tql_ask.stage, "typing")
+    await a.type("花费超过一美元的会话")
+    assert.match(a.screen(), /用一句话说要统计哪些会话/)
+    assert.match(a.screen(), /花费超过一美元的会话/)
+    await a.press("enter")
+    assert.equal(a.ui.vm.tql_ask.stage, "confirm")
+    assert.match(a.screen(), /发送给模型之前/)
+    assert.match(a.screen(), /claude-opus-5-5/)
+    assert.equal(bodies.length, 0)
+    await a.press("enter")
+    assert.equal(a.ui.vm.tql_ask, null, a.screen())
+    assert.equal(bodies.length, 1)
+    assert.match(bodies[0], /花费超过一美元的会话/)
+    assert.doesNotMatch(bodies[0], /fake-key/)
+    // In the box, being edited, not run: Enter runs it.
+    assert.equal(a.ui.vm.page.query, "| where cost > 1")
+    assert.equal(a.ui.vm.editing, true)
+    assert.match(a.screen(), /按 Enter 运行/)
+    await a.press("enter")
+    assert.equal(a.ui.vm.editing, false)
+    assert.equal(a.ui.vm.page.sessions, 0)
+  } finally {
+    server.close()
+  }
+})
+
 test("settings: on, the next model, the send box; the key is not typed here", async () => {
   const config = join(dir, "config-settings")
   const a = await start({ config })

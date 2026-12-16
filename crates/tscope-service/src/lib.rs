@@ -34,6 +34,7 @@ pub mod similar;
 pub mod sources;
 pub mod stats;
 pub mod tasks;
+pub mod tql_ask;
 
 use std::io;
 use std::path::Path;

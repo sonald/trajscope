@@ -95,6 +95,10 @@ pub struct Shell {
     done_rx: std::sync::mpsc::Receiver<crate::ask::Done>,
     judge_tx: std::sync::mpsc::Sender<crate::judge::JudgeDone>,
     judge_rx: std::sync::mpsc::Receiver<crate::judge::JudgeDone>,
+    /// 用一句话问 (06 M6-6) on the stats page or the review queue; while it shows it has the keys.
+    pub tql_ask: Option<crate::tql_ask::TqlAsk>,
+    tql_tx: std::sync::mpsc::Sender<crate::tql_ask::TqlDone>,
+    tql_rx: std::sync::mpsc::Receiver<crate::tql_ask::TqlDone>,
     running: usize,
 }
 
@@ -126,6 +130,7 @@ impl Shell {
         let (tx, rx) = std::sync::mpsc::channel();
         let (judge_tx, judge_rx) = std::sync::mpsc::channel();
         let (export_tx, export_rx) = std::sync::mpsc::channel();
+        let (tql_tx, tql_rx) = std::sync::mpsc::channel();
         let mut s = Shell {
             data: data.to_path_buf(),
             tz_offset_min,
@@ -156,6 +161,9 @@ impl Shell {
             llm: None,
             judges: None,
             review: None,
+            tql_ask: None,
+            tql_tx,
+            tql_rx,
             done_tx: tx,
             done_rx: rx,
             judge_tx,
@@ -470,6 +478,10 @@ impl Shell {
     }
 
     fn type_inner(&mut self, text: &str) {
+        if let Some(a) = &mut self.tql_ask {
+            a.text(text);
+            return;
+        }
         match self.screen {
             Screen::Sessions => {
                 let q = self.query.clone() + text;
@@ -519,6 +531,13 @@ impl Shell {
             });
         }
         let Some(env) = self.llm.clone() else { return };
+        if let Some(w) = self.tql_ask.as_mut().and_then(crate::tql_ask::TqlAsk::take_work) {
+            let (env, tx) = (env.clone(), self.tql_tx.clone());
+            self.running += 1;
+            std::thread::spawn(move || {
+                let _ = tx.send(w.run(env.http.as_ref(), env.keys.as_ref()));
+            });
+        }
         if let Some(w) = self.reader.as_mut().and_then(ReaderNav::take_work) {
             let (env, tx) = (env.clone(), self.done_tx.clone());
             self.running += 1;
@@ -556,6 +575,11 @@ impl Shell {
             self.judge_done(d);
             got = true;
         }
+        while let Ok(d) = self.tql_rx.try_recv() {
+            self.running -= 1;
+            self.tql_done(d);
+            got = true;
+        }
         while let Ok(r) = self.export_rx.try_recv() {
             self.running -= 1;
             if let Some(s) = &mut self.export {
@@ -566,6 +590,47 @@ impl Shell {
         // A plan that came back may be followed by nothing; a send starts here.
         self.pump();
         got
+    }
+
+    /// The LLM settings, when the LLM features are on and a key is set: 用一句话问 shows only then.
+    pub fn llm_ctx(&self) -> Option<crate::ask::LlmCtx> {
+        let env = self.llm.as_ref()?;
+        let settings = crate::llm::Settings::load(&env.config).ok().filter(crate::llm::Settings::ready)?;
+        Some(crate::ask::LlmCtx { settings, config: env.config.clone(), data: self.data.clone() })
+    }
+
+    /// 用一句话问 on this page (`a`), when it is offered here.
+    pub fn open_tql_ask(&mut self) -> bool {
+        let target = match self.screen {
+            Screen::Stats => crate::tql_ask::Target::Stats,
+            Screen::Review => crate::tql_ask::Target::Review,
+            _ => return false,
+        };
+        let Some(ctx) = self.llm_ctx() else { return false };
+        self.editing = false;
+        self.tql_ask = Some(crate::tql_ask::TqlAsk::new(target, ctx));
+        true
+    }
+
+    /// A query came back: into the page's box, being edited, not run.
+    fn tql_done(&mut self, d: crate::tql_ask::TqlDone) {
+        let Some(a) = &mut self.tql_ask else { return };
+        let Some(g) = a.work_done(d) else { return };
+        let target = a.target;
+        self.tql_ask = None;
+        match target {
+            crate::tql_ask::Target::Stats => self.stats_query = g.tql,
+            crate::tql_ask::Target::Review => {
+                if let Some(r) = &mut self.review {
+                    r.query = g.tql;
+                }
+            }
+        }
+        self.editing = true;
+        self.notice = Some(match g.problem {
+            Some(p) => format!("生成的查询还不能运行：{p}。改好再按 Enter（{}）", g.cost),
+            None => format!("查询已经填进框里，看一看、可以改，按 Enter 运行（{}）", g.cost),
+        });
     }
 
     /// Requests still running (the front end keeps asking for the state while there are).
@@ -587,6 +652,14 @@ impl Shell {
         if let Some(sheet) = &mut self.export {
             if !sheet.key(k) {
                 self.export = None;
+            }
+            return true;
+        }
+        if let Some(a) = &mut self.tql_ask {
+            match a.key(k) {
+                crate::tql_ask::KeyOut::Close => self.tql_ask = None,
+                crate::tql_ask::KeyOut::Unused => return false,
+                crate::tql_ask::KeyOut::Used => {}
             }
             return true;
         }
@@ -765,6 +838,7 @@ impl Shell {
                 self.editing = true;
                 true
             }
+            (Screen::Stats | Screen::Review, "a") => self.open_tql_ask(),
             (Screen::Review, "escape" | "backspace") => {
                 self.enter_home();
                 true
@@ -941,8 +1015,9 @@ impl Shell {
                 self.review.as_ref().map_or(Value::Null, |r| serde_json::to_value(r.vm()).unwrap_or(Value::Null))
             }
         };
+        let ask_tql = matches!(self.screen, Screen::Stats | Screen::Review) && self.llm_ctx().is_some();
         json!({"screen": self.screen, "cursor": self.cursor, "keyed": self.keyed, "notice": self.notice, "editing": self.editing, "busy": self.busy(), "page": page,
-            "export": self.export.as_ref().map(|s| s.vm())})
+            "export": self.export.as_ref().map(|s| s.vm()), "ask_tql": ask_tql, "tql_ask": self.tql_ask.as_ref().map(|a| a.vm())})
     }
 
     /// Rows `from..from + count` of the reader's conversation (at most 100, 02 §7.2).

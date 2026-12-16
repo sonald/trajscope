@@ -6,6 +6,7 @@ mod export;
 mod judges;
 mod review;
 mod settings;
+mod tql_ask;
 pub use settings::SettingsUi;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -197,6 +198,11 @@ pub struct AppView {
     export_work: Vec<Task<()>>,
     export_running: usize,
     judge_tick: Option<Task<()>>,
+    /// 用一句话问 (06 M6-6): the box over 统计 / 审查, its sentence box, the request.
+    pub tql_ask: Option<tscope_service::tql_ask::TqlAsk>,
+    tql_input: Entity<InputState>,
+    tql_work: Option<Task<()>>,
+    tql_running: bool,
 }
 
 const POLL: Duration = Duration::from_millis(100);
@@ -280,6 +286,14 @@ impl AppView {
             _ => {}
         })
         .detach();
+        let tql_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("例如：上个月花费超过 5 美元、用了 Opus 的会话"));
+        cx.subscribe_in(&tql_input, window, |this, _, ev: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = ev {
+                this.tql_sentence_done(window, cx);
+            }
+        })
+        .detach();
         let mut v = AppView {
             o,
             dark,
@@ -324,6 +338,10 @@ impl AppView {
             export_work: Vec::new(),
             export_running: 0,
             judge_tick: None,
+            tql_ask: None,
+            tql_input,
+            tql_work: None,
+            tql_running: false,
             found_every: Vec::new(),
             cursor: 0,
             keyed: false,
@@ -946,6 +964,10 @@ impl AppView {
     }
 
     pub fn press(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.tql_ask.is_some() {
+            self.tql_ask_key(key, window, cx);
+            return true;
+        }
         if self.export.is_some() {
             self.export_key(key, cx);
             return true;
@@ -1004,6 +1026,9 @@ impl AppView {
             (Screen::Review, "escape" | "backspace") => self.enter_home(window, cx),
             (Screen::Review, "enter") => self.open_review_row(self.cursor, window, cx),
             (Screen::Review, "/") => self.review_query.update(cx, |s, cx| s.focus(window, cx)),
+            (Screen::Review | Screen::Stats, "a") if self.tql_ask_offered() => {
+                self.open_tql_ask(window, cx);
+            }
             (Screen::Judges, "escape" | "backspace") => self.enter_home(window, cx),
             (Screen::Settings, "enter" | "space" | " ") => {
                 self.settings_keyed();
@@ -2205,6 +2230,7 @@ impl AppView {
                     .text_size(px(13.5))
                     .child(Input::new(&self.stats_query).appearance(false)),
             )
+            .when(self.tql_ask_offered(), |d| d.child(self.tql_ask_button(p, cx)))
             .child(button("run-stats", "运行", false, p).on_click(cx.listener(|this, _, _, cx| this.run_stats(cx))));
         let figure = |big: String, small: String| {
             div()
@@ -2571,6 +2597,10 @@ impl Render for AppView {
             Some(s) => div().flex_1().min_h_0().flex().relative().child(body).child(self.export_sheet(s, p, cx)),
             None => body,
         };
+        let body = match &self.tql_ask {
+            Some(a) => div().flex_1().min_h_0().flex().relative().child(body).child(self.tql_ask_box(a, p, cx)),
+            None => body,
+        };
         div()
             .track_focus(&self.focus)
             // On the search page the box has the keys; these are the page's before it sees them.
@@ -2578,6 +2608,11 @@ impl Render for AppView {
                 let Some(k) = key_name(&ev.keystroke) else { return };
                 let page_key = this.screen == Screen::Sessions && matches!(k.as_str(), "up" | "down" | "escape");
                 let dialog_key = this.opening.is_some() && k == "escape" || this.export.is_some() || k == "ctrl+e";
+                if k == "escape" && this.tql_typing(window, cx) {
+                    this.tql_ask_key("escape", window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if k == "escape" && this.judge_typing(window, cx) {
                     this.judge_key("escape", cx);
                     window.focus(&this.focus, cx);
@@ -2589,7 +2624,7 @@ impl Render for AppView {
                 }
             }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                if this.settings_typing(window, cx) || this.judge_typing(window, cx) {
+                if this.settings_typing(window, cx) || this.judge_typing(window, cx) || this.tql_typing(window, cx) {
                     return;
                 }
                 // A letter typed into a search or query box is the box's, not a page key.

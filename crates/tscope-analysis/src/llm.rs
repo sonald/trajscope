@@ -110,11 +110,11 @@ impl Provider {
         self.context_tokens.saturating_sub(self.max_output).saturating_sub(overhead)
     }
 
-    fn cost(&self, input: u64, output: u64) -> Option<f64> {
+    pub fn cost(&self, input: u64, output: u64) -> Option<f64> {
         Some(self.price_in? * input as f64 / 1e6 + self.price_out? * output as f64 / 1e6)
     }
 
-    fn endpoint(&self) -> String {
+    pub fn endpoint(&self) -> String {
         let base = self.base_url.trim_end_matches('/');
         match self.kind {
             Kind::Anthropic => format!("{base}/v1/messages"),
@@ -437,6 +437,12 @@ impl std::fmt::Display for Failed {
 }
 
 impl std::error::Error for Failed {}
+
+/// One request with no trajectory in it (06 M6-6 用一句话问): the text of the answer, the
+/// model that wrote it, the tokens counted.
+pub fn complete(http: &dyn Http, p: &Provider, key: &str, system: &str, user: &str) -> Result<(String, String, Usage)> {
+    call(http, p, key, system, user)
+}
 
 /// One request: the text of the answer, the model that wrote it, the tokens counted.
 fn call(http: &dyn Http, p: &Provider, key: &str, system: &str, user: &str) -> Result<(String, String, Usage)> {

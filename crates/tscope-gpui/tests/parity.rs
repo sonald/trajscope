@@ -302,6 +302,7 @@ fn settle(app: &Entity<AppView>, cx: &mut VisualTestContext) {
                 || v.is_filtering()
                 || v.is_judging()
                 || v.is_exporting()
+                || v.is_asking_tql()
         });
         if !busy {
             break;

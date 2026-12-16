@@ -437,7 +437,7 @@ fn keys_part(p: Palette) -> Div {
         ("Enter", "打开"),
         ("Esc", "回去"),
         ("?", "阅读器里的快捷键"),
-        ("a", "阅读器里问这条会话"),
+        ("a", "阅读器里问这条会话；统计、审查页里用一句话写查询"),
         ("s", "阅读器里让模型写回合摘要"),
     ];
     div().flex().flex_col().gap(px(10.)).child(section_head("快捷键", "", p)).children(

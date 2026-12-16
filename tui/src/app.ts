@@ -26,9 +26,10 @@ export function keyName(key: Key): string | undefined {
 }
 
 /** Whether typed text goes to a text box now: the search page, the stats query, the reader's
- *  search, its note box. */
+ *  search, its note box, the 用一句话问 box. */
 function typing(vm: Json): boolean {
   if (!vm || vm.export) return false
+  if (vm.tql_ask) return vm.tql_ask.stage === "typing"
   if (vm.screen === "sessions") return true
   if (vm.screen === "stats" || vm.screen === "review") return !!vm.editing
   if (vm.screen === "reader") return !!vm.page?.search?.on || !!vm.page?.note || vm.page?.ask?.stage === "typing"

@@ -108,6 +108,7 @@ export function draw(frame: Frame, ui: Ui) {
       break
   }
   if (vm.export) exportBox(frame, body, vm.export, st)
+  if (vm.tql_ask) tqlAskBox(frame, body, vm.tql_ask, vm.screen, st)
   // The bottom line: what went wrong, else the keys.
   const msg = ui.error ?? vm.notice
   if (msg) put(frame, foot.x + 1, foot.y, msg, foot.columns - 2, st.bad)
@@ -117,6 +118,8 @@ export function draw(frame: Frame, ui: Ui) {
 
 function hints(vm: Json): string {
   if (vm.export) return vm.export.help
+  if (vm.tql_ask) return vm.tql_ask.help
+  const ask = vm.ask_tql ? " · a 用一句话问" : ""
   switch (vm.screen) {
     case "home":
       return "j/k 移动 · Enter 打开 · / 搜索全部会话 · Ctrl+C 退出"
@@ -139,9 +142,9 @@ function hints(vm: Json): string {
       return `j/k 换判定列 · Tab 换页签${next} · n 加一列 · Esc 回主页`
     }
     case "review":
-      return vm.editing ? "改查询（要有 traj_id 列）· Enter 运行 · Esc 不改了" : "j/k 移动（往下就是跳过）· Enter 打开去标 · / 改查询 · Ctrl+E 导出 · Esc 回主页"
+      return vm.editing ? "改查询（要有 traj_id 列）· Enter 运行 · Esc 不改了" : `j/k 移动（往下就是跳过）· Enter 打开去标 · / 改查询${ask} · Ctrl+E 导出 · Esc 回主页`
     case "stats":
-      return vm.editing ? "改查询 · Enter 运行 · Esc 不改了" : "/ 改查询 · w 周 · m 月 · j/k 移动 · Enter 打开"
+      return vm.editing ? "改查询 · Enter 运行 · Esc 不改了" : `/ 改查询${ask} · w 周 · m 月 · j/k 移动 · Enter 打开`
     case "reader": {
       if (vm.page?.note) return "打字写笔记 · Enter 记下（清空再 Enter 就删掉）· Esc 不改了"
       const a = vm.page?.ask
@@ -366,6 +369,41 @@ function exportBox(frame: Frame, area: Rect, s: Json, st: Styles) {
     text(frame, x, y0 + i, edge, st.muted)
   }
   put(frame, x + 2, y0 + 1, s.stage === "done" ? "导出好了" : "导出", inner, st.bold)
+  body.slice(0, h - 4).forEach(([l, style], i) => put(frame, x + 2, y0 + 3 + i, l, inner, style))
+}
+
+/** 用一句话问 (M6-6): the sentence, then what goes out, then the wait or what went wrong. */
+function tqlAskBox(frame: Frame, area: Rect, a: Json, screen: string, st: Styles) {
+  const w = Math.min(area.columns - 8, 76)
+  const inner = w - 4
+  const body: [string, any][] = []
+  if (a.stage === "typing") {
+    for (const l of wrap(`${a.draft}▏`, inner).slice(0, 3)) body.push([l, undefined])
+    body.push(["", undefined])
+    for (const l of wrap("生成的查询会填进页面的查询框，看过、改过再按 Enter 运行。", inner)) body.push([l, st.muted])
+  } else {
+    for (const l of wrap(`你问：${a.asked}`, inner).slice(0, 3)) body.push([l, undefined])
+    body.push(["", undefined])
+    if (a.stage === "confirm" && a.send) {
+      body.push(["发给模型之前，什么都不会发出去：", st.muted])
+      for (const p of a.send.parts) for (const l of wrap(p, inner - 2)) body.push([`  ${l}`, undefined])
+      body.push([`大小  ${a.send.size}`, undefined])
+      body.push([`发给  ${a.send.to}`, undefined])
+      body.push([`${a.never_again ? "[x]" : "[ ]"} 以后不用再问`, st.muted])
+    } else if (a.stage === "waiting") body.push(["正在生成查询……", st.muted])
+    else if (a.failed) for (const l of wrap(a.failed, inner).slice(0, 4)) body.push([l, st.bad])
+  }
+  body.push(["", undefined])
+  body.push([a.help, st.bold])
+  const h = Math.min(area.rows - 2, body.length + 4)
+  const x = area.x + Math.floor((area.columns - w) / 2)
+  const y0 = area.y + Math.max(1, Math.floor((area.rows - h) / 2))
+  for (let i = 0; i < h; i++) {
+    const edge = i === 0 ? `┌${"─".repeat(w - 2)}┐` : i === h - 1 ? `└${"─".repeat(w - 2)}┘` : `│${" ".repeat(w - 2)}│`
+    text(frame, x, y0 + i, edge, st.muted)
+  }
+  const head = a.stage === "confirm" ? "发送给模型之前" : screen === "review" ? "用一句话说要审查哪些轨迹" : "用一句话说要统计哪些会话"
+  put(frame, x + 2, y0 + 1, head, inner, st.bold)
   body.slice(0, h - 4).forEach(([l, style], i) => put(frame, x + 2, y0 + 3 + i, l, inner, style))
 }
 
