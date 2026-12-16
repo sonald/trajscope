@@ -23,8 +23,13 @@
 //! group whose best and worst rank the same gives no pair. Every group or sample that gives no
 //! pair is counted by why.
 //!
-//! Left out, and said so: thinking (no documented place in these formats), and a dataset's
-//! system prompt (the index does not keep it).
+//! A dataset's system prompt (kept in its row file, not made an event) comes first as a
+//! `system` message. Left out, and said so: thinking (no documented place in these formats).
+//! Commands a dataset row wrote inside its text (SWE-agent's fenced block) stay in `content` and
+//! are also `tool_calls`: those are the adapter's reading of the text, not what the model sent.
+//!
+//! Whether a trajectory or a pair is written is decided before anything is redacted, so the
+//! redaction counts are of what was written.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{BufRead, Write};
@@ -39,7 +44,8 @@ use tscope_store::labels::Labels;
 use crate::export::{Msg, Outcome, id_of, messages, part};
 
 /// What `describe` adds for both formats.
-pub const NOTE: &str = "思考没有导出（这两种格式里没有统一的位置）；数据集的系统提示词索引里没有留，导出里也没有；\
+pub const NOTE: &str = "思考没有导出（这两种格式里没有统一的位置）；数据集里写在文字中的命令（SWE-agent 那样的）\
+留在 content 里，同时写成 tool_calls，那是解析出来的，不是模型原样发出的；\
 工具参数按 JSON 对象写，用 datasets 载入时按 Json 类型读\n";
 
 /// Messages in TRL's shape; thinking is counted in `dropped`.
@@ -74,6 +80,47 @@ pub fn chat(msgs: &[Msg], dropped: &mut BTreeMap<&'static str, usize>) -> Vec<Va
         });
     }
     out
+}
+
+/// A dataset row's system prompt: its row file keeps it as a `system` record.
+fn system_of(t: &Trajectory) -> Option<String> {
+    if t.harness != tscope_model::Harness::Dataset {
+        return None;
+    }
+    let text = std::fs::read_to_string(&t.path).ok()?;
+    text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find_map(|v| {
+        (v["type"] == "system").then(|| v["text"].as_str().map(str::to_string)).flatten().filter(|s| !s.is_empty())
+    })
+}
+
+/// The whole conversation of a trajectory: its system prompt, then its messages.
+fn conversation(
+    t: &Trajectory,
+    mut red: Option<&mut Redactor>,
+    at: &str,
+    dropped: &mut BTreeMap<&'static str, usize>,
+) -> Vec<Value> {
+    let mut out = Vec::new();
+    if let Some(sys) = system_of(t) {
+        let sys = match red.as_deref_mut() {
+            Some(r) => r.text(&sys, at),
+            None => sys,
+        };
+        out.push(json!({"role": "system", "content": sys}));
+    }
+    let msgs = messages(t, red, at, dropped);
+    out.extend(chat(&msgs, dropped));
+    out
+}
+
+/// Whether the agent wrote anything (an SFT line needs an assistant message).
+fn answered(t: &Trajectory) -> bool {
+    use tscope_model::EventKind;
+    t.events.iter().any(|e| match &e.kind {
+        EventKind::AgentText { .. } | EventKind::ToolCall(_) => true,
+        EventKind::Thinking { text, .. } => !text.is_empty(),
+        _ => false,
+    })
 }
 
 /// A call's input as a JSON object, which TRL's tool calls have.
@@ -303,12 +350,11 @@ pub(crate) fn sft(
             o.unreadable += 1;
             continue;
         };
-        let msgs = messages(&t, red.as_deref_mut(), &format!("第 {} 条轨迹", i + 1), &mut o.dropped);
-        let chat = chat(&msgs, &mut o.dropped);
-        if !chat.iter().any(|m| m["role"] == "assistant") {
+        if !answered(&t) {
             *o.dropped.entry("没有 agent 回答的整条轨迹").or_default() += 1;
             continue;
         }
+        let chat = conversation(&t, red.as_deref_mut(), &format!("第 {} 条轨迹", i + 1), &mut o.dropped);
         lines.put(&json!({"messages": chat, "meta": meta(&t, labels)}))?;
         o.rows += 1;
     }
@@ -410,15 +456,14 @@ pub(crate) fn dpo(
             o.unreadable += 1;
             continue;
         };
-        let at = format!("第 {} 对", o.rows + 1);
-        let mut side = |t: &Trajectory| {
-            let msgs = messages(t, red.as_deref_mut(), &at, &mut o.dropped);
-            let mut chat = chat(&msgs, &mut o.dropped);
+        let split = |mut chat: Vec<Value>| {
             let first = chat.iter().position(|m| m["role"] == "assistant").unwrap_or(chat.len());
             let rest = chat.split_off(first);
             (chat, rest)
         };
-        let ((prompt, chosen), (prompt_r, rejected)) = (side(&c), side(&r));
+        // Whether it is a pair is decided on the text as it is; only a pair is redacted.
+        let plain = |t: &Trajectory| split(conversation(t, None, "", &mut BTreeMap::new()));
+        let ((prompt, chosen), (prompt_r, rejected)) = (plain(&c), plain(&r));
         if prompt != prompt_r {
             *o.unpaired.entry("题面不一样的组").or_default() += 1;
             continue;
@@ -427,6 +472,9 @@ pub(crate) fn dpo(
             *o.unpaired.entry("缺题面或者缺 agent 回答的组").or_default() += 1;
             continue;
         }
+        let at = format!("第 {} 对", o.rows + 1);
+        let (prompt, chosen) = split(conversation(&c, red.as_deref_mut(), &at, &mut o.dropped));
+        let (_, rejected) = split(conversation(&r, red.as_deref_mut(), &at, &mut o.dropped));
         let meta = json!({"group": g, "chosen": meta(&c, labels), "rejected": meta(&r, labels)});
         lines.put(&json!({"prompt": prompt, "chosen": chosen, "rejected": rejected, "meta": meta}))?;
         o.rows += 1;

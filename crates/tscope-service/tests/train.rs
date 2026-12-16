@@ -46,7 +46,7 @@ fn setup(dir: &Path) -> PathBuf {
         row("demo__b", false, "submitted", &fix("demo__b")),
         row("demo__b", false, "submitted", &fix("demo__b")),
         row("demo__c", true, "submitted", &fix("demo__c")),
-        row("demo__e", true, "submitted", "Fix demo__e, please."),
+        row("demo__e", true, "submitted", &format!("Fix demo__e, please; token {}.", secret())),
         row("demo__e", false, "submitted", "Fix demo__e."),
     ];
     let file = dir.join("rows.jsonl");
@@ -154,6 +154,13 @@ fn sft_is_one_conversation_per_trajectory() {
     assert_eq!(c["function"]["arguments"], json!({"command": "rg -n 'fn list' src"}));
     let answer = m.iter().find(|m| m["role"] == "tool").unwrap();
     assert_eq!((answer["name"].as_str(), answer["tool_call_id"].as_str()), (Some("terminal"), c["id"].as_str()));
+    // A dataset row's system prompt comes first; a command written in the text is in both.
+    let a = got.iter().find(|v| v["meta"]["task_id"] == "demo__a" && v["meta"]["outcome"] == "fail").unwrap();
+    assert_eq!(a["messages"][0], json!({"role": "system", "content": "s"}));
+    let said = a["messages"].as_array().unwrap().iter().find(|m| m["role"] == "assistant").unwrap();
+    assert!(said["content"].as_str().unwrap().contains("```\nls .\n```"));
+    assert_eq!(said["tool_calls"][0]["function"]["arguments"], json!({"command": "ls ."}));
+    assert_eq!(cs["messages"][0]["role"], "system");
     // Every key of meta in every line; the environment problem as such.
     let keys = |v: &Value| v["meta"].as_object().unwrap().keys().cloned().collect::<Vec<_>>();
     assert!(got.iter().all(|v| keys(v) == keys(&got[0])));
@@ -265,7 +272,7 @@ fn dpo_pairs_the_best_and_worst_of_a_group() {
     let group = |g: &str| got.iter().find(|v| v["meta"]["group"].as_str().unwrap().contains(g)).unwrap().clone();
     // demo__a: what passed over what failed; the broken environment's sample is in no pair.
     let a = group("demo__a");
-    assert_eq!(a["prompt"], json!([{"role": "user", "content": "Fix demo__a."}]));
+    assert_eq!(a["prompt"], json!([{"role": "system", "content": "s"}, {"role": "user", "content": "Fix demo__a."}]));
     assert_eq!(
         (a["meta"]["chosen"]["outcome"].as_str(), a["meta"]["rejected"]["outcome"].as_str()),
         (Some("pass"), Some("fail"))
@@ -285,6 +292,11 @@ fn dpo_pairs_the_best_and_worst_of_a_group() {
         (cs["meta"]["chosen"]["outcome"].as_str(), cs["meta"]["rejected"]["outcome"].as_str()),
         (Some("fail"), Some("fail"))
     );
+
+    // A group with no pair is not redacted: nothing of it is counted as changed.
+    let sql = tscope_query::tql::compile(r#"| where task_id == "demo__e""#, 0).unwrap();
+    let o = export(&q, &sql, Format::Dpo, Some(&dir.path().join("e.dpo.jsonl")), &opts(&data)).unwrap();
+    assert_eq!((o.rows, o.changes.len()), (0, 0), "{:?}", o.unpaired);
 
     // A person says the other way round on demo__a: the pair turns over.
     let l = Labels::open(&data).unwrap();

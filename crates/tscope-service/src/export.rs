@@ -602,9 +602,10 @@ pub fn messages(
     let mut drop = |k: &'static str| *dropped.entry(k).or_default() += 1;
     for ev in &t.events {
         let group = ev.call_group;
-        // Agent output joins the open assistant message of the same model call.
-        let joins =
-            |msgs: &Vec<Msg>| msgs.last().is_some_and(|m| m.role == "assistant" && group.is_some() && m.group == group);
+        // Agent output joins the open assistant message of the same model call. Without model
+        // calls (dataset rows), what follows it with nothing between does: one source message
+        // gives its text, then its tool calls.
+        let joins = |msgs: &Vec<Msg>| msgs.last().is_some_and(|m| m.role == "assistant" && m.group == group);
         match &ev.kind {
             EventKind::Prompt { text: s, .. } => {
                 msgs.push(Msg { role: "user", content: text(s, &mut red), ts: ev.ts, ..Msg::default() })
