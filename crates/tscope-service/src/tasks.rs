@@ -2,9 +2,11 @@
 //! many samples passed, average steps, how they ended; filtered by 有对有错 / 全对 / 全错 /
 //! 未评测. Worked out in SQL on the index.
 //!
-//! A sample passed when the row says it was resolved; else when its reward reaches the
-//! mapping's pass line; else, with a reward but no line, when the reward is above 0. A sample
-//! with neither is not evaluated, and a task counts only its evaluated samples.
+//! A sample's result is the index's `outcomes` view (06 M6-15, [`crate::outcome`]): what the
+//! evaluation said (resolved; else the reward against the mapping's pass line; else a reward
+//! above 0), unless the mapping counts its ending as the environment's problem, unless a person
+//! said otherwise on the whole trajectory. A task counts only its scored samples (passed or
+//! not); environment problems are counted apart, and so are a person's 改判.
 
 use anyhow::Result;
 use tscope_query::Query;
@@ -19,11 +21,13 @@ pub enum Verdict {
     AllFailed,
     /// No sample was evaluated.
     NotEvaluated,
+    /// No sample was scored, and some were the environment's problem.
+    Infra,
 }
 
 impl Verdict {
-    pub const TABS: [Verdict; 5] =
-        [Verdict::All, Verdict::Mixed, Verdict::AllPassed, Verdict::AllFailed, Verdict::NotEvaluated];
+    pub const TABS: [Verdict; 6] =
+        [Verdict::All, Verdict::Mixed, Verdict::AllPassed, Verdict::AllFailed, Verdict::NotEvaluated, Verdict::Infra];
 
     pub fn text(self) -> &'static str {
         match self {
@@ -32,6 +36,7 @@ impl Verdict {
             Verdict::AllPassed => "全对",
             Verdict::AllFailed => "全错",
             Verdict::NotEvaluated => "未评测",
+            Verdict::Infra => "环境问题",
         }
     }
 }
@@ -40,8 +45,13 @@ impl Verdict {
 pub struct TaskRow {
     pub task_id: String,
     pub samples: usize,
+    /// Scored: passed or not (environment problems are not).
     pub evaluated: usize,
     pub passed: usize,
+    /// Samples that were the environment's problem.
+    pub infra: usize,
+    /// Samples a person's verdict changed.
+    pub changed: usize,
     /// Tool calls per sample, averaged.
     pub avg_steps: f64,
     /// How the samples ended, the most common first, in plain words.
@@ -55,17 +65,30 @@ pub struct TaskRow {
 }
 
 impl TaskRow {
-    /// "3 / 4", or "未评测".
+    /// "3 / 4"; "环境问题" when no sample is scored and some were the environment's; "未评测".
     pub fn passed_text(&self) -> String {
-        if self.evaluated == 0 { "未评测".into() } else { format!("{} / {}", self.passed, self.evaluated) }
+        match (self.evaluated, self.infra) {
+            (0, 0) => "未评测".into(),
+            (0, _) => "环境问题".into(),
+            (e, _) => format!("{} / {e}", self.passed),
+        }
     }
 
+    /// How the samples ended; first, when there are any, the environment problems and 改判.
     pub fn ending_text(&self) -> String {
-        match self.endings.as_slice() {
-            [] => String::new(),
-            [(e, _)] => e.clone(),
-            [(e, n), rest @ ..] => format!("{e} {n} 条，另有 {} 种", rest.len()),
+        let mut parts = Vec::new();
+        if self.infra > 0 {
+            parts.push(format!("环境问题 {}", self.infra));
         }
+        if self.changed > 0 {
+            parts.push(format!("改判 {}", self.changed));
+        }
+        match self.endings.as_slice() {
+            [] => {}
+            [(e, _)] => parts.push(e.clone()),
+            [(e, n), rest @ ..] => parts.push(format!("{e} {n} 条，另有 {} 种", rest.len())),
+        }
+        parts.join(" · ")
     }
 }
 
@@ -77,17 +100,30 @@ pub struct TaskTable {
     /// Samples per task when all tasks have the same number.
     pub per_task: Option<usize>,
     /// Tasks under each tab, in [`Verdict::TABS`] order.
-    pub counts: [usize; 5],
+    pub counts: [usize; 6],
     /// The tasks under the chosen tab.
     pub rows: Vec<TaskRow>,
     /// Judge columns with answers on this dataset (passed trials only).
     pub judges: Vec<String>,
 }
 
-/// Whether a sample passed: true, false, or NULL when it was not evaluated (SQL).
-const PASSED: &str = "CASE WHEN resolved IS NOT NULL THEN resolved \
-     WHEN reward IS NOT NULL AND pass_at IS NOT NULL THEN reward >= pass_at - 1e-9 \
-     WHEN reward IS NOT NULL THEN reward > 0 ELSE NULL END";
+impl TaskTable {
+    /// The tabs to show, with their counts: 环境问题 only when some task is under it.
+    pub fn tabs(&self) -> Vec<(Verdict, usize)> {
+        Verdict::TABS.iter().copied().zip(self.counts).filter(|(v, n)| *v != Verdict::Infra || *n > 0).collect()
+    }
+}
+
+/// The tab after (or before) `cur` among those `t` shows (Tab / Shift+Tab).
+pub fn next_tab(t: Option<&TaskTable>, cur: Verdict, forward: bool) -> Verdict {
+    let tabs: Vec<Verdict> = match t {
+        Some(t) => t.tabs().into_iter().map(|(v, _)| v).collect(),
+        None => Verdict::TABS[..5].to_vec(),
+    };
+    let n = tabs.len();
+    let i = tabs.iter().position(|v| *v == cur).unwrap_or(0);
+    tabs[if forward { (i + 1) % n } else { (i + n - 1) % n }]
+}
 
 /// The datasets in the index: (name, trajectories, tasks).
 pub fn datasets(q: &Query) -> Result<Vec<(String, usize, usize)>> {
@@ -125,10 +161,14 @@ pub fn ending(status: &str) -> String {
 
 pub fn tasks(q: &Query, dataset: &str, tab: Verdict) -> Result<TaskTable> {
     let sql = format!(
-        "SELECT coalesce(task_id, native_id) AS task, count(*) AS samples,
-                count(passed) AS evaluated, count(*) FILTER (WHERE passed) AS ok,
-                avg(n_tool_calls) AS steps, min(path) AS first
-         FROM (SELECT *, {PASSED} AS passed FROM trajectories WHERE harness = 'dataset' AND dataset = {})
+        "SELECT coalesce(t.task_id, t.native_id) AS task, count(*) AS samples,
+                count(*) FILTER (WHERE o.outcome IN ('pass', 'fail')) AS evaluated,
+                count(*) FILTER (WHERE o.outcome = 'pass') AS ok,
+                avg(t.n_tool_calls) AS steps, min(t.path) AS first,
+                count(*) FILTER (WHERE o.outcome = 'infra') AS infra,
+                count(*) FILTER (WHERE o.overridden) AS changed
+         FROM trajectories t JOIN outcomes o ON o.traj_id = t.traj_id
+         WHERE t.harness = 'dataset' AND t.dataset = {}
          GROUP BY 1 ORDER BY 1",
         quote(dataset)
     );
@@ -156,7 +196,9 @@ pub fn tasks(q: &Query, dataset: &str, tab: Verdict) -> Result<TaskTable> {
     let mut all = Vec::new();
     for r in &t.rows {
         let (samples, evaluated, passed) = (n(&r[1]) as usize, n(&r[2]) as usize, n(&r[3]) as usize);
+        let (infra, changed) = (n(&r[6]) as usize, n(&r[7]) as usize);
         let verdict = match (evaluated, passed) {
+            (0, _) if infra > 0 => Verdict::Infra,
             (0, _) => Verdict::NotEvaluated,
             (e, p) if p == e => Verdict::AllPassed,
             (_, 0) => Verdict::AllFailed,
@@ -176,6 +218,8 @@ pub fn tasks(q: &Query, dataset: &str, tab: Verdict) -> Result<TaskTable> {
             samples,
             evaluated,
             passed,
+            infra,
+            changed,
             avg_steps: n(&r[4]),
             endings,
             verdict,
@@ -211,10 +255,10 @@ pub fn dump(t: &TaskTable, tab: Verdict) -> String {
         s += &format!("，每题 {k} 条采样");
     }
     s.push('\n');
-    let tabs: Vec<String> = Verdict::TABS
-        .iter()
-        .zip(t.counts)
-        .map(|(v, n)| if *v == tab { format!("[{} {n}]", v.text()) } else { format!("{} {n}", v.text()) })
+    let tabs: Vec<String> = t
+        .tabs()
+        .into_iter()
+        .map(|(v, n)| if v == tab { format!("[{} {n}]", v.text()) } else { format!("{} {n}", v.text()) })
         .collect();
     s += &tabs.join("  ");
     s.push('\n');

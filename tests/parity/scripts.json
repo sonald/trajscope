@@ -18,5 +18,6 @@
   {"name": "export-sessions", "steps": [{"keys": ["s", "ctrl+e", "tab", "shift+tab", "tab", "enter"]}]},
   {"name": "export-tasks", "steps": [{"keys": ["d", "enter", "ctrl+e", "enter"]}]},
   {"name": "export-review-cancel", "steps": [{"keys": ["r", "ctrl+e", "tab", "escape", "j"]}]},
+  {"name": "verdict-back", "steps": [{"keys": ["d", "enter", "enter", "enter", "I", "backspace"]}, {"keys": ["backspace"]}, {"keys": ["enter", "j", "enter", "I", "backspace", "backspace"]}]},
   {"name": "export-reader", "steps": [{"keys": ["j", "enter", "ctrl+e", "tab", "tab", "tab", "enter"]}]}
 ]

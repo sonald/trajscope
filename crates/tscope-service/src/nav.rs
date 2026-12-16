@@ -324,7 +324,11 @@ impl ReaderNav {
 
     /// A dataset sample's card (05 M3-5); None for a session.
     pub fn card(&self) -> Option<crate::sample::Card> {
-        crate::sample::card(&self.traj, &self.siblings)
+        self.traj.eval.as_ref()?;
+        let o = self
+            .with_labels(false, |l| crate::outcome::of(&self.traj, Some(l)))
+            .unwrap_or_else(|| crate::outcome::of(&self.traj, None));
+        crate::sample::card(&self.traj, &self.siblings, &o)
     }
 
     /// Another sample of the same task (`[` / `]` on a dataset sample): `delta` places on,

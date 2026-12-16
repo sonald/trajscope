@@ -199,6 +199,9 @@ table! {
         pass_at: Option<f64> => Float64Array,
         resolved: Option<bool> => BooleanArray,
         exit_status: Option<String> => StringArray,
+        /// The mapping says this ending is the environment's problem (06 M6-15); null outside
+        /// datasets.
+        infra: Option<bool> => BooleanArray,
         /// One character per step (02 §3.4), for sequence patterns: `URRSXE!XE!T✓`.
         glyphs: String => StringArray,
         lines: u32 => UInt32Array,
@@ -409,8 +412,8 @@ pub fn traj_row(doc: &Doc) -> TrajRow {
             let mut g: String = t.events.iter().map(|e| glyph(t, e)).collect();
             // A dataset sample ends with how it was judged.
             if let Some(e) = &t.eval {
-                let passed = e.resolved.or_else(|| e.reward.map(|r| r >= e.pass_at.unwrap_or(f64::MIN_POSITIVE)));
-                match passed {
+                // As evaluated: a person's 改判 is not in the index (it changes after indexing).
+                match e.raw_passed() {
                     Some(true) => g.push('✓'),
                     Some(false) => g.push('✗'),
                     None => {}
@@ -455,6 +458,7 @@ pub fn traj_row(doc: &Doc) -> TrajRow {
         pass_at: t.eval.as_ref().and_then(|e| e.pass_at),
         resolved: t.eval.as_ref().and_then(|e| e.resolved),
         exit_status: t.eval.as_ref().and_then(|e| e.exit_status.clone()),
+        infra: t.eval.as_ref().map(|e| e.infra),
         lines: t.counts.lines,
         broken: t.counts.broken,
         thinking_without_text: t.fidelity.thinking_without_text,

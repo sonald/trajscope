@@ -329,6 +329,24 @@ pub struct Eval {
     pub resolved: Option<bool>,
     /// How the run ended, as the row says (`submitted`, `exit_context`, …).
     pub exit_status: Option<String>,
+    /// The mapping counts this ending as a problem of the environment, not of the agent
+    /// (06 M6-15): such a sample is left out of the pass rate unless it passed.
+    pub infra: bool,
+}
+
+impl Eval {
+    /// Whether the sample passed, as the evaluation says: the row's resolved flag; else its
+    /// reward against the mapping's pass line; else, with a reward but no line, above 0. None:
+    /// not evaluated. The one definition; the index's `outcomes` view writes the same in SQL.
+    pub fn raw_passed(&self) -> Option<bool> {
+        self.resolved.or_else(|| {
+            let r = self.reward?;
+            Some(match self.pass_at {
+                Some(p) => r >= p - 1e-9,
+                None => r > 0.0,
+            })
+        })
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]

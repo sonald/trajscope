@@ -155,6 +155,18 @@ pub fn import(data: &Path, file: &Path, preset: Option<&str>, name: Option<&str>
 /// Like [`import`], for a dataset in several files (shards): their rows in file order, counted
 /// on from one file to the next.
 pub fn import_files(data: &Path, files: &[PathBuf], preset: Option<&str>, name: Option<&str>) -> Result<Imported> {
+    import_with(data, files, preset, name, &[])
+}
+
+/// Like [`import_files`], with endings (`exit_status` values) that are problems of the
+/// environment, added to the mapping's (06 M6-15).
+pub fn import_with(
+    data: &Path,
+    files: &[PathBuf],
+    preset: Option<&str>,
+    name: Option<&str>,
+    infra: &[String],
+) -> Result<Imported> {
     let file = files.first().context("没有文件")?;
     let named: Option<Mapping> = match preset {
         Some(p) => Some(
@@ -182,7 +194,13 @@ pub fn import_files(data: &Path, files: &[PathBuf], preset: Option<&str>, name: 
                     hf::sniff(&row).context("认不出这是哪种数据集：没有一个预设的列都在这些行里，用 --preset 指定")?,
                 );
             }
-            let m = mapping.as_ref().expect("set above");
+            let m = mapping.as_mut().expect("set above");
+            for e in infra {
+                if !m.fields.infra.contains(e) {
+                    m.fields.infra.push(e.clone());
+                }
+            }
+            let m = &*m;
             let name = the_name.get_or_insert_with(|| m.name.clone()).clone();
             for t in hf::convert(&row, m, &name, rows) {
                 let file = match t.sample {
@@ -215,8 +233,8 @@ pub fn import_files(data: &Path, files: &[PathBuf], preset: Option<&str>, name: 
     fs::write(tmp.join("tasks.json"), serde_json::to_vec(&index)?)?;
     let sources: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
     let about = format!(
-        "# Imported by tscope.\nname = {:?}\npreset = {:?}\nsources = {:?}\nrows = {}\ntrajectories = {}\n",
-        name, mapping.name, sources, rows, n
+        "# Imported by tscope.\nname = {:?}\npreset = {:?}\nsources = {:?}\nrows = {}\ntrajectories = {}\ninfra = {:?}\n",
+        name, mapping.name, sources, rows, n, mapping.fields.infra
     );
     fs::write(tmp.join("dataset.toml"), about)?;
     let dir = root(data).join(slug(&name));

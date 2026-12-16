@@ -253,6 +253,20 @@ impl Shell {
         }
     }
 
+    /// Work the task table and the group out again, where they are (06 M6-15: a verdict given
+    /// in the reader changes them), the cursor kept.
+    fn reload_results(&mut self) {
+        let Some(name) = self.dataset.clone() else { return };
+        if let Ok(t) = crate::tasks::tasks_at(&self.data, &name, self.task_tab) {
+            self.tasks = Some(t);
+        }
+        if let Some(task) = self.group.as_ref().map(|g| g.task_id.clone())
+            && let Ok(g) = crate::group::group_at(&self.data, &name, &task)
+        {
+            self.group = Some(g);
+        }
+    }
+
     pub fn show_group(&mut self, task: &str) {
         let Some(name) = self.dataset.clone() else { return };
         match crate::group::group_at(&self.data, &name, task) {
@@ -440,6 +454,10 @@ impl Shell {
             Screen::Review => {
                 self.screen = Screen::Review;
                 self.run_review(false);
+            }
+            s @ (Screen::Tasks | Screen::Group) => {
+                self.screen = s;
+                self.reload_results();
             }
             s => self.screen = s,
         }
@@ -706,14 +724,9 @@ impl Shell {
                 }
                 true
             }
-            (Screen::Tasks, "tab" | "right") => {
-                let i = Verdict::TABS.iter().position(|v| *v == self.task_tab).unwrap_or(0);
-                self.set_task_tab(Verdict::TABS[(i + 1) % Verdict::TABS.len()]);
-                true
-            }
-            (Screen::Tasks, "shift+tab" | "left") => {
-                let i = Verdict::TABS.iter().position(|v| *v == self.task_tab).unwrap_or(0);
-                self.set_task_tab(Verdict::TABS[(i + Verdict::TABS.len() - 1) % Verdict::TABS.len()]);
+            (Screen::Tasks, "tab" | "right" | "shift+tab" | "left") => {
+                let forward = matches!(k, "tab" | "right");
+                self.set_task_tab(crate::tasks::next_tab(self.tasks.as_ref(), self.task_tab, forward));
                 true
             }
             (Screen::Tasks, "backspace" | "escape") => {
@@ -885,7 +898,7 @@ impl Shell {
                 Some(t) => json!({
                     "dataset": t.dataset, "tasks": t.tasks, "trajectories": t.trajectories, "per_task": t.per_task,
                     "tab": self.task_tab.text(),
-                    "tabs": Verdict::TABS.iter().zip(t.counts).map(|(v, n)| json!({"name": v.text(), "count": n})).collect::<Vec<_>>(),
+                    "tabs": t.tabs().into_iter().map(|(v, n)| json!({"name": v.text(), "count": n})).collect::<Vec<_>>(),
                     "judges": t.judges,
                     "rows": t.rows.iter().map(|r| json!({"task": r.task_id, "passed": r.passed_text(), "steps": (r.avg_steps).round() as i64, "ending": r.ending_text(), "judged": r.judged})).collect::<Vec<_>>(),
                 }),
@@ -895,7 +908,7 @@ impl Shell {
                 Some(g) => json!({
                     "dataset": g.dataset, "task": g.task_id, "summary": g.summary(), "prompt": g.prompt, "split_at": g.split_at,
                     "samples": g.samples.iter().map(|s| json!({
-                        "label": s.label, "passed": s.passed, "reward": s.reward, "steps": s.steps, "ending": s.ending,
+                        "label": s.label, "passed": s.passed, "result": s.result, "reward": s.reward, "steps": s.steps, "ending": s.ending,
                         "at_split": s.at_split, "parts": s.reward_parts,
                     })).collect::<Vec<_>>(),
                 }),

@@ -81,6 +81,9 @@ pub struct Options {
     pub skip: Vec<String>,
     /// HTML: times are shown at this offset.
     pub tz_offset_min: i32,
+    /// The index folder whose labels say what people judged (06 M6-15): TSM, STS and HTML
+    /// carry each trajectory's outcome with a person's 改判 and reason.
+    pub labels: Option<PathBuf>,
 }
 
 /// What an export did, or (dry run) would do.
@@ -173,14 +176,16 @@ pub fn export(q: &Query, sql: &str, format: Format, out: Option<&Path>, opts: &O
 /// Export these trajectory files as `format` (one of the per-trajectory ones); HTML takes
 /// exactly one.
 pub fn export_files(paths: &[PathBuf], format: Format, out: Option<&Path>, opts: &Options) -> Result<Outcome> {
+    let labels = opts.labels.as_deref().and_then(crate::outcome::labels_at);
+    let labels = labels.as_ref();
     run(out, opts, |mut red| {
         if let Some(r) = red.as_deref_mut() {
             learn_files(r, paths);
         }
         match format {
-            Format::Tsm => tsm(paths, out, red),
-            Format::Sts => sts(paths, out, red),
-            Format::Html => html(paths, out, red, opts.tz_offset_min),
+            Format::Tsm => tsm(paths, out, red, labels),
+            Format::Sts => sts(paths, out, red, labels),
+            Format::Html => html(paths, out, red, opts.tz_offset_min, labels),
             Format::Parquet | Format::Csv => bail!("{} 导出的是查询结果的表，不是轨迹文件", format.name()),
         }
     })
@@ -216,11 +221,17 @@ fn run(
 
 /// One trajectory as a page (06 M6-3). The page is checked before it is kept: no script, nothing
 /// loaded from elsewhere.
-fn html(paths: &[PathBuf], out: Option<&Path>, red: Option<&mut Redactor>, tz: i32) -> Result<Outcome> {
+fn html(
+    paths: &[PathBuf],
+    out: Option<&Path>,
+    red: Option<&mut Redactor>,
+    tz: i32,
+    labels: Option<&tscope_store::labels::Labels>,
+) -> Result<Outcome> {
     let [path] = paths else {
         bail!("HTML 一次只导出一条轨迹，这里有 {} 条", paths.len());
     };
-    let page = crate::html::page_of(path, red, tz).with_context(|| format!("读不了 {}", path.display()))?;
+    let page = crate::html::page_with(path, red, tz, labels).with_context(|| format!("读不了 {}", path.display()))?;
     if let Some(bad) = crate::html::unsafe_part(&page) {
         bail!("页面里有不该有的 {bad}，没有写");
     }
@@ -468,7 +479,12 @@ pub fn tsm_line(t: &Trajectory) -> Result<Value> {
     Ok(v)
 }
 
-fn tsm(paths: &[PathBuf], out: Option<&Path>, mut red: Option<&mut Redactor>) -> Result<Outcome> {
+fn tsm(
+    paths: &[PathBuf],
+    out: Option<&Path>,
+    mut red: Option<&mut Redactor>,
+    labels: Option<&tscope_store::labels::Labels>,
+) -> Result<Outcome> {
     let mut o = Outcome::default();
     let mut body = String::new();
     let mut seqs: Vec<Vec<u32>> = Vec::new();
@@ -478,6 +494,10 @@ fn tsm(paths: &[PathBuf], out: Option<&Path>, mut red: Option<&mut Redactor>) ->
             continue;
         };
         let mut v = tsm_line(&t)?;
+        // What counts as its result (a person's 改判 and reason included), redacted with the rest.
+        if let Some(o) = crate::outcome::of(&t, labels).json() {
+            v["outcome"] = o;
+        }
         if let Some(r) = red.as_deref_mut() {
             r.json(&mut v, &format!("第 {} 条轨迹", i + 1));
         }
@@ -543,6 +563,7 @@ pub fn sts_lines(
     mut red: Option<&mut Redactor>,
     at: &str,
     dropped: &mut BTreeMap<&'static str, usize>,
+    outcome: &crate::outcome::Outcome,
 ) -> Result<Vec<String>> {
     let text = |s: &str, red: &mut Option<&mut Redactor>| match red.as_deref_mut() {
         Some(r) => r.text(s, at),
@@ -623,6 +644,13 @@ pub fn sts_lines(
         json!({"type": "session", "harness": sts_harness(t.harness), "id": id_of(t), "exportedBy": "trajscope"});
     if let Some(title) = &t.title {
         head["name"] = json!(text(title, &mut red));
+    }
+    // An extra field (STS allows them): what counts as the result, a person's 改判 included.
+    if let Some(mut o) = outcome.json() {
+        if let Some(why) = &outcome.reason {
+            o["reason"] = json!(text(why, &mut red));
+        }
+        head["outcome"] = o;
     }
     let mut lines = vec![serde_json::to_string(&head)?];
     for m in msgs {
@@ -712,7 +740,12 @@ pub fn check_sts(text: &str) -> std::result::Result<StsCounts, String> {
     Ok(n)
 }
 
-fn sts(paths: &[PathBuf], out: Option<&Path>, mut red: Option<&mut Redactor>) -> Result<Outcome> {
+fn sts(
+    paths: &[PathBuf],
+    out: Option<&Path>,
+    mut red: Option<&mut Redactor>,
+    labels: Option<&tscope_store::labels::Labels>,
+) -> Result<Outcome> {
     let mut o = Outcome::default();
     let mut files: Vec<(String, String)> = Vec::new();
     for (i, p) in paths.iter().enumerate() {
@@ -720,7 +753,13 @@ fn sts(paths: &[PathBuf], out: Option<&Path>, mut red: Option<&mut Redactor>) ->
             o.unreadable += 1;
             continue;
         };
-        let lines = sts_lines(&t, red.as_deref_mut(), &format!("第 {} 条轨迹", i + 1), &mut o.dropped)?;
+        let lines = sts_lines(
+            &t,
+            red.as_deref_mut(),
+            &format!("第 {} 条轨迹", i + 1),
+            &mut o.dropped,
+            &crate::outcome::of(&t, labels),
+        )?;
         let mut body = lines.join("\n");
         body.push('\n');
         files.push((format!("{}.jsonl", id_of(&t)), body));
@@ -928,7 +967,8 @@ impl SheetWork {
             if let Some(out) = &self.out {
                 check_out(out, &protected_dirs(&self.data))?;
             }
-            let opts = Options { redact: true, skip: Vec::new(), tz_offset_min: self.tz };
+            let opts =
+                Options { redact: true, skip: Vec::new(), tz_offset_min: self.tz, labels: Some(self.data.clone()) };
             let o = match &self.src {
                 Src::Sql(sql) => {
                     let store = crate::index::open_store_reader(&self.data)?;
@@ -1056,8 +1096,11 @@ impl Sheet {
         }
         let ids: Vec<String> = t.rows.iter().map(|r| r.task_id.clone()).collect();
         let what = format!("数据集 {} 里“{tab}”的 {} 道题的全部样本", t.dataset, ids.len());
+        // With what counts as each sample's result (06 M6-15), beside what the evaluation said.
         let sql = format!(
-            "SELECT * FROM trajectories WHERE harness = 'dataset' AND dataset = {} AND coalesce(task_id, native_id) IN ({})",
+            "SELECT t.*, o.outcome, o.outcome_by, o.overridden, o.reason AS outcome_reason \
+             FROM trajectories t JOIN outcomes o ON o.traj_id = t.traj_id \
+             WHERE t.harness = 'dataset' AND t.dataset = {} AND coalesce(t.task_id, t.native_id) IN ({})",
             sql_list(std::slice::from_ref(&t.dataset)),
             sql_list(&ids)
         );

@@ -168,7 +168,7 @@ fn reader_state(n: &tscope_service::nav::ReaderNav) -> Value {
     };
     json!({
         "title": n.model.title, "page": page, "turn": n.current().map(|t| t.index), "selected": n.selected(),
-        "focus": n.focus_key(), "query": n.query, "card": n.card().map(|c| c.head),
+        "focus": n.focus_key(), "query": n.query, "card": n.card().map(|c| [c.head, c.verdict]),
         // 05 M5-4: what was just marked, and the rows that carry labels.
         "marked": n.marked, "whole": n.trajectory_marks(),
         "note": n.note.as_ref().map(|b| json!([b.what, b.draft])),
@@ -197,6 +197,17 @@ fn sheet_state(s: Option<&tscope_service::export::Sheet>) -> Value {
     })
 }
 
+/// 06 M6-15: what the task table and a group say about results.
+fn task_rows(t: Option<&tscope_service::tasks::TaskTable>) -> Value {
+    t.map_or(Value::Null, |t| {
+        json!(t.rows.iter().map(|r| [r.task_id.clone(), r.passed_text(), r.ending_text()]).collect::<Vec<_>>())
+    })
+}
+
+fn group_results(g: Option<&tscope_service::group::Group>) -> Value {
+    g.map_or(Value::Null, |g| json!([g.summary(), g.samples.iter().map(|s| s.result.clone()).collect::<Vec<_>>()]))
+}
+
 fn shell_state(s: &Shell) -> Value {
     let screen = serde_json::to_value(s.screen).unwrap();
     let mut v = json!({"screen": screen, "export": sheet_state(s.export.as_ref())});
@@ -207,10 +218,12 @@ fn shell_state(s: &Shell) -> Value {
         tscope_service::shell::Screen::Tasks => {
             v["cursor"] = json!(s.cursor);
             v["tab"] = json!(s.task_tab.text());
+            v["rows"] = task_rows(s.tasks.as_ref());
         }
         tscope_service::shell::Screen::Group => {
             v["cursor"] = json!(s.cursor);
             v["task"] = json!(s.group.as_ref().map(|g| g.task_id.clone()));
+            v["results"] = group_results(s.group.as_ref());
         }
         tscope_service::shell::Screen::Compare => v["compare"] = json!(s.compare.as_ref().map(|c| c.summary())),
         tscope_service::shell::Screen::Settings => {
@@ -250,10 +263,12 @@ fn gpui_state(app: &Entity<AppView>, cx: &mut VisualTestContext) -> Value {
         Screen::Tasks => {
             out["cursor"] = json!(cursor);
             out["tab"] = json!(tab);
+            out["rows"] = app.read_with(cx, |v, _| task_rows(v.task_table.as_ref()));
         }
         Screen::Group => {
             out["cursor"] = json!(cursor);
             out["task"] = json!(task);
+            out["results"] = app.read_with(cx, |v, _| group_results(v.group.as_ref()));
         }
         Screen::Compare => out["compare"] = json!(compare),
         Screen::Settings => {

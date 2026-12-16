@@ -370,6 +370,10 @@ enum DatasetCmd {
         /// The dataset's name. Default: the preset's.
         #[arg(long)]
         name: Option<String>,
+        /// Endings (`exit_status` values, exactly as the rows write them, comma-separated) that
+        /// are problems of the environment, not the agent's: counted apart, not as failures.
+        #[arg(long, value_delimiter = ',')]
+        infra: Vec<String>,
         #[arg(long)]
         data: Option<PathBuf>,
     },
@@ -448,7 +452,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 None => file,
             };
             let t = open(&file).with_context(|| format!("读不了 {}", file.display()))?;
-            let card = tscope_service::sample::card(&t, &tscope_service::sample::siblings(&file));
+            let labels = tscope_service::index::default_root().and_then(|d| tscope_service::outcome::labels_at(&d));
+            let o = tscope_service::outcome::of(&t, labels.as_ref());
+            let card = tscope_service::sample::card(&t, &tscope_service::sample::siblings(&file), &o);
             let offset = utc_offset.or_else(|| std::env::var("TSCOPE_UTC_OFFSET").ok());
             let tz_offset_min = match offset {
                 Some(s) => parse_offset(&s).with_context(|| format!("时区偏移要写成 +08:00 这样，不是 {s}"))?,
@@ -554,10 +560,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             Ok(if found.is_empty() { ExitCode::FAILURE } else { ExitCode::SUCCESS })
         }
-        Cmd::Dataset { cmd: DatasetCmd::Add { file, preset, name, data } } => {
+        Cmd::Dataset { cmd: DatasetCmd::Add { file, preset, name, infra, data } } => {
             let data =
                 data.or_else(tscope_service::index::default_root).context("找不到放索引的目录，用 --data 指定")?;
-            let d = tscope_service::datasets::import(&data, &file, preset.as_deref(), name.as_deref())?;
+            let d = tscope_service::datasets::import_with(&data, &[file], preset.as_deref(), name.as_deref(), &infra)?;
             println!("{}：{} 行，{} 条轨迹（预设 {}）", d.name, d.rows, d.trajectories, d.preset);
             let mut store = tscope_service::index::open_store(&data)?;
             let scan = tscope_service::index::scan(&tscope_service::datasets::source(&data));
@@ -1163,7 +1169,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 .with_context(|| format!("{} 里没有能用的索引，先运行 tscope index", data.display()))?;
             let q = tscope_query::Query::open(&store)?;
             let tz = std::env::var("TSCOPE_UTC_OFFSET").ok().and_then(|o| parse_offset(&o)).unwrap_or(0);
-            let opts = Options { redact: !no_redact, skip, tz_offset_min: tz };
+            let opts = Options { redact: !no_redact, skip, tz_offset_min: tz, labels: Some(data.clone()) };
             let o = export(&q, &sql, f, out.as_deref(), &opts)?;
             print!("{}", describe(&o, f, opts.redact));
             Ok(ExitCode::SUCCESS)
@@ -1183,7 +1189,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 }
                 (None, false) => anyhow::bail!("给 --out，或者先用 --dry-run 看看脱敏会换掉什么"),
             };
-            let opts = Options { redact: !no_redact, skip, tz_offset_min: tz };
+            let opts =
+                Options { redact: !no_redact, skip, tz_offset_min: tz, labels: tscope_service::index::default_root() };
             let o = export_files(&[file], Format::Html, out.as_deref(), &opts)?;
             print!("{}", describe(&o, Format::Html, opts.redact));
             Ok(ExitCode::SUCCESS)

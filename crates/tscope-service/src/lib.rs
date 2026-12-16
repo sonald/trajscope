@@ -21,6 +21,7 @@ pub mod labels;
 pub mod lanes;
 pub mod llm;
 pub mod nav;
+pub mod outcome;
 pub mod overview;
 pub mod reader;
 pub mod redact;

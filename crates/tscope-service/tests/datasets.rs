@@ -173,11 +173,11 @@ fn task_table_matches_a_hand_count() {
     let rows: Vec<(&str, usize, usize, Verdict, f64)> =
         t.rows.iter().map(|r| (r.task_id.as_str(), r.passed, r.evaluated, r.verdict, r.avg_steps)).collect();
     assert_eq!(rows, [("demo__list-1", 1, 2, Verdict::Mixed, 2.0), ("demo__list-2", 0, 2, Verdict::AllFailed, 2.0)]);
-    assert_eq!(t.counts, [2, 1, 0, 1, 0]);
+    assert_eq!(t.counts, [2, 1, 0, 1, 0, 0]);
 
     // SWE-Gym: resolved, not resolved, no verdict — one task each.
     let t = tasks(&q, "SWE-Gym/OpenHands-Sampled-Trajectories", Verdict::All).unwrap();
-    assert_eq!(t.counts, [3, 0, 1, 1, 1]);
+    assert_eq!(t.counts, [3, 0, 1, 1, 1, 0]);
     let texts: Vec<String> = t.rows.iter().map(|r| r.passed_text()).collect();
     assert_eq!(texts, ["1 / 1", "0 / 1", "未评测"]);
     let only = tasks(&q, "SWE-Gym/OpenHands-Sampled-Trajectories", Verdict::NotEvaluated).unwrap();
@@ -244,7 +244,7 @@ fn a_group_and_where_it_parts() {
     ];
     let d = import(&data, &jsonl(dir.path(), "flag", &rows), None, Some("flag")).unwrap();
     let files: Vec<_> = (0..3).map(|i| d.dir.join(format!("rows/{i:08}.jsonl"))).collect();
-    let g = group_of("flag", "demo__flag", &files).unwrap();
+    let g = group_of("flag", "demo__flag", &files, None).unwrap();
     assert_eq!((g.same, g.split_at), (2, Some(3)), "spaces inside a command do not make it differ");
     let at: Vec<String> = g.samples.iter().map(|s| s.at_split.clone().unwrap()).collect();
     assert_eq!(at, ["edit 40:40", "python reproduce.py", "edit 41:41"]);
@@ -254,7 +254,7 @@ fn a_group_and_where_it_parts() {
     let (_, rows) = fixtures_gen::dataset_rows().remove(1);
     let d = import(&data, &jsonl(dir.path(), "cs", &rows[..2]), None, Some("cs")).unwrap();
     let files: Vec<_> = (0..2).map(|i| d.dir.join(format!("rows/{i:08}.jsonl"))).collect();
-    let g = group_of("cs", "demo__list-1", &files).unwrap();
+    let g = group_of("cs", "demo__list-1", &files, None).unwrap();
     assert_eq!(g.split_at, None);
     assert!(g.summary().ends_with("每一步都一样"));
 }
@@ -276,7 +276,7 @@ fn reading_a_sample() {
     let sib = tscope_service::sample::siblings(&file);
     assert_eq!(sib.len(), 2, "two rollouts of demo__list-1");
     let t = tscope_service::open(&file).unwrap();
-    let card = tscope_service::sample::card(&t, &sib).unwrap();
+    let card = tscope_service::sample::card(&t, &sib, &tscope_service::outcome::of(&t, None)).unwrap();
     let m = tscope_service::build(&t, &tscope_service::Rules::builtin(), &Default::default());
     insta::assert_snapshot!(
         "tscope_read_hf",

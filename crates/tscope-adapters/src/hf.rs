@@ -51,6 +51,10 @@ pub struct Fields {
     pub train_step: Option<String>,
     pub patch: Option<String>,
     pub eval_log: Option<String>,
+    /// Endings (`exit_status` values, matched exactly) that are problems of the environment
+    /// (06 M6-15): such samples are counted apart, not as failures.
+    #[serde(default)]
+    pub infra: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -201,6 +205,9 @@ pub fn convert(row: &Value, m: &Mapping, dataset: &str, row_idx: u64) -> Vec<Nor
     }
     if let Some(p) = f.pass_at {
         head.insert("pass_at".into(), json!(p));
+    }
+    if head.get("exit_status").and_then(Value::as_str).is_some_and(|e| f.infra.iter().any(|x| x == e)) {
+        head.insert("infra".into(), true.into());
     }
     if let Some(r) = f.resolved.as_deref().and_then(|p| get(row, p)).and_then(|v| number(&v)) {
         head.insert("resolved".into(), (r > 0.0).into());

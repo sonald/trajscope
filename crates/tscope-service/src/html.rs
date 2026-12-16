@@ -168,15 +168,26 @@ pub fn render(path: &Path, o: &HtmlOpts) -> Result<Rendered> {
 
 /// The page, redacting with `red` (which the caller has had learn the file) when given.
 pub fn page_of(path: &Path, red: Option<&mut Redactor>, tz_offset_min: i32) -> Result<String> {
+    page_with(path, red, tz_offset_min, None)
+}
+
+/// [`page_of`], with what people said in `labels` (a person's 改判 of a sample's result).
+pub fn page_with(
+    path: &Path,
+    red: Option<&mut Redactor>,
+    tz_offset_min: i32,
+    labels: Option<&tscope_store::labels::Labels>,
+) -> Result<String> {
     let t = crate::open(path)?;
     let opts = ReaderOpts { tz_offset_min, subagent: crate::is_subagent_path(path), ..Default::default() };
     let m = build(&t, &Rules::builtin(), &opts);
+    let outcome = crate::outcome::of(&t, labels);
     let mut w = W { t: &t, r: red, s: String::new() };
-    page(&mut w, &m)?;
+    page(&mut w, &m, &outcome)?;
     Ok(w.s)
 }
 
-fn page(w: &mut W, m: &ReaderModel) -> Result<()> {
+fn page(w: &mut W, m: &ReaderModel, outcome: &crate::outcome::Outcome) -> Result<()> {
     let title = w.text(&m.title, "标题");
     let mut meta = Vec::new();
     if let Some(p) = &m.project {
@@ -191,6 +202,13 @@ fn page(w: &mut W, m: &ReaderModel) -> Result<()> {
     meta.push(format!("{} 步", m.n_steps));
     if let Some(c) = m.cost_usd {
         meta.push(format!("${c:.2}"));
+    }
+    if outcome.by.is_some() {
+        let mut x = w.text(&outcome.text(), "结果");
+        if let (Some("human"), Some(why)) = (outcome.by, outcome.reason.as_deref().filter(|y| !y.trim().is_empty())) {
+            x += &format!("，理由：{}", w.text(why.trim(), "结果"));
+        }
+        meta.push(x);
     }
     if let Some(st) = m.started {
         meta.push(format!(

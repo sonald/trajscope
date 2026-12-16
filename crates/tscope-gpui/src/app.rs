@@ -624,6 +624,30 @@ impl AppView {
         cx.notify();
     }
 
+    /// Work the task table and the group out again, where they are (06 M6-15: a verdict given
+    /// in the reader changes them), the cursor kept.
+    fn reload_results(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = self.dataset.clone() else { return };
+        let (data, n, tab) = (self.o.data.clone(), name.clone(), self.task_tab);
+        let work = cx.background_spawn(async move { tscope_service::tasks::tasks_at(&data, &n, tab) });
+        self.loading_tasks = Some(cx.spawn(async move |this, cx| {
+            let r = work.await;
+            let _ = this.update(cx, |v, cx| {
+                if let Ok(t) = r {
+                    v.task_table = Some(t);
+                }
+                v.loading_tasks = None;
+                cx.notify();
+            });
+        }));
+        if let Some(task) = self.group.as_ref().map(|g| g.task_id.clone())
+            && let Ok(g) = tscope_service::group::group_at(&self.o.data, &name, &task)
+        {
+            self.group = Some(g);
+        }
+        cx.notify();
+    }
+
     /// A task's samples side by side (reads its samples' files: a few, quick).
     pub fn show_group(&mut self, task_id: &str, cx: &mut Context<Self>) {
         let Some(name) = self.dataset.clone() else { return };
@@ -857,6 +881,9 @@ impl AppView {
             cx.notify();
         } else if matches!(self.back_to, Screen::Tasks | Screen::Group | Screen::Stats) {
             self.screen = self.back_to;
+            if self.back_to != Screen::Stats {
+                self.reload_results(cx);
+            }
             window.focus(&self.focus, cx);
             cx.notify();
         } else if self.back_to == Screen::Sessions {
@@ -936,7 +963,6 @@ impl AppView {
             }
             return false;
         }
-        use tscope_service::tasks::Verdict;
         if self.screen == Screen::Judges && self.judge_key(key, cx) {
             self.judge_focus(window, cx);
             return true;
@@ -1006,10 +1032,9 @@ impl AppView {
                 }
             }
             (Screen::Tasks, "tab" | "right" | "shift+tab" | "left") => {
-                let i = Verdict::TABS.iter().position(|v| *v == self.task_tab).unwrap_or(0);
-                let n = Verdict::TABS.len();
-                let next = if matches!(key, "tab" | "right") { (i + 1) % n } else { (i + n - 1) % n };
-                self.set_task_tab(Verdict::TABS[next], cx);
+                let forward = matches!(key, "tab" | "right");
+                let next = tscope_service::tasks::next_tab(self.task_table.as_ref(), self.task_tab, forward);
+                self.set_task_tab(next, cx);
             }
             (Screen::Group, "enter") => {
                 if let Some(p) = self.group.as_ref().and_then(|g| g.samples.get(self.cursor)).map(|s| s.path.clone()) {
@@ -1824,7 +1849,6 @@ impl AppView {
 
     /// One dataset's tasks (board Data-tasks): tabs by verdict, a table of tasks.
     fn tasks_page(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        use tscope_service::tasks::Verdict;
         let name = self.dataset.clone().unwrap_or_default();
         let mut col = Self::column(1080.).gap(px(28.));
         let Some(t) = self.task_table.clone() else {
@@ -1848,25 +1872,24 @@ impl AppView {
                 )
                 .child(div().text_color(p.muted).child(sub)),
         );
-        let tabs =
-            div().flex().gap(px(4.)).children(Verdict::TABS.iter().zip(t.counts).enumerate().map(|(i, (v, n))| {
-                let (v, on) = (*v, *v == self.task_tab);
-                div()
-                    .id(("tab", i))
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .h(px(36.))
-                    .px(px(14.))
-                    .rounded(px(8.))
-                    .text_size(px(14.5))
-                    .when(on, |d| d.bg(p.sel).text_color(p.ink).font_weight(FontWeight::MEDIUM))
-                    .when(!on, |d| d.text_color(p.muted).hover(|s| s.text_color(p.ink)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_task_tab(v, cx)))
-                    .child(v.text())
-                    .child(div().text_size(px(13.)).text_color(p.faint).child(n.to_string()))
-            }));
+        let tabs = div().flex().gap(px(4.)).children(t.tabs().into_iter().enumerate().map(|(i, (v, n))| {
+            let on = v == self.task_tab;
+            div()
+                .id(("tab", i))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .h(px(36.))
+                .px(px(14.))
+                .rounded(px(8.))
+                .text_size(px(14.5))
+                .when(on, |d| d.bg(p.sel).text_color(p.ink).font_weight(FontWeight::MEDIUM))
+                .when(!on, |d| d.text_color(p.muted).hover(|s| s.text_color(p.ink)))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_task_tab(v, cx)))
+                .child(v.text())
+                .child(div().text_size(px(13.)).text_color(p.faint).child(n.to_string()))
+        }));
         let cell =
             |w: f32, right: bool| div().flex_none().w(relative(w)).px(px(14.)).when(right, |d| d.flex().justify_end());
         // 05 M5-7: judge columns whose trial passed, at most two.
@@ -2029,12 +2052,12 @@ impl AppView {
             .samples
             .iter()
             .map(|s| {
-                let (t, c) = match s.passed {
-                    Some(true) => ("通过", p.ink),
-                    Some(false) => ("未通过", p.bad),
-                    None => ("未评测", p.faint),
+                let c = match s.passed {
+                    Some(true) => p.ink,
+                    Some(false) => p.bad,
+                    None => p.faint,
                 };
-                div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(c).child(t)
+                div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(c).child(s.result.clone())
             })
             .collect();
         let short = |r: f64| format!("{r:.3}").trim_end_matches('0').trim_end_matches('.').to_string();

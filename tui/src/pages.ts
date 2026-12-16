@@ -147,7 +147,7 @@ function hints(vm: Json): string {
       const a = vm.page?.ask
       if (a) return ASK_HINTS[a.stage] ?? ""
       const ask = vm.page?.llm ? " · a 问这条会话" : ""
-      return `j/k 移动 · Enter 展开 · [ ] 回合 · n/p 值得看的地方 · 1–5 换页 · Ctrl+E 导出 · g/b/u 标注 · m 笔记${ask}`
+      return `j/k 移动 · Enter 展开 · [ ] 回合 · n/p 值得看的地方 · 1–5 换页 · Ctrl+E 导出 · g/b/u/i 标注 · m 笔记${ask}`
     }
     default:
       return "j/k 移动 · Enter 打开 · Esc 回主页"
@@ -513,7 +513,7 @@ function group(frame: Frame, r: Rect, vm: Json, st: Styles) {
     y++
   }
   row("", g.samples.map((s: Json, i: number) => [s.label, i === vm.cursor ? st.sel : st.muted]))
-  row("结果", g.samples.map((s: Json) => (s.passed === true ? ["通过", st.bold] : s.passed === false ? ["未通过", st.bad] : ["未评测", st.muted])))
+  row("结果", g.samples.map((s: Json) => [s.result, s.passed === true ? st.bold : s.passed === false ? st.bad : st.muted]))
   row("奖励", g.samples.map((s: Json) => [s.reward == null ? "没有" : String(+s.reward.toFixed(3))]))
   row("步数", g.samples.map((s: Json) => [String(s.steps)]))
   row("结束方式", g.samples.map((s: Json) => [s.ending]))

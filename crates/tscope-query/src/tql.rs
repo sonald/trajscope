@@ -226,6 +226,12 @@ fn columns_of(source: &str) -> BTreeSet<String> {
             .collect()
         }
         "labels" => c = ["traj_id", "path", "seq", "code", "note", "at"].iter().map(|s| s.to_string()).collect(),
+        "outcomes" => {
+            c = ["traj_id", "path", "raw_outcome", "outcome", "outcome_by", "overridden", "reason"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
+        }
         "judged" => {
             c = ["traj_id", "judge", "verdict", "seqs", "why", "model", "at"].iter().map(|s| s.to_string()).collect()
         }
@@ -492,13 +498,16 @@ pub fn compile(src: &str, now: i64) -> Result<String> {
     let mut i = 0;
     let source = match toks.first() {
         Some(Tok::Ident(s))
-            if matches!(s.as_str(), "trajectories" | "steps" | "tool_calls" | "turns" | "labels" | "judged") =>
+            if matches!(
+                s.as_str(),
+                "trajectories" | "steps" | "tool_calls" | "turns" | "labels" | "judged" | "outcomes"
+            ) =>
         {
             i = 1;
             s.clone()
         }
         Some(Tok::Pipe) => "trajectories".into(),
-        _ => bail!("TQL 要从 trajectories、steps、tool_calls、turns、labels 或 judged 开始，或者以 | 开头"),
+        _ => bail!("TQL 要从 trajectories、steps、tool_calls、turns、labels、judged 或 outcomes 开始，或者以 | 开头"),
     };
     let mut cols = columns_of(&source);
     // Stages: each is a CTE over the previous one.

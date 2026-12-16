@@ -28,7 +28,7 @@ function state(vm: any, rows: any[]): any {
     case "reader":
       s.reader = {
         title: p.title, page: p.page, turn: p.turn, selected: p.selected ?? null,
-        focus: p.focus_key ?? null, query: p.search.query, card: p.card?.head ?? null,
+        focus: p.focus_key ?? null, query: p.search.query, card: p.card ? [p.card.head, p.card.verdict] : null,
         marked: p.marked ?? null, whole: p.marks ?? [],
         note: p.note ? [p.note.what, p.note.draft] : null,
         marks: rows.filter((r: any) => r.marks?.length).map((r: any) => [r.key, r.marks]),
@@ -46,10 +46,12 @@ function state(vm: any, rows: any[]): any {
     case "tasks":
       s.cursor = vm.cursor
       s.tab = p.tab
+      s.rows = p ? p.rows.map((r: any) => [r.task, r.passed, r.ending]) : null
       break
     case "group":
       s.cursor = vm.cursor
       s.task = p.task
+      s.results = p ? [p.summary, p.samples.map((x: any) => x.result)] : null
       break
     case "settings": {
       s.cursor = vm.cursor

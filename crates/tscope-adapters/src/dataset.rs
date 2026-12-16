@@ -5,7 +5,7 @@
 //! ```text
 //! {"type":"trajectory","version":1,"id":…,"dataset":…,"row":0,"sample":null,"task_id":…,
 //!  "group":…,"train_step":…,"model":…,"reward":1.0,"reward_parts":{…},"pass_at":1.0,
-//!  "resolved":true,"exit_status":…,"title":…}
+//!  "resolved":true,"exit_status":…,"infra":true,"title":…}
 //! {"type":"system","text":…}
 //! {"type":"user","text":…}
 //! {"type":"assistant","text":…}
@@ -195,6 +195,7 @@ fn eval_of(r: &Value) -> Eval {
         pass_at: r.get("pass_at").and_then(Value::as_f64),
         resolved: r.get("resolved").and_then(Value::as_bool),
         exit_status: s("exit_status"),
+        infra: r.get("infra").and_then(Value::as_bool).unwrap_or(false),
     }
 }
 

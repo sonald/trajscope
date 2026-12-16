@@ -254,7 +254,7 @@ fn the_task_table_opens_a_sample_and_comes_back(cx: &mut TestAppContext) {
         let t = v.task_table.as_ref().unwrap();
         (t.counts, t.rows.iter().map(|r| r.task_id.clone()).collect::<Vec<_>>())
     });
-    assert_eq!(counts, [2, 1, 0, 1, 0]);
+    assert_eq!(counts, [2, 1, 0, 1, 0, 0]);
     assert_eq!(ids, ["demo__list-1", "demo__list-2"]);
     app.update(cx, |v, cx| v.set_task_tab(Verdict::AllFailed, cx));
     wait_tasks(&app, cx);

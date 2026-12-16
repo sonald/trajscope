@@ -55,13 +55,17 @@ CREATE TABLE IF NOT EXISTS labels (traj INTEGER NOT NULL, path TEXT NOT NULL, se
   note TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL, UNIQUE (traj, seq, code));
 ";
 
-/// The codebook a new labels file starts with (01 L-1): pass / fail, and the step where it
-/// first went wrong upstream.
 /// The code a free-text note is stored under (not in the codebook: it has no key).
 pub const NOTE: &str = "note";
 
+/// The codes that, on a whole trajectory, are a person's verdict on it (06 M6-15): they stand
+/// over what the evaluation said.
+pub const VERDICTS: [&str; 3] = ["pass", "fail", "infra"];
+
+/// The codebook a new labels file starts with (01 L-1): pass / fail, the step where it first
+/// went wrong upstream, and 环境问题 (06 M6-15: the environment failed, not the agent).
 pub fn default_codebook() -> Vec<Code> {
-    [("pass", "通过", "g"), ("fail", "失败", "b"), ("first_fail", "首个失败", "u")]
+    [("pass", "通过", "g"), ("fail", "失败", "b"), ("first_fail", "首个失败", "u"), ("infra", "环境问题", "i")]
         .into_iter()
         .map(|(c, n, k)| Code { code: c.into(), name: n.into(), key: k.into() })
         .collect()
@@ -95,6 +99,19 @@ impl Labels {
         let l = Labels { conn, dir: dir.to_path_buf() };
         if l.codebook()?.is_empty() {
             l.set_codebook(&default_codebook())?;
+        } else {
+            // A file from before a default code was added gets it, unless its key is taken.
+            let have = l.codebook()?;
+            for c in default_codebook() {
+                let up = c.key.to_uppercase();
+                if !have.iter().any(|h| h.code == c.code || h.key == c.key || h.key == up) {
+                    l.conn.execute(
+                        "INSERT OR IGNORE INTO codebook (code, name, key, pos) \
+                         VALUES (?1, ?2, ?3, (SELECT coalesce(max(pos), -1) + 1 FROM codebook))",
+                        params![c.code, c.name, c.key],
+                    )?;
+                }
+            }
         }
         Ok(l)
     }

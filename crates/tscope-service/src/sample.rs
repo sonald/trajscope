@@ -69,9 +69,10 @@ pub fn siblings(path: &Path) -> Vec<PathBuf> {
 pub struct Card {
     /// "题目 demo__x · 采样 3 / 4".
     pub head: String,
-    /// Passed, did not, or not evaluated.
+    /// Passed, did not, or neither (not evaluated, or the environment's problem): what counts
+    /// (06 M6-15), a person's 改判 included.
     pub passed: Option<bool>,
-    /// "评测未通过" / "评测通过" / "没有评测".
+    /// "评测未通过" / "评测通过" / "没有评测" / "人工改判：通过（评测未通过）" / "环境问题（…）".
     pub verdict: String,
     /// "奖励 0.79（file 0.5、module 0.29、entity 0）。结束方式：花费用尽。补丁改了 2 个文件，+12 −3。"
     pub detail: String,
@@ -83,13 +84,7 @@ fn short(x: f64) -> String {
 }
 
 pub fn passed(e: &Eval) -> Option<bool> {
-    e.resolved.or_else(|| {
-        let r = e.reward?;
-        Some(match e.pass_at {
-            Some(p) => r >= p - 1e-9,
-            None => r > 0.0,
-        })
-    })
+    e.raw_passed()
 }
 
 /// The patch the sample submitted, from its `evaluation` record: (files, added, removed).
@@ -105,8 +100,8 @@ fn patch_of(path: &Path) -> Option<(usize, usize, usize)> {
     Some((files, added, removed))
 }
 
-/// The card for a dataset sample; None for a session.
-pub fn card(t: &Trajectory, siblings: &[PathBuf]) -> Option<Card> {
+/// The card for a dataset sample, with what counts as its result; None for a session.
+pub fn card(t: &Trajectory, siblings: &[PathBuf], o: &crate::outcome::Outcome) -> Option<Card> {
     let e = t.eval.as_ref()?;
     let mut head = match &e.task_id {
         Some(task) => format!("题目 {task}"),
@@ -116,13 +111,12 @@ pub fn card(t: &Trajectory, siblings: &[PathBuf]) -> Option<Card> {
         let me = siblings.iter().position(|p| p == Path::new(&t.path)).map_or(0, |i| i + 1);
         head += &format!(" · 采样 {me} / {}", siblings.len());
     }
-    let passed = passed(e);
-    let verdict = match passed {
-        Some(true) => "评测通过",
-        Some(false) => "评测未通过",
-        None => "没有评测",
-    }
-    .to_string();
+    let passed = match o.outcome {
+        Some("pass") => Some(true),
+        Some("fail") => Some(false),
+        _ => None,
+    };
+    let verdict = o.text();
     let mut parts = Vec::new();
     match e.reward {
         Some(r) if e.reward_parts.is_empty() => parts.push(format!("奖励 {}", short(r))),
@@ -145,6 +139,9 @@ pub fn card(t: &Trajectory, siblings: &[PathBuf]) -> Option<Card> {
     }
     if let Some((files, a, r)) = patch_of(Path::new(&t.path)) {
         detail += &format!("补丁改了 {files} 个文件，+{a} −{r}。");
+    }
+    if let (Some("human"), Some(why)) = (o.by, o.reason.as_deref().filter(|w| !w.trim().is_empty())) {
+        detail += &format!("理由：{}", why.trim());
     }
     Some(Card { head, passed, verdict, detail })
 }

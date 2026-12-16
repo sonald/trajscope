@@ -57,7 +57,7 @@ fn sql(src: &str) -> String {
 }
 
 fn redacted() -> Options {
-    Options { redact: true, skip: vec![], tz_offset_min: 0 }
+    Options { redact: true, skip: vec![], tz_offset_min: 0, labels: None }
 }
 
 #[test]
@@ -124,7 +124,8 @@ fn dry_run_lists_what_the_export_changes() {
     // Skipping one leaves that value, and only it.
     let id = o.changes.iter().find(|c| c.rule == "github_token").unwrap().id.clone();
     let out2 = dir.path().join("t2.jsonl");
-    export(&q, &s, Format::Tsm, Some(&out2), &Options { redact: true, skip: vec![id], tz_offset_min: 0 }).unwrap();
+    export(&q, &s, Format::Tsm, Some(&out2), &Options { redact: true, skip: vec![id], tz_offset_min: 0, labels: None })
+        .unwrap();
     let body2 = fs::read_to_string(&out2).unwrap();
     assert!(body2.contains(&token()) && !body2.contains("alice"));
 }
@@ -195,7 +196,7 @@ fn sts_messages() {
     fs::write(&p, s.finish()).unwrap();
     let t = tscope_service::open(&p).unwrap();
     let mut dropped = Default::default();
-    let lines = sts_lines(&t, None, "x", &mut dropped).unwrap();
+    let lines = sts_lines(&t, None, "x", &mut dropped, &Default::default()).unwrap();
     let text = lines.join("\n");
     let n = check_sts(&text).unwrap();
     assert_eq!(n.calls, 2);

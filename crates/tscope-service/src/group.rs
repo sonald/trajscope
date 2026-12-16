@@ -19,8 +19,11 @@ pub struct Sample {
     pub path: PathBuf,
     /// "采样 1": by the row's sample number when it has one, else in file order.
     pub label: String,
-    /// Passed, did not, or not evaluated.
+    /// Passed, did not, or neither (not evaluated, or the environment's problem): what counts
+    /// (06 M6-15).
     pub passed: Option<bool>,
+    /// "通过", "未通过", "环境问题", "未评测"; "改判为…" when a person changed it.
+    pub result: String,
     pub reward: Option<f64>,
     pub reward_parts: Vec<(String, f64)>,
     pub steps: usize,
@@ -48,12 +51,16 @@ impl Group {
         let n = self.samples.len();
         let evaluated = self.samples.iter().filter(|s| s.passed.is_some()).count();
         let passed = self.samples.iter().filter(|s| s.passed == Some(true)).count();
+        let infra = self.samples.iter().filter(|s| s.result.ends_with("环境问题")).count();
         let mut s = format!("{n} 条采样");
         if evaluated > 0 {
             s += &format!("，通过 {passed} 条");
         }
-        if evaluated < n {
-            s += &format!("，{} 条未评测", n - evaluated);
+        if infra > 0 {
+            s += &format!("，环境问题 {infra} 条");
+        }
+        if evaluated + infra < n {
+            s += &format!("，{} 条未评测", n - evaluated - infra);
         }
         match (self.same, self.split_at) {
             (_, None) if n > 1 => s += " · 每一步都一样",
@@ -88,19 +95,13 @@ fn title(c: &ToolCall) -> String {
     s
 }
 
-fn passed(t: &Trajectory) -> Option<bool> {
-    let e = t.eval.as_ref()?;
-    e.resolved.or_else(|| {
-        let r = e.reward?;
-        Some(match e.pass_at {
-            Some(p) => r >= p - 1e-9,
-            None => r > 0.0,
-        })
-    })
-}
-
-/// Build the group from its samples' files.
-pub fn group_of(dataset: &str, task_id: &str, files: &[PathBuf]) -> Result<Group> {
+/// Build the group from its samples' files, with what people said in `labels`.
+pub fn group_of(
+    dataset: &str,
+    task_id: &str,
+    files: &[PathBuf],
+    labels: Option<&tscope_store::labels::Labels>,
+) -> Result<Group> {
     let mut trajs: Vec<Trajectory> = files.iter().map(|f| crate::open(f)).collect::<std::io::Result<_>>()?;
     trajs.sort_by_key(|t| (t.eval.as_ref().and_then(|e| e.sample), t.path.clone()));
     let seqs: Vec<Vec<String>> =
@@ -128,10 +129,17 @@ pub fn group_of(dataset: &str, task_id: &str, files: &[PathBuf]) -> Result<Group
         .map(|(i, t)| {
             let e = t.eval.clone().unwrap_or_default();
             let cs = calls(t);
+            let o = crate::outcome::of(t, labels);
+            let word = o.outcome.map_or("未评测", crate::outcome::word);
             Sample {
                 path: PathBuf::from(&t.path),
                 label: format!("采样 {}", e.sample.map_or(i + 1, |s| s as usize + 1)),
-                passed: passed(t),
+                passed: match o.outcome {
+                    Some("pass") => Some(true),
+                    Some("fail") => Some(false),
+                    _ => None,
+                },
+                result: if o.overridden { format!("改判为{word}") } else { word.to_string() },
                 reward: e.reward,
                 reward_parts: e.reward_parts.clone(),
                 steps: cs.len(),
@@ -155,18 +163,14 @@ pub fn group_at(data: &Path, dataset: &str, task_id: &str) -> Result<Group> {
         quote(task_id)
     ))?;
     let files: Vec<PathBuf> = t.rows.into_iter().filter_map(|mut r| r.swap_remove(0)).map(PathBuf::from).collect();
-    group_of(dataset, task_id, &files)
+    group_of(dataset, task_id, &files, crate::outcome::labels_at(data).as_ref())
 }
 
 /// Text for `tscope dataset group`.
 pub fn dump(g: &Group) -> String {
     let mut s = format!("{} · {}\n{}\n", g.dataset, g.task_id, g.summary());
     for x in &g.samples {
-        let result = match x.passed {
-            Some(true) => "通过",
-            Some(false) => "未通过",
-            None => "未评测",
-        };
+        let result = &x.result;
         let reward = x
             .reward
             .map_or("—".to_string(), |r| format!("{r:.3}").trim_end_matches('0').trim_end_matches('.').to_string());

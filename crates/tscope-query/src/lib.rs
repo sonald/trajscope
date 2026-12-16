@@ -9,6 +9,12 @@
 //! - `turns`: per turn of each file (turn 0, before the first prompt, is left out);
 //! - `labels`: what people marked (05 M5-4), from the index's `labels.parquet`: `traj_id`, `path`, `seq`
 //!   (NULL: the whole trajectory), `code`, `note`, `at`.
+//! - `outcomes` (06 M6-15): per trajectory, what the evaluation said (`raw_outcome`: pass,
+//!   fail or NULL) and what counts (`outcome`: pass, fail, infra or NULL), `outcome_by` (human,
+//!   mapping or eval), `overridden` (a person's verdict differs from the evaluation's), and
+//!   `reason` (the person's note on the whole trajectory, or the ending the mapping counts as
+//!   the environment's). A person's latest pass / fail / infra label on the whole trajectory
+//!   stands; else an ending the mapping lists, unless the sample passed; else the evaluation.
 //!
 //! DuckDB never reaches the network: parquet is built in and extensions are not installed or
 //! loaded on demand.
@@ -65,6 +71,32 @@ SELECT traj_id, turn,
        coalesce(sum(tok_in), 0) AS tok_in, coalesce(sum(tok_out), 0) AS tok_out,
        coalesce(sum(tok_cache_read), 0) AS tok_cache_read, coalesce(sum(tok_cache_write), 0) AS tok_cache_write
 FROM steps WHERE turn > 0 GROUP BY traj_id, turn";
+
+/// 06 M6-15. `passed` is `Eval::raw_passed` in SQL.
+const OUTCOMES: &str = "CREATE VIEW outcomes AS
+WITH r AS (
+  SELECT traj_id, path, exit_status, coalesce(infra, false) AS infra,
+         CASE WHEN resolved IS NOT NULL THEN resolved
+              WHEN reward IS NOT NULL AND pass_at IS NOT NULL THEN reward >= pass_at - 1e-9
+              WHEN reward IS NOT NULL THEN reward > 0 END AS passed
+  FROM trajectories),
+h AS (
+  SELECT traj_id, arg_max(code, \"at\") AS code FROM labels
+  WHERE seq IS NULL AND code IN ('pass', 'fail', 'infra') GROUP BY traj_id),
+n AS (
+  SELECT traj_id, arg_max(note, \"at\") AS note FROM labels WHERE seq IS NULL AND code = 'note' GROUP BY traj_id),
+o AS (
+  SELECT r.traj_id, r.path, r.exit_status, h.code AS human, n.note,
+         r.infra AND r.passed IS DISTINCT FROM true AS by_mapping,
+         CASE WHEN r.passed THEN 'pass' WHEN NOT r.passed THEN 'fail' END AS raw_outcome
+  FROM r LEFT JOIN h ON h.traj_id = r.traj_id LEFT JOIN n ON n.traj_id = r.traj_id)
+SELECT traj_id, path, raw_outcome,
+       CASE WHEN human IS NOT NULL THEN human WHEN by_mapping THEN 'infra' ELSE raw_outcome END AS outcome,
+       CASE WHEN human IS NOT NULL THEN 'human' WHEN by_mapping THEN 'mapping'
+            WHEN raw_outcome IS NOT NULL THEN 'eval' END AS outcome_by,
+       human IS NOT NULL AND human IS DISTINCT FROM raw_outcome AS overridden,
+       CASE WHEN human IS NOT NULL THEN note WHEN by_mapping THEN exit_status END AS reason
+FROM o";
 
 impl Query {
     /// Views over the store's live segments.
@@ -142,6 +174,7 @@ impl Query {
         db.execute_batch(TURNS)?;
         db.execute_batch(&source("labels", &[], &tscope_store::labels::label_schema(), false))?;
         db.execute_batch(&source("judged", &[], &tscope_store::judges::judged_schema(), false))?;
+        db.execute_batch(OUTCOMES)?;
         Ok(Query { db, results: AtomicUsize::new(0) })
     }
 
