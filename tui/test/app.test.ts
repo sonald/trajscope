@@ -2,7 +2,7 @@
 // driven by key scripts with no terminal (createTestApp). Synthetic sessions only.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs"
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
@@ -374,6 +374,23 @@ test("judge columns: the page, and a trial refused without enough labels (nothin
 
 // 05 M6-2: Ctrl+E (导出) as a terminal sends it — the byte 0x05, no keyboard protocol — reaches
 // the core as `ctrl+e`; a plain e stays a letter.
+test("the reader's export sheet is drawn over it; Esc closes it, nothing written", async () => {
+  const exports = join(dir, "exports")
+  mkdirSync(exports, { recursive: true })
+  const a = await start({ env: { ...process.env, TSCOPE_EXPORT_DIR: exports } })
+  await a.press("j", "enter")
+  assert.equal(a.ui.vm.screen, "reader")
+  await a.press("ctrl+e")
+  assert.ok(a.ui.vm.export, a.screen())
+  assert.match(a.screen(), /这一条轨迹/)
+  assert.match(a.screen(), /HTML/)
+  await a.press("escape")
+  assert.equal(a.ui.vm.export, null)
+  assert.equal(a.ui.vm.screen, "reader")
+  assert.doesNotMatch(a.screen(), /这一条轨迹/)
+  assert.deepEqual(readdirSync(exports), [])
+})
+
 test("ctrl+e from the terminal's bytes", () => {
   const keys = createKeyReader().read("\x05e")
   assert.deepEqual(keys.map(keyName), ["ctrl+e", "e"])

@@ -36,7 +36,7 @@ use sha2::{Digest, Sha256};
 pub const VERSION: u32 = 1;
 
 /// What the rules do not find: said wherever redaction is offered.
-pub const NOT_COVERED: &str = "不会找出：正文里的人名（在 home 路径里出现过的、单独成词的用户名除外）、公司名、内部主机名和 IP 地址；没有固定格式、又没写在“密钥”“密码”一类名字后面的密钥；写在这类名字后面、但不带数字的密码（如 correct-horse-staple）。";
+pub const NOT_COVERED: &str = "不会找出：正文里的人名（在 home 路径里出现过的、单独成词的用户名除外）、公司名、内部主机名和 IP 地址；没有固定格式、又没写在“密钥”“密码”一类名字后面的密钥；写在这类名字后面、但不带数字或不到 8 个字符的密码（如 correct-horse-staple、abc123）。";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]

@@ -72,13 +72,31 @@ fn redaction_reaches_every_part() {
     s.prompt("密钥是 sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA，邮件发 alice@corp-mail.net");
     s.read("/home/alice/proj/src/lib.rs", 3);
     s.bash("ls /home/alice", "List", "export GITHUB_TOKEN=ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n", 0);
-    s.write_text("/home/alice/proj/notes.md", None, "alice 的笔记\n");
+    s.write_text("/home/alice/proj/notes.md", None, "alice 的笔记\n令牌 ghp_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\n");
+    // A key block spans lines: in the 改动 page each line alone matches nothing.
+    s.write_text(
+        "/home/alice/proj/key.pem",
+        None,
+        "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj\nMzEfYyjiWA4R4/M2bS1GB4t7NXp98C3S\n-----END PRIVATE KEY-----\n",
+    );
+    s.text("换成 ghp_CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC 了");
     let path = write(dir.path(), "r.jsonl", s.finish());
 
     let r = render(&path, &HtmlOpts { redact: true, ..Default::default() }).unwrap();
-    for leak in ["/home/alice", "sk-ant-api03", "ghp_AAAA", "alice@corp-mail.net"] {
+    for leak in [
+        "/home/alice",
+        "alice",
+        "sk-ant-api03",
+        "ghp_AAAA",
+        "ghp_BBBB",
+        "ghp_CCCC",
+        "alice@corp-mail.net",
+        "BKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj",
+        "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC",
+    ] {
         assert!(!r.html.contains(leak), "{leak} left in the page");
     }
+    assert!(r.html.contains("REDACTED_PRIVATE_KEY"));
     assert!(r.html.contains("脱敏规则"));
     assert!(!r.changes.is_empty());
     assert_eq!(unsafe_part(&r.html), None);
@@ -106,4 +124,21 @@ fn long_output_is_capped() {
     assert!(r.html.contains("line 0\n") && r.html.contains("line 19999") && !r.html.contains("line 10000\n"));
     assert!(r.html.contains("中间省略了"));
     assert!(r.html.len() < long.len());
+}
+
+/// Inside a subagent the reader shows that subagent's file; its path is what the reader's sheet
+/// exports, and its page says whose turns they are.
+#[test]
+fn a_subagent_is_its_own_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixtures_gen::subagent();
+    fixtures_gen::write_all(dir.path(), &fx).unwrap();
+    let main = dir.path().join(&fx[0].path);
+    let t = tscope_service::open(&main).unwrap();
+    let sub = &t.subagents.first().unwrap().trajectory;
+    let sub_path = std::path::PathBuf::from(&sub.path);
+    assert_eq!(sub_path, dir.path().join(&fx[1].path));
+    let r = render(&sub_path, &HtmlOpts::default()).unwrap();
+    assert!(r.html.contains("主代理"));
+    assert_eq!(unsafe_part(&r.html), None);
 }

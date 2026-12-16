@@ -184,7 +184,8 @@ fn page(w: &mut W, m: &ReaderModel) -> Result<()> {
     }
     meta.push(escape(m.harness));
     if let Some(model) = &m.model {
-        meta.push(format!("模型 {}", escape(model)));
+        let model = w.text(model, "模型");
+        meta.push(format!("模型 {model}"));
     }
     meta.push(format!("{} 个回合", m.turns.iter().filter(|t| t.prompt_seq.is_some()).count()));
     meta.push(format!("{} 步", m.n_steps));
@@ -410,9 +411,24 @@ fn changes(w: &mut W, m: &ReaderModel) {
         );
         for v in &f.changes {
             let _ = writeln!(w.s, "<div class=\"faint\">{}</div><div class=\"diff\">", escape(&v.change.place()));
+            // The change's lines are redacted as one text, so a secret over several lines (a key
+            // block) is found whole. When that makes lines into one placeholder they no longer
+            // map back one to one: the change is then shown as its redacted text, unmarked.
+            let all: Vec<&str> = v.hunks.iter().flat_map(|h| h.lines.iter().map(|(_, t)| t.as_str())).collect();
+            let red = w.raw(&all.join("\n"), "改动");
+            let lines: Vec<&str> = red.split('\n').collect();
+            if !all.is_empty() && lines.len() != all.len() {
+                let _ = writeln!(
+                    w.s,
+                    "<div class=\"faint\">这一处有跨行的密钥，整段换掉了，不再分出增删</div><pre>{}</pre></div>",
+                    escape(&red)
+                );
+                continue;
+            }
+            let mut lines = lines.into_iter();
             for h in &v.hunks {
                 let mut new = h.new_start;
-                for (mark, text) in &h.lines {
+                for (mark, _) in &h.lines {
                     let (class, sign, num) = match mark {
                         Mark::Added | Mark::Same => {
                             let n = new.map(|n| n.to_string()).unwrap_or_default();
@@ -425,7 +441,7 @@ fn changes(w: &mut W, m: &ReaderModel) {
                         }
                         Mark::Removed => ("del", '-', String::new()),
                     };
-                    let x = w.text(text, "改动");
+                    let x = escape(lines.next().unwrap_or_default());
                     let _ = writeln!(w.s, "<div class=\"{class}\"><span class=\"num\">{num}</span>{sign} {x}</div>");
                 }
                 if h.hidden > 0 {

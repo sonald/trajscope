@@ -1162,7 +1162,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let store = tscope_service::index::open_store_reader(&data)
                 .with_context(|| format!("{} 里没有能用的索引，先运行 tscope index", data.display()))?;
             let q = tscope_query::Query::open(&store)?;
-            let opts = Options { redact: !no_redact, skip, tz_offset_min: 0 };
+            let tz = std::env::var("TSCOPE_UTC_OFFSET").ok().and_then(|o| parse_offset(&o)).unwrap_or(0);
+            let opts = Options { redact: !no_redact, skip, tz_offset_min: tz };
             let o = export(&q, &sql, f, out.as_deref(), &opts)?;
             print!("{}", describe(&o, f, opts.redact));
             Ok(ExitCode::SUCCESS)
