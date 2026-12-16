@@ -44,6 +44,10 @@ pub enum Format {
     Sts,
     /// One trajectory as a page to read in a browser.
     Html,
+    /// Training data (06 M6-4): one conversation per line, see [`crate::train`].
+    Sft,
+    /// Preference pairs (06 M6-4): the best and the worst sample of a group.
+    Dpo,
 }
 
 impl Format {
@@ -54,6 +58,8 @@ impl Format {
             "tsm" | "jsonl" => Format::Tsm,
             "sts" => Format::Sts,
             "html" => Format::Html,
+            "sft" => Format::Sft,
+            "dpo" => Format::Dpo,
             _ => return None,
         })
     }
@@ -65,12 +71,14 @@ impl Format {
             Format::Tsm => "TSM JSONL",
             Format::Sts => "STS-Format",
             Format::Html => "HTML",
+            Format::Sft => "SFT JSONL",
+            Format::Dpo => "DPO JSONL",
         }
     }
 
     /// Whether it writes trajectories (from the result's paths) rather than the result table.
     pub fn per_trajectory(self) -> bool {
-        matches!(self, Format::Tsm | Format::Sts | Format::Html)
+        matches!(self, Format::Tsm | Format::Sts | Format::Html | Format::Sft | Format::Dpo)
     }
 }
 
@@ -103,6 +111,8 @@ pub struct Outcome {
     pub flattened: Vec<String>,
     /// Trajectories the result named that could not be read.
     pub unreadable: usize,
+    /// DPO: per reason, how many groups or trajectories gave no pair.
+    pub unpaired: BTreeMap<&'static str, usize>,
     /// What reading the written file back found; empty for a dry run.
     pub checked: String,
     pub written: Option<PathBuf>,
@@ -158,7 +168,7 @@ fn literal(p: &Path) -> String {
 }
 
 /// The temporary name a file or folder is written under, then renamed from.
-fn part(out: &Path) -> PathBuf {
+pub(crate) fn part(out: &Path) -> PathBuf {
     let mut s = out.as_os_str().to_owned();
     s.push(format!(".{}.part", std::process::id()));
     PathBuf::from(s)
@@ -186,6 +196,8 @@ pub fn export_files(paths: &[PathBuf], format: Format, out: Option<&Path>, opts:
             Format::Tsm => tsm(paths, out, red, labels),
             Format::Sts => sts(paths, out, red, labels),
             Format::Html => html(paths, out, red, opts.tz_offset_min, labels),
+            Format::Sft => crate::train::sft(paths, out, red, labels),
+            Format::Dpo => crate::train::dpo(paths, out, red, labels),
             Format::Parquet | Format::Csv => bail!("{} 导出的是查询结果的表，不是轨迹文件", format.name()),
         }
     })
@@ -430,7 +442,7 @@ pub fn paths_of(q: &Query, sql: &str) -> Result<Vec<PathBuf>> {
 }
 
 /// The id written for a trajectory: the index's id, so it matches `traj_id` in queries.
-fn id_of(t: &Trajectory) -> String {
+pub(crate) fn id_of(t: &Trajectory) -> String {
     crate::index::traj_id_of(t).to_string()
 }
 
@@ -486,7 +498,14 @@ fn tsm(
     labels: Option<&tscope_store::labels::Labels>,
 ) -> Result<Outcome> {
     let mut o = Outcome::default();
-    let mut body = String::new();
+    // Written line by line under the temporary name; only the events' seqs are kept to check.
+    let tmp = out.map(part);
+    let mut w = match &tmp {
+        Some(p) => {
+            Some(std::io::BufWriter::new(std::fs::File::create(p).with_context(|| format!("写不了 {}", p.display()))?))
+        }
+        None => None,
+    };
     let mut seqs: Vec<Vec<u32>> = Vec::new();
     for (i, p) in paths.iter().enumerate() {
         let Ok(t) = crate::open(p) else {
@@ -502,17 +521,18 @@ fn tsm(
             r.json(&mut v, &format!("第 {} 条轨迹", i + 1));
         }
         seqs.push(t.events.iter().map(|e| e.seq).collect());
-        body += &serde_json::to_string(&v)?;
-        body.push('\n');
+        if let Some(w) = &mut w {
+            serde_json::to_writer(&mut *w, &v)?;
+            std::io::Write::write_all(w, b"\n")?;
+        }
         o.rows += 1;
     }
-    let Some(out) = out else { return Ok(o) };
-    let tmp = part(out);
-    std::fs::write(&tmp, &body).with_context(|| format!("写不了 {}", tmp.display()))?;
-    let back = std::fs::read_to_string(&tmp)?;
+    let (Some(out), Some(tmp), Some(w)) = (out, tmp, w) else { return Ok(o) };
+    w.into_inner().map_err(|e| e.into_error())?.sync_all()?;
     let mut n = 0;
-    for (line, want) in back.lines().zip(&seqs) {
-        let v: Value = serde_json::from_str(line)?;
+    let back = std::io::BufReader::new(std::fs::File::open(&tmp)?);
+    for (line, want) in std::io::BufRead::lines(back).zip(&seqs) {
+        let v: Value = serde_json::from_str(&line?)?;
         let got: Vec<u32> = v["events"]
             .as_array()
             .map(|a| a.iter().filter_map(|e| e["seq"].as_u64().map(|s| s as u32)).collect())
@@ -545,26 +565,35 @@ fn sts_harness(h: Harness) -> &'static str {
     }
 }
 
+/// One message of a conversation as STS and the training formats have it: an assistant
+/// message holds what one model call wrote (text, thinking, tool calls).
 #[derive(Default)]
-struct Msg {
-    role: &'static str,
-    content: String,
-    reasoning: String,
-    calls: Vec<(String, String, Value)>,
-    call_id: Option<String>,
-    ts: Option<i64>,
-    model: Option<String>,
+pub struct Msg {
+    pub role: &'static str,
+    pub content: String,
+    pub reasoning: String,
+    /// id, name, input.
+    pub calls: Vec<(String, String, Value)>,
+    pub call_id: Option<String>,
+    /// The tool a result answers.
+    pub call_name: Option<String>,
+    pub ts: Option<i64>,
+    pub model: Option<String>,
     group: Option<u32>,
 }
 
-/// One trajectory as STS lines (redacted when `red` is given), and what was left out.
-pub fn sts_lines(
+/// A call's id; a made-up one (from its seq) when the file has none.
+fn call_id(c: &tscope_model::ToolCall, seq: u32) -> String {
+    if c.id.is_empty() { format!("call_{seq}") } else { c.id.clone() }
+}
+
+/// A trajectory as messages (redacted when `red` is given), and what was left out by kind.
+pub fn messages(
     t: &Trajectory,
     mut red: Option<&mut Redactor>,
     at: &str,
     dropped: &mut BTreeMap<&'static str, usize>,
-    outcome: &crate::outcome::Outcome,
-) -> Result<Vec<String>> {
+) -> Vec<Msg> {
     let text = |s: &str, red: &mut Option<&mut Redactor>| match red.as_deref_mut() {
         Some(r) => r.text(s, at),
         None => s.to_string(),
@@ -608,7 +637,7 @@ pub fn sts_lines(
                         if let Some(r) = red.as_deref_mut() {
                             r.json(&mut input, at);
                         }
-                        m.calls.push((c.id.clone(), c.name.clone(), input));
+                        m.calls.push((call_id(c, ev.seq), c.name.clone(), input));
                     }
                     _ => {}
                 }
@@ -622,7 +651,8 @@ pub fn sts_lines(
                 msgs.push(Msg {
                     role: "tool",
                     content: text(&out, &mut red),
-                    call_id: Some(c.id.clone()),
+                    call_id: Some(call_id(c, *call_seq)),
+                    call_name: Some(c.name.clone()),
                     ts: ev.ts,
                     ..Msg::default()
                 });
@@ -640,6 +670,22 @@ pub fn sts_lines(
     if !t.subagents.is_empty() {
         *dropped.entry("子代理（没有展开）").or_default() += t.subagents.len();
     }
+    msgs
+}
+
+/// One trajectory as STS lines (redacted when `red` is given), and what was left out.
+pub fn sts_lines(
+    t: &Trajectory,
+    mut red: Option<&mut Redactor>,
+    at: &str,
+    dropped: &mut BTreeMap<&'static str, usize>,
+    outcome: &crate::outcome::Outcome,
+) -> Result<Vec<String>> {
+    let msgs = messages(t, red.as_deref_mut(), at, dropped);
+    let text = |s: &str, red: &mut Option<&mut Redactor>| match red.as_deref_mut() {
+        Some(r) => r.text(s, at),
+        None => s.to_string(),
+    };
     let mut head =
         json!({"type": "session", "harness": sts_harness(t.harness), "id": id_of(t), "exportedBy": "trajscope"});
     if let Some(title) = &t.title {
@@ -798,7 +844,11 @@ fn sts(
 
 /// What an export will do (dry run) or did, as text: the same words in the CLI and both ends.
 pub fn describe(o: &Outcome, format: Format, redact: bool) -> String {
-    let what = if format.per_trajectory() { format!("{} 条轨迹", o.rows) } else { format!("{} 行", o.rows) };
+    let what = match format {
+        Format::Dpo => format!("{} 对", o.rows),
+        f if f.per_trajectory() => format!("{} 条轨迹", o.rows),
+        _ => format!("{} 行", o.rows),
+    };
     let mut s = match &o.written {
         Some(p) => format!("导出了 {what}（{}）到 {}\n{}\n", format.name(), p.display(), o.checked),
         None => format!("要导出 {what}（{}），还没写\n", format.name()),
@@ -814,7 +864,15 @@ pub fn describe(o: &Outcome, format: Format, redact: bool) -> String {
     }
     if !o.dropped.is_empty() {
         let parts: Vec<String> = o.dropped.iter().map(|(k, n)| format!("{k} {n}")).collect();
-        let _ = writeln!(s, "STS 里没有位置、没导出的：{}", parts.join("，"));
+        let room = if matches!(format, Format::Sft | Format::Dpo) { "训练格式" } else { "STS" };
+        let _ = writeln!(s, "{room}里没有位置、没导出的：{}", parts.join("，"));
+    }
+    if !o.unpaired.is_empty() {
+        let parts: Vec<String> = o.unpaired.iter().map(|(k, n)| format!("{k} {n}")).collect();
+        let _ = writeln!(s, "没有配成对的：{}", parts.join("，"));
+    }
+    if matches!(format, Format::Sft | Format::Dpo) {
+        s += crate::train::NOTE;
     }
     if o.formula_cells > 0 {
         let _ = writeln!(s, "有 {} 个格子以 = + - @ 开头，用表格软件打开时可能被当成公式；照原样写出", o.formula_cells);
@@ -1147,6 +1205,8 @@ impl Sheet {
             Format::Tsm => ".jsonl",
             Format::Sts => "-sts",
             Format::Html => ".html",
+            Format::Sft => ".sft.jsonl",
+            Format::Dpo => ".dpo.jsonl",
         };
         let mut n = 1;
         loop {

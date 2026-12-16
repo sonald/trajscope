@@ -192,12 +192,15 @@ enum Cmd {
         counts: bool,
     },
     /// Export a TQL query's result: the table as Parquet or CSV, or the trajectories it names as
-    /// TSM JSONL or STS-Format files. Redacted unless --no-redact; --dry-run lists what would be
+    /// TSM JSONL, STS-Format files, or training data (SFT, DPO). Redacted unless --no-redact; --dry-run lists what would be
     /// changed and writes nothing.
     Export {
         tql: String,
-        /// parquet, csv, tsm (JSONL, one trajectory a line), sts (a folder, one file each) or html
-        /// (one trajectory as a page; the query must pick exactly one).
+        /// parquet, csv, tsm (JSONL, one trajectory a line), sts (a folder, one file each), html
+        /// (one trajectory as a page; the query must pick exactly one), sft (one conversation a
+        /// line, TRL's chat format) or dpo (the best and the worst sample of each group as a
+        /// preference pair). Pick by results, labels or judge columns in the query, e.g.
+        /// 'outcomes | where outcome == "pass"'.
         #[arg(long)]
         format: String,
         /// The file (the folder, for sts) to write; must not exist yet.
@@ -1183,7 +1186,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Cmd::Export { tql, format, out, skip, no_redact, dry_run, data } => {
             use tscope_service::export::{Format, Options, check_out, describe, export, protected_dirs};
-            let f = Format::parse(&format).context("--format 只认 parquet、csv、tsm、sts、html")?;
+            let f = Format::parse(&format).context("--format 只认 parquet、csv、tsm、sts、html、sft、dpo")?;
             let data = data.or_else(tscope_service::index::default_root).context("找不到索引的目录，用 --data 指定")?;
             let out = match (out, dry_run) {
                 (_, true) => None,

@@ -35,6 +35,7 @@ pub mod sources;
 pub mod stats;
 pub mod tasks;
 pub mod tql_ask;
+pub mod train;
 
 use std::io;
 use std::path::Path;
