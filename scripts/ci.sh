@@ -12,7 +12,21 @@ step clippy
 cargo clippy --workspace --exclude tscope-gpui --all-targets --locked -- -D warnings
 
 step test
-cargo test --workspace --exclude tscope-gpui --locked
+# On GitHub the job log needs a login to read: failing tests are also written as annotations,
+# which anyone can see (synthetic data only).
+if [ -n "${GITHUB_ACTIONS:-}" ]; then
+    log="$(mktemp)"
+    set +e
+    cargo test --workspace --exclude tscope-gpui --locked 2>&1 | tee "$log"
+    status="${PIPESTATUS[0]}"
+    set -e
+    if [ "$status" -ne 0 ]; then
+        grep -E "^---- |panicked at|^test result: FAILED|^error" "$log" | head -40 | sed 's/^/::error::/'
+        exit 1
+    fi
+else
+    cargo test --workspace --exclude tscope-gpui --locked
+fi
 
 step "fixtures: same seed, same bytes"
 tmp="$(mktemp -d)"

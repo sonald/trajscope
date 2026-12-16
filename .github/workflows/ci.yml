@@ -16,4 +16,9 @@ jobs:
           libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev
           libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev
       - uses: Swatinem/rust-cache@v2
+      # The MCP client test drives `tscope mcp` with the official TypeScript SDK (pure JS).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: cd tests/mcp-client && npm ci --no-audit --no-fund
       - run: scripts/ci.sh

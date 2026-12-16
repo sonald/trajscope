@@ -14,7 +14,8 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::rc::Rc;
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -37,8 +38,14 @@ const MAX_ROWS: usize = 500;
 const DEFAULT_ROWS: usize = 100;
 const MAX_CELL: usize = 300;
 const DEFAULT_FIELD: usize = 600;
-const DEFAULT_STEP_CHARS: usize = 20_000;
+const DEFAULT_STEP_CHARS: usize = 8_000;
 const MAX_STEP_CHARS: usize = 100_000;
+/// Bytes of one field in a `get_step` answer that shows both input and output.
+const STEP_FIELD_BYTES: usize = 17_000;
+/// Bytes of one window of a field (`part` and `offset`).
+const STEP_WINDOW_BYTES: usize = 36_000;
+/// Said before every verdict or note the MCP server writes, so people can tell them apart.
+pub const MCP_TAG: &str = "[MCP] ";
 const SEARCH_POOL: usize = 2_000;
 /// With `within`, hits outside the set are dropped after the search: look at more of them.
 const SEARCH_POOL_WITHIN: usize = 100_000;
@@ -57,7 +64,13 @@ pub struct Mcp {
     tz: i32,
     /// The protocol version `initialize` agreed on, if a client sent one.
     pub agreed: Option<String>,
+    /// Trajectories read lately, newest first: path, (length, modified), the trajectory.
+    cache: Vec<(String, Stamp, Rc<Trajectory>)>,
 }
+
+type Stamp = (u64, Option<SystemTime>);
+/// How many trajectories are kept read.
+const CACHED: usize = 3;
 
 #[derive(PartialEq)]
 struct Loaded {
@@ -89,7 +102,16 @@ impl Mcp {
             .with_context(|| format!("{} 里没有能用的索引，先运行 tscope index", data.display()))?;
         let loaded = loaded_now(&store)?;
         let q = Query::open_sealed(&store)?;
-        Ok(Mcp { data: data.to_path_buf(), store, q, loaded, allow_label, tz: tz_offset_min, agreed: None })
+        Ok(Mcp {
+            data: data.to_path_buf(),
+            store,
+            q,
+            loaded,
+            allow_label,
+            tz: tz_offset_min,
+            agreed: None,
+            cache: Vec::new(),
+        })
     }
 
     /// Load the index again when it changed since (a writer added segments, labels changed).
@@ -166,13 +188,15 @@ impl Mcp {
             json!({
                 "name": "get_step",
                 "title": "读一步的全文",
-                "description": "一个事件的全文：工具调用给出输入和完整输出（超长时保留头尾），提问、回复、思考给出全文；也列出这一步上的标注。",
+                "description": "一个事件的全文：工具调用给出输入和输出，提问、回复、思考给出全文；也列出这一步上的标注。字段太长时先给头尾，再用 part 和 offset 一段一段读到全部。",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "traj_id": id,
                         "seq": {"type": "integer", "minimum": 0, "description": "事件的 seq"},
-                        "max_chars": {"type": "integer", "minimum": 100, "maximum": MAX_STEP_CHARS, "description": "输入、输出各最多几个字，默认 20000"},
+                        "max_chars": {"type": "integer", "minimum": 100, "maximum": MAX_STEP_CHARS, "description": "每个字段最多几个字，默认 8000（不论多少，一次回答不超过 40 KB）"},
+                        "part": {"type": "string", "enum": ["input", "output", "text"], "description": "只读一个字段的一段：input / output（工具调用），text（其他事件）"},
+                        "offset": {"type": "integer", "minimum": 0, "description": "和 part 一起用：从第几个字开始，默认 0"},
                     },
                     "required": ["traj_id", "seq"],
                     "additionalProperties": false,
@@ -196,7 +220,7 @@ impl Mcp {
             tools.push(json!({
                 "name": "label",
                 "title": "写一个标注",
-                "description": "给一步（seq）或整条轨迹（不给 seq）加一个标注，code 要在 guide 列出的标注表里。重复加同一个不会取消。整条轨迹的 pass / fail / infra 会改判评测结果（outcomes 视图），必须写 note 说明理由。",
+                "description": "给一步（seq）或整条轨迹（不给 seq）加一个标注，code 要在 guide 列出的标注表里。重复加同一个不会取消。整条轨迹的 pass / fail / infra 会改判评测结果（outcomes 视图，最新的判定算数），必须写 note 说明理由；在界面和导出里它显示成人工判定。note 加在已有笔记后面，前面写 [MCP]。",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -238,25 +262,27 @@ impl Mcp {
 
     // ---- tools ----
 
-    fn tql_table(&mut self, src: &str, limit: usize) -> Result<(Table, usize)> {
+    /// A TQL query's first `limit` rows and how many there are, both by `deadline`.
+    fn tql_table(&mut self, src: &str, limit: usize, deadline: Instant) -> Result<(Table, usize)> {
         self.fresh()?;
         let sql = tql::compile(src, now_ms())?;
+        let left = || deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
         let total = self
             .q
-            .table_within(&format!("SELECT count(*) FROM ({sql}) q"), QUERY_TIME)?
+            .table_within(&format!("SELECT count(*) FROM ({sql}) q"), left())?
             .rows
             .first()
             .and_then(|r| r.first().cloned().flatten())
             .and_then(|n| n.parse::<usize>().ok())
             .unwrap_or(0);
-        let t = self.q.table_within(&format!("SELECT * FROM ({sql}) q LIMIT {limit}"), QUERY_TIME)?;
+        let t = self.q.table_within(&format!("SELECT * FROM ({sql}) q LIMIT {limit}"), left())?;
         Ok((t, total))
     }
 
     fn run_tql(&mut self, args: &Value) -> Result<String> {
         let src = str_arg(args, "query")?;
         let limit = uint_arg(args, "limit")?.map_or(DEFAULT_ROWS, |n| (n as usize).clamp(1, MAX_ROWS));
-        let (t, total) = self.tql_table(src, limit)?;
+        let (t, total) = self.tql_table(src, limit, Instant::now() + QUERY_TIME)?;
         let mut out = String::new();
         let body = tsv(&t, MAX_ANSWER - 200);
         let shown = body.1;
@@ -277,7 +303,7 @@ impl Mcp {
         let limit = uint_arg(args, "limit")?.map_or(30, |n| (n as usize).clamp(1, 200));
         let within: Option<HashSet<String>> = match args.get("within").and_then(Value::as_str) {
             Some(src) => {
-                let (t, total) = self.tql_table(src, 100_000)?;
+                let (t, total) = self.tql_table(src, 100_000, Instant::now() + QUERY_TIME)?;
                 let i = t
                     .columns
                     .iter()
@@ -290,6 +316,10 @@ impl Mcp {
             }
             None => None,
         };
+        // Opening a missing full-text index would make one: this server writes nothing.
+        if !self.data.join("fts").join("meta.json").is_file() {
+            bail!("索引里还没有全文索引，先运行 tscope index");
+        }
         let pool = if within.is_some() { SEARCH_POOL_WITHIN } else { SEARCH_POOL };
         let (hits, total) = self.store.fts_search(query, pool)?;
         let ids: HashMap<String, u64> =
@@ -335,8 +365,25 @@ impl Mcp {
             .ok_or_else(|| anyhow!("索引里没有 traj_id {id}"))
     }
 
-    fn open_traj(&self, row: &tscope_store::rows::TrajRow) -> Result<Trajectory> {
-        crate::open(Path::new(&row.path)).map_err(|e| anyhow!("读不了 traj {} 的文件：{}", row.traj_id, e.kind()))
+    /// The trajectory read from its file; the last few are kept while their files are unchanged
+    /// (reading a big session again for every step would take seconds each).
+    fn open_traj(&mut self, row: &tscope_store::rows::TrajRow) -> Result<Rc<Trajectory>> {
+        let meta =
+            std::fs::metadata(&row.path).map_err(|e| anyhow!("读不了 traj {} 的文件：{}", row.traj_id, e.kind()))?;
+        let stamp = (meta.len(), meta.modified().ok());
+        if let Some(i) = self.cache.iter().position(|(p, s, _)| *p == row.path && *s == stamp) {
+            let hit = self.cache.remove(i);
+            let t = hit.2.clone();
+            self.cache.insert(0, hit);
+            return Ok(t);
+        }
+        let t = Rc::new(
+            crate::open(Path::new(&row.path))
+                .map_err(|e| anyhow!("读不了 traj {} 的文件：{}", row.traj_id, e.kind()))?,
+        );
+        self.cache.insert(0, (row.path.clone(), stamp, t.clone()));
+        self.cache.truncate(CACHED);
+        Ok(t)
     }
 
     fn get_trajectory(&mut self, args: &Value) -> Result<String> {
@@ -391,6 +438,12 @@ impl Mcp {
         let t = self.open_traj(&row)?;
         let mut seq = uint_arg(args, "seq")?.ok_or_else(|| anyhow!("要给 seq"))? as u32;
         let max = uint_arg(args, "max_chars")?.map_or(DEFAULT_STEP_CHARS, |n| (n as usize).clamp(100, MAX_STEP_CHARS));
+        let part = match args.get("part") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(p)) if ["input", "output", "text"].contains(&p.as_str()) => Some(p.as_str()),
+            Some(_) => bail!("part 只能是 input、output 或 text"),
+        };
+        let offset = uint_arg(args, "offset")?.unwrap_or(0) as usize;
         let mut out = String::new();
         if let Some(EventKind::ToolResult { call_seq }) = t.event(seq).map(|e| &e.kind) {
             out += &format!("#{seq} 是 #{call_seq} 的结果，下面是那次调用\n");
@@ -402,11 +455,13 @@ impl Mcp {
         let at = if step > 0 { format!("{turn}.{step}") } else { turn.to_string() };
         out += UNTRUSTED;
         out.push('\n');
+        // The fields of this event: (part name, label, text).
+        let mut fields: Vec<(&str, &str, String)> = Vec::new();
         match &e.kind {
             EventKind::ToolCall(c) => {
                 out += &format!("#{seq} [{at}] 调用 {}\n", c.name);
                 let d = crate::detail::step_detail(&t, seq, 0).map_err(|e| anyhow!("读不了这一步：{}", e.kind()))?;
-                out += &format!("输入：\n{}\n", cut(&d.input, max));
+                fields.push(("input", "输入", d.input.clone()));
                 match &c.result {
                     None => out += "结果：没有（调用之后没有记录结果）\n",
                     Some(r) => {
@@ -423,13 +478,40 @@ impl Mcp {
                         if let Some(a) = &r.agent_id {
                             what.push(format!("子代理 {a}"));
                         }
-                        out += &format!("结果：{}\n输出：\n{}\n", what.join("，"), cut(&d.output_text, max));
+                        out += &format!("结果：{}\n", what.join("，"));
+                        fields.push(("output", "输出", d.output_text.clone()));
                     }
                 }
             }
             other => {
                 let (word, text) = whole_text(other);
-                out += &format!("#{seq} [{at}] {word}\n{}\n", cut(&text, max));
+                out += &format!("#{seq} [{at}] {word}\n");
+                fields.push(("text", "全文", text));
+            }
+        }
+        match part {
+            Some(p) => {
+                let (_, label, text) = fields.iter().find(|f| f.0 == p).ok_or_else(|| {
+                    let have: Vec<&str> = fields.iter().map(|f| f.0).collect();
+                    anyhow!("这一步没有 {p}（有 {}）", have.join("、"))
+                })?;
+                let (piece, end, total) = window(text, offset, max, STEP_WINDOW_BYTES);
+                out += &format!("{label}第 {offset}–{end} 字，共 {total} 字：\n{piece}\n");
+                if end < total {
+                    out += &format!("……还有，接着读：part=\"{p}\", offset={end}\n");
+                }
+            }
+            None => {
+                for (name, label, text) in &fields {
+                    let shown = fit(text, max, STEP_FIELD_BYTES);
+                    out += &format!("{label}：\n{shown}\n");
+                    if shown.len() != text.len() {
+                        out += &format!(
+                            "（{label}共 {} 字，上面只有头尾；读全文用 part=\"{name}\" 和 offset 一段一段读）\n",
+                            text.chars().count()
+                        );
+                    }
+                }
             }
         }
         if let Some(l) = crate::outcome::labels_at(&self.data) {
@@ -437,7 +519,7 @@ impl Mcp {
                 .list(Some(row.traj_id))?
                 .into_iter()
                 .filter(|x| x.seq == Some(seq))
-                .map(|x| if x.note.is_empty() { x.code } else { format!("{}：{}", x.code, x.note) })
+                .map(|x| if x.note.is_empty() { x.code } else { format!("{}：{}", x.code, flat(&cut(&x.note, 300))) })
                 .collect();
             if !here.is_empty() {
                 out += &format!("这一步的标注：{}\n", here.join("；"));
@@ -448,7 +530,8 @@ impl Mcp {
 
     fn compare(&mut self, args: &Value) -> Result<String> {
         let (l, r) = (self.resolve(args, "left")?, self.resolve(args, "right")?);
-        let c = crate::compare::compare(&self.open_traj(&l)?, &self.open_traj(&r)?);
+        let (a, b) = (self.open_traj(&l)?, self.open_traj(&r)?);
+        let c = crate::compare::compare(&a, &b);
         Ok(format!("左 traj {}，右 traj {}\n{UNTRUSTED}\n{}", l.traj_id, r.traj_id, crate::compare::dump(&c)))
     }
 
@@ -475,7 +558,9 @@ impl Mcp {
         }
         let at = now_ms();
         let there = labels.list(Some(row.traj_id))?.iter().any(|l| l.seq == seq && l.code == code);
-        if !there {
+        // A verdict is written again even when it is there: the latest verdict counts, so an
+        // older one has to become the newest.
+        if verdict || !there {
             labels.add(&Label {
                 traj: row.traj_id,
                 path: row.path.clone(),
@@ -486,21 +571,34 @@ impl Mcp {
             })?;
         }
         if !note.is_empty() {
-            labels.set_note(row.traj_id, &row.path, seq, note, at)?;
+            // Added to a note already there (a person's, say), never in its place.
+            let mine = format!("{MCP_TAG}{note}");
+            let text = match labels.note(row.traj_id, seq)? {
+                Some(old) if !old.trim().is_empty() => format!("{old}\n{mine}"),
+                _ => mine,
+            };
+            labels.set_note(row.traj_id, &row.path, seq, &text, at)?;
         }
         labels.snapshot()?;
         self.fresh()?;
         let place = seq.map_or("整条轨迹".to_string(), |s| format!("#{s}"));
-        let mut out = if there {
-            format!("{place} 已经有 {code}，没有重复加")
+        let mut out = if there && !verdict {
+            format!("traj {} 的 {place} 已经有 {code}，没有重复加", row.traj_id)
         } else {
-            format!("在 traj {} 的 {place} 加上了 {code}", row.traj_id)
+            format!("在 traj {} 的 {place} 标上了 {code}", row.traj_id)
         };
         if !note.is_empty() {
-            out += "，笔记已保存";
+            out += &format!("，笔记加在后面（前面写了 {}）", MCP_TAG.trim());
         }
         if verdict {
-            out += "；这条轨迹在 outcomes 里改判了";
+            let o = self.q.table_within(
+                &format!("SELECT outcome, outcome_by, overridden FROM outcomes WHERE traj_id = {}", row.traj_id),
+                QUERY_TIME,
+            )?;
+            if let Some(r) = o.rows.first() {
+                let v = |i: usize| r[i].clone().unwrap_or_else(|| "null".into());
+                out += &format!("；outcomes 里现在是 outcome={}，outcome_by={}，overridden={}", v(0), v(1), v(2));
+            }
         }
         Ok(out)
     }
@@ -630,6 +728,34 @@ pub fn cut(s: &str, max: usize) -> String {
     let h: String = s.chars().take(head).collect();
     let t: String = s.chars().skip(n - tail).collect();
     format!("{h}[{} chars cut]{t}", n - head - tail)
+}
+
+/// [`cut`] to `max` chars, and shorter still until it is at most `max_bytes` bytes.
+fn fit(s: &str, max: usize, max_bytes: usize) -> String {
+    let mut m = max;
+    loop {
+        let r = cut(s, m);
+        if r.len() <= max_bytes || m <= 50 {
+            return r;
+        }
+        m = (m * max_bytes / r.len()).saturating_sub(20).max(50).min(m - 1);
+    }
+}
+
+/// Chars `offset..` of `s`, at most `max` chars and `max_bytes` bytes. Returns the piece,
+/// the char it stopped before, and how many chars there are.
+fn window(s: &str, offset: usize, max: usize, max_bytes: usize) -> (String, usize, usize) {
+    let total = s.chars().count();
+    let mut piece = String::new();
+    let mut end = offset.min(total);
+    for c in s.chars().skip(offset).take(max) {
+        if piece.len() + c.len_utf8() > max_bytes {
+            break;
+        }
+        piece.push(c);
+        end += 1;
+    }
+    (piece, end, total)
 }
 
 /// One line: newlines shown as ⏎.
@@ -915,7 +1041,18 @@ impl Mcp {
         let params = msg.get("params").cloned().unwrap_or(json!({}));
         let asked = params.pointer("/_meta").and_then(|m| m.get(VERSION_KEY)).and_then(Value::as_str);
         let modern = match asked {
-            Some(v) if MODERN_VERSIONS.contains(&v) => true,
+            Some(v) if MODERN_VERSIONS.contains(&v) => {
+                let caps = params.pointer("/_meta").and_then(|m| m.get("io.modelcontextprotocol/clientCapabilities"));
+                if caps.is_none() {
+                    return Some(error(
+                        &id,
+                        -32602,
+                        "Invalid params: _meta needs io.modelcontextprotocol/clientCapabilities",
+                        None,
+                    ));
+                }
+                true
+            }
             Some(v) if method != "initialize" && !LEGACY_VERSIONS.contains(&v) => {
                 let supported: Vec<&str> = MODERN_VERSIONS.iter().chain(LEGACY_VERSIONS.iter()).copied().collect();
                 return Some(error(

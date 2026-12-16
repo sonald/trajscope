@@ -22,19 +22,42 @@ fn row(task: &str, passed: bool, turns: usize, long: usize) -> Value {
         "generated_patch": "", "eval_logs": "", "trajectory": traj})
 }
 
-/// Two Claude Code sessions (one with a subagent) and three dataset samples, one of them long.
+/// A command and its output, each about 60 KB, Chinese and ASCII mixed.
+fn big_texts() -> (String, String) {
+    let cmd = format!("echo {}", (0..4000).map(|i| format!("参数{i}-x")).collect::<Vec<_>>().join(" "));
+    let out = (0..3000).map(|i| format!("第{i}行 output line {i}")).collect::<Vec<_>>().join("\n");
+    (cmd, out)
+}
+
+fn big_row() -> Value {
+    let (cmd, out) = big_texts();
+    json!({"instance_id": "demo__big", "model_name": "m", "target": false, "exit_status": "submitted",
+        "generated_patch": "", "eval_logs": "", "trajectory": [
+            {"role": "system", "text": "s"}, {"role": "user", "text": "Fix demo__big."},
+            {"role": "ai", "text": format!("Run.\n```\n{cmd}\n```")}, {"role": "user", "text": out}]})
+}
+
+/// Two Claude Code sessions (one with a subagent), two pi sessions (one forked from the
+/// other) and four dataset samples, one of them long, one with a 60 KB command and output.
 fn setup(dir: &Path) -> PathBuf {
     let home = dir.join("home");
     let projects = home.join(".claude/projects/-work-demo");
     fs::create_dir_all(&projects).unwrap();
     fixtures_gen::write_all(&projects, &fixtures_gen::basic()).unwrap();
     fixtures_gen::write_all(&projects, &fixtures_gen::subagent()).unwrap();
+    let pi = home.join(".pi/agent/sessions/--work-demo--");
+    fs::create_dir_all(&pi).unwrap();
+    let pi_fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/pi");
+    for f in ["tree.jsonl", "fork.jsonl"] {
+        fs::copy(pi_fixtures.join(f), pi.join(format!("2026-03-01T10-00-00-000Z_{f}"))).unwrap();
+    }
     let data = dir.join("index");
     let mut store = open_store(&data).unwrap();
     for s in sources::defaults(&home) {
         index_scan(&mut store, &scan(&s), &mut |_| {}).unwrap();
     }
-    let rows = [row("demo__a", true, 1, 10), row("demo__a", false, 2, 10), row("demo__long", false, 40, 3000)];
+    let rows =
+        [row("demo__a", true, 1, 10), row("demo__a", false, 2, 10), row("demo__long", false, 40, 3000), big_row()];
     let file = dir.join("rows.jsonl");
     fs::write(&file, rows.iter().map(|r| r.to_string() + "\n").collect::<String>()).unwrap();
     tscope_service::datasets::import_with(&data, &[file], Some("nebius/SWE-agent-trajectories"), Some("demo/mcp"), &[])
@@ -141,6 +164,8 @@ fn the_protocol_for_old_and_new_clients() {
     );
     assert_eq!(r["result"]["resultType"], "complete");
     assert_eq!(r["result"]["isError"], false);
+    let r = c.ask("tools/list", json!({"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}));
+    assert_eq!(r["error"]["code"], -32602);
     let r = c.ask("tools/list", json!({"_meta": meta("1900-01-01")}));
     assert_eq!(r["error"]["code"], -32022);
     assert_eq!(r["error"]["data"]["requested"], "1900-01-01");
@@ -169,13 +194,13 @@ fn queries_are_tql_only_and_sealed() {
     let mut c = Client::new(&data, false);
 
     let t = c.ok("run_tql", json!({"query": "| group harness | agg n = count() | sort harness"}));
-    assert!(t.starts_with("共 2 行\nharness\tn\n"), "{t}");
-    assert!(t.contains("dataset\t3"), "{t}");
+    assert!(t.starts_with("共 3 行\nharness\tn\n"), "{t}");
+    assert!(t.contains("dataset\t4") && t.contains("pi\t2"), "{t}");
     let t = c.ok(
         "run_tql",
         json!({"query": "outcomes | where outcome in [pass, fail] | group outcome | agg n = count() | sort outcome"}),
     );
-    assert!(t.contains("fail\t2\npass\t1"), "{t}");
+    assert!(t.contains("fail\t3\npass\t1"), "{t}");
     // Capped: the count of all, the rows asked for.
     let t = c.ok("run_tql", json!({"query": "steps | select traj_id, seq", "limit": 3}));
     assert!(t.starts_with("前 3 行，共 "), "{t}");
@@ -201,7 +226,7 @@ fn queries_are_tql_only_and_sealed() {
     assert!(!out.exists() && !data.join("out.csv").exists());
     assert!(!Path::new("out.csv").exists());
     // Still all there.
-    assert_eq!(c.ids("| select traj_id").len(), 6, "{:?}", c.ids("| select traj_id"));
+    assert_eq!(c.ids("| select traj_id").len(), 9, "{:?}", c.ids("| select traj_id"));
     let t = c.fails("run_tql", json!({"query": "| where nosuch > 1"}));
     assert!(t.contains("没有 nosuch 这一列"), "{t}");
     c.fails("run_tql", json!({}));
@@ -227,7 +252,7 @@ fn reading_searching_and_comparing_by_traj_id() {
         "search_trajectories",
         json!({"query": "PARSE_LINE", "within": "| where harness == \"dataset\" | select traj_id"}),
     );
-    assert!(t.contains("限定在 within 选出的 3 条轨迹里，其中 0 处"), "{t}");
+    assert!(t.contains("限定在 within 选出的 4 条轨迹里，其中 0 处"), "{t}");
     let t = c.fails("search_trajectories", json!({"query": "x", "within": "| select title"}));
     assert!(t.contains("traj_id"), "{t}");
 
@@ -331,20 +356,32 @@ fn labels_only_when_switched_on() {
     let t = c.fails("label", json!({"traj_id": id, "code": "fail"}));
     assert!(t.contains("理由"), "{t}");
     c.fails("label", json!({"traj_id": id, "seq": 9999, "code": "first_fail"}));
+    // A person said fail long ago, then pass, with a note.
+    let l = tscope_store::labels::Labels::open(&data).unwrap();
+    let path = c.ids(&format!("| where traj_id == {id} | select path"))[0].clone();
+    let traj: u64 = id.parse().unwrap();
+    assert!(l.toggle(traj, &path, None, "fail", 1).unwrap());
+    assert!(l.toggle(traj, &path, None, "pass", 2).unwrap());
+    l.set_note(traj, &path, None, "looked fine to me", 2).unwrap();
+    let outcome = |c: &mut Client| {
+        c.ok("run_tql", json!({"query": format!("outcomes | where traj_id == {id} | select raw_outcome, outcome, outcome_by, overridden, reason")}))
+    };
+    assert!(outcome(&mut c).contains("pass\tpass\thuman\tfalse\tlooked fine to me"), "{}", outcome(&mut c));
+    // The agent's fail is the newest verdict now, though a fail was there already.
     let t = c.ok("label", json!({"traj_id": id, "code": "fail", "note": "the test was skipped"}));
-    assert!(t.contains("改判"), "{t}");
-    // Again: still there (not toggled off).
-    let t = c.ok("label", json!({"traj_id": id, "code": "fail", "note": "the test was skipped"}));
-    assert!(t.contains("已经有 fail"), "{t}");
-    // The outcome follows, with the reason.
-    let t = c.ok("run_tql", json!({"query": format!("outcomes | where traj_id == {id} | select raw_outcome, outcome, outcome_by, overridden, reason")}));
-    assert!(t.contains("pass\tfail\thuman\ttrue\tthe test was skipped"), "{t}");
+    assert!(t.contains("outcome=fail，outcome_by=human，overridden=true"), "{t}");
+    let o = outcome(&mut c);
+    assert!(o.contains("pass\tfail\thuman\ttrue\tlooked fine to me [MCP] the test was skipped"), "{o}");
+    // The person's note is kept, the agent's added after it.
+    assert_eq!(l.note(traj, None).unwrap().unwrap(), "looked fine to me\n[MCP] the test was skipped");
     let t = c.ok("get_trajectory", json!({"traj_id": id}));
     assert!(t.contains("结果：人工改判"), "{t}");
-    // A step label, seen on the step.
+    // A step label, seen on the step; again is not toggled off.
     c.ok("label", json!({"traj_id": id, "seq": 2, "code": "first_fail", "note": "wrong file"}));
+    let t = c.ok("label", json!({"traj_id": id, "seq": 2, "code": "first_fail"}));
+    assert!(t.contains("已经有 first_fail"), "{t}");
     let s = c.ok("get_step", json!({"traj_id": id, "seq": 2}));
-    assert!(s.contains("这一步的标注：") && s.contains("first_fail"), "{s}");
+    assert!(s.contains("这一步的标注：") && s.contains("first_fail") && s.contains("[MCP] wrong file"), "{s}");
 }
 
 #[test]
@@ -371,4 +408,80 @@ fn the_guide_names_every_column() {
         q = l.to_string();
     }
     tscope_query::tql::compile(&q, 0).unwrap();
+    // And the forms the guide names in its text.
+    for q in [
+        "| where started_at > -12h or ended_at > -30m",
+        "| where steps.count(is_error) > 2",
+        "| where judged.any(true)",
+        "| where labels.any(code == \"fail\")",
+        "outcomes | where outcome in [pass, fail] | agg rate = mean(outcome == \"pass\")",
+    ] {
+        tscope_query::tql::compile(q, 0).unwrap_or_else(|e| panic!("{q}: {e}"));
+    }
+}
+
+/// A 60 KB command and its 60 KB output: head and tail at first, then every char by pages.
+#[test]
+fn a_big_step_can_be_read_to_the_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = setup(dir.path());
+    let mut c = Client::new(&data, false);
+    let id = c.ids("| where task_id == \"demo__big\" | select traj_id")[0].clone();
+    let seq: u64 = c.ids(&format!("tool_calls | where traj_id == {id} | select seq"))[0].parse().unwrap();
+    let t = c.ok("get_step", json!({"traj_id": id, "seq": seq}));
+    assert!(t.len() <= MAX_ANSWER, "{}", t.len());
+    assert!(t.contains("part=\"input\"") && t.contains("part=\"output\""), "{}", &t[t.len() - 600..]);
+    assert!(t.contains("第2999行 output line 2999"), "the tail of the output is shown");
+    let (cmd, out) = big_texts();
+    for (part, whole) in [("output", &out), ("input", &cmd)] {
+        let mut got = String::new();
+        let mut offset = 0u64;
+        for _ in 0..20 {
+            let t = c.ok("get_step", json!({"traj_id": id, "seq": seq, "part": part, "offset": offset}));
+            assert!(t.len() <= MAX_ANSWER, "{}", t.len());
+            let body = t.split_once("字：\n").unwrap().1;
+            match body.rsplit_once("\n……还有，接着读：") {
+                Some((piece, next)) => {
+                    got += piece;
+                    offset = next.rsplit('=').next().unwrap().trim().parse().unwrap();
+                }
+                None => {
+                    got += body.strip_suffix('\n').unwrap();
+                    break;
+                }
+            }
+        }
+        assert!(got.contains(whole.as_str()), "{part}: {} of {} chars", got.chars().count(), whole.chars().count());
+    }
+    c.fails("get_step", json!({"traj_id": id, "seq": seq, "part": "text"}));
+    c.fails("get_step", json!({"traj_id": id, "seq": seq, "part": "nope"}));
+}
+
+/// Every seq of every trajectory (Claude Code, a subagent, pi, dataset rows): no panic, every
+/// answer within the cap, and every page reached.
+#[test]
+fn every_step_of_every_trajectory_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = setup(dir.path());
+    let mut c = Client::new(&data, false);
+    for id in c.ids("| select traj_id") {
+        let mut start = 0u64;
+        let mut pages = 0;
+        loop {
+            let t = c.ok("get_trajectory", json!({"traj_id": id, "start": start, "max_field": 5000}));
+            assert!(t.len() <= MAX_ANSWER);
+            pages += 1;
+            match t.lines().last().unwrap().strip_prefix("……还有，接着读：start=") {
+                Some(n) => start = n.parse().unwrap(),
+                None => break,
+            }
+            assert!(pages < 50);
+        }
+        let seqs = c.ids(&format!("steps | where traj_id == {id} | select seq"));
+        assert!(!seqs.is_empty(), "{id}");
+        for seq in seqs {
+            let t = c.ok("get_step", json!({"traj_id": id, "seq": seq.parse::<u64>().unwrap()}));
+            assert!(t.len() <= MAX_ANSWER);
+        }
+    }
 }
