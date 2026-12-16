@@ -923,7 +923,8 @@ impl AppView {
             self.export_key(key, cx);
             return true;
         }
-        if key == "ctrl+e" && matches!(self.screen, Screen::Sessions | Screen::Tasks | Screen::Review) {
+        if key == "ctrl+e" && matches!(self.screen, Screen::Sessions | Screen::Tasks | Screen::Review | Screen::Reader)
+        {
             self.open_export(cx);
             return true;
         }
@@ -2506,10 +2507,25 @@ impl Render for AppView {
         if let Some((started, file)) = self.o.report.take() {
             let _ = std::fs::write(file, format!("first_render_ms {}\n", started.elapsed().as_millis()));
         }
-        if let (Screen::Reader, Some(r)) = (self.screen, &self.reader) {
-            return div().size_full().child(r.clone()).into_any_element();
-        }
         let p = self.o.theme.palette(self.dark);
+        if let (Screen::Reader, Some(r)) = (self.screen, &self.reader) {
+            // The reader has the keys; Ctrl+E (导出这一条) and the sheet's keys are taken first.
+            let reader = div()
+                .size_full()
+                .relative()
+                .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                    let Some(k) = key_name(&ev.keystroke) else { return };
+                    if (this.export.is_some() || k == "ctrl+e") && this.press(&k, window, cx) {
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(r.clone());
+            return match &self.export {
+                Some(s) => reader.child(self.export_sheet(s, p, cx)),
+                None => reader,
+            }
+            .into_any_element();
+        }
         let t = self.o.theme.clone();
         let body = match self.screen {
             Screen::First => self.first_open(p, cx),

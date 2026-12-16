@@ -1,0 +1,373 @@
+---
+source: crates/tscope-service/tests/html.rs
+expression: body
+---
+
+</head>
+<body>
+<div class="wrap">
+<h1>修复解析器的空行问题</h1>
+<div class="meta">demo · claude_code · 模型 claude-synthetic-1 · 3 个回合 · 12 步 · $0.42 · 12-12 10:00 开始（UTC）</div>
+<div class="note-red">由 TrajScope 导出，没有脱敏。</div>
+<input type="radio" name="page" id="p1" checked><input type="radio" name="page" id="p2"><input type="radio" name="page" id="p3">
+<nav><label for="p1">对话</label><label for="p2">改动</label><label for="p3">时间线</label></nav>
+<section class="page convo">
+<div class="turn" id="t1">
+<h2>第 1 回合 · 你 · 10:00 · 30 秒 · 8 步 · 改了 1 个文件</h2>
+<div class="prompt">解析器遇到空行会崩，修一下</div>
+<div class="note">（思考 · 没有记录正文）</div>
+<div class="text">先看看解析器。</div>
+<details><summary>查看代码 <span class="muted">· 读了 1 个文件 · 搜索 1 次 · 2 步</span></summary><div class="nest">
+<details class="step" id="s3"><summary><span class="n">1</span><span class="tag">读</span>读 src/parser.rs <span class="muted">✓</span> <span class="faint">0.8s</span></summary><div class="nest"><h4>输入</h4><pre>{
+  &quot;file_path&quot;: &quot;/work/demo/src/parser.rs&quot;
+}</pre><h4>输出</h4><pre>     1	line 1
+     2	line 2
+     3	line 3
+     4	line 4
+     5	line 5
+     6	line 6
+     7	line 7
+     8	line 8
+     9	line 9
+    10	line 10
+    11	line 11
+    12	line 12
+    13	line 13
+    14	line 14
+    15	line 15
+    16	line 16
+    17	line 17
+    18	line 18
+    19	line 19
+    20	line 20
+    21	line 21
+    22	line 22
+    23	line 23
+    24	line 24
+    25	line 25
+    26	line 26
+    27	line 27
+    28	line 28
+    29	line 29
+    30	line 30
+    31	line 31
+    32	line 32
+    33	line 33
+    34	line 34
+    35	line 35
+    36	line 36
+    37	line 37
+    38	line 38
+    39	line 39
+    40	line 40
+    41	line 41
+    42	line 42
+    43	line 43
+    44	line 44
+    45	line 45
+    46	line 46
+    47	line 47
+    48	line 48
+    49	line 49
+    50	line 50
+    51	line 51
+    52	line 52
+    53	line 53
+    54	line 54
+    55	line 55
+    56	line 56
+    57	line 57
+    58	line 58
+    59	line 59
+    60	line 60
+    61	line 61
+    62	line 62
+    63	line 63
+    64	line 64
+    65	line 65
+    66	line 66
+    67	line 67
+    68	line 68
+    69	line 69
+    70	line 70
+    71	line 71
+    72	line 72
+    73	line 73
+    74	line 74
+    75	line 75
+    76	line 76
+    77	line 77
+    78	line 78
+    79	line 79
+    80	line 80
+    81	line 81
+    82	line 82
+    83	line 83
+    84	line 84
+    85	line 85
+    86	line 86
+    87	line 87
+    88	line 88
+    89	line 89
+    90	line 90
+    91	line 91
+    92	line 92
+    93	line 93
+    94	line 94
+    95	line 95
+    96	line 96
+    97	line 97
+    98	line 98
+    99	line 99
+   100	line 100
+   101	line 101
+   102	line 102
+   103	line 103
+   104	line 104
+   105	line 105
+   106	line 106
+   107	line 107
+   108	line 108
+   109	line 109
+   110	line 110
+   111	line 111
+   112	line 112
+   113	line 113
+   114	line 114
+   115	line 115
+   116	line 116
+   117	line 117
+   118	line 118
+   119	line 119
+   120	line 120
+</pre></div></details>
+<details class="step" id="s5"><summary><span class="n">2</span><span class="tag">搜索</span>搜索 fn parse_line <span class="muted">✓</span> <span class="faint">0.8s</span></summary><div class="nest"><h4>输入</h4><pre>{
+  &quot;path&quot;: &quot;/work/demo&quot;,
+  &quot;pattern&quot;: &quot;fn parse_line&quot;
+}</pre><h4>输出</h4><pre>src/m0.rs
+src/m1.rs
+src/m2.rs
+</pre></div></details>
+</div></details>
+<details><summary>修改 src/parser.rs <span class="muted">· +6 −2 · 编辑 1 次 · 1 步</span></summary><div class="nest">
+<details class="step" id="s7"><summary><span class="n">3</span><span class="tag">改</span>改 src/parser.rs <span class="muted">✓</span> <span class="faint">0.8s</span></summary><div class="nest"><h4>输入</h4><pre>{
+  &quot;file_path&quot;: &quot;/work/demo/src/parser.rs&quot;,
+  &quot;new_string&quot;: &quot;new&quot;,
+  &quot;old_string&quot;: &quot;old&quot;
+}</pre><h4>输出</h4><pre>The file /work/demo/src/parser.rs has been updated.</pre></div></details>
+</div></details>
+<details open><summary>运行测试 <span class="muted">· ✗ 2 项失败 · 1 步</span> <span class="bad">✗</span></summary><div class="nest">
+<details class="step" id="s9"><summary><span class="n">4</span><span class="tag">测试</span>Run tests <code>cargo test</code> <span class="bad">✗ 2 项失败</span> <span class="faint">3.8s</span></summary><div class="nest"><h4>输入</h4><pre>{
+  &quot;command&quot;: &quot;cargo test&quot;,
+  &quot;description&quot;: &quot;Run tests&quot;
+}</pre><h4>输出</h4><pre>Exit code 101
+running 43 tests
+test result: FAILED. 41 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.42s
+</pre></div></details>
+</div></details>
+<details><summary>排查 <span class="muted">· 读了 1 个文件 · 运行 1 条命令 · 2 步</span></summary><div class="nest">
+<details class="step" id="s11"><summary><span class="n">5</span><span class="tag">读</span>读 src/parser.rs <span class="muted">✓</span> <span class="faint">0.8s</span></summary><div class="nest"><h4>输入</h4><pre>{
+  &quot;file_path&quot;: &quot;/work/demo/src/parser.rs&quot;
+}</pre><h4>输出</h4><pre>     1	line 1
+     2	line 2
+     3	line 3
+     4	line 4
+     5	line 5
+     6	line 6
+     7	line 7
+     8	line 8
+     9	line 9
+    10	line 10
+    11	line 11
+    12	line 12
+    13	line 13
+    14	line 14
+    15	line 15
+    16	line 16
+    17	line 17
+    18	line 18
+    19	line 19
+    20	line 20
+    21	line 21
+    22	line 22
+    23	line 23
+    24	line 24
+    25	line 25
+    26	line 26
+    27	line 27
+    28	line 28
+    29	line 29
+    30	line 30
+    31	line 31
+    32	line 32
+    33	line 33
+    34	line 34
+    35	line 35
+    36	line 36
+    37	line 37
+    38	line 38
+    39	line 39
+    40	line 40
+</pre></div></details>
+<details class="step" id="s13"><summary><span class="n">6</span><span class="tag">命令</span>Find trim calls <code>rg -n &#39;trim&#39; src/parser.rs</code> <span class="muted">✓</span> <span class="faint">3.8s</span></summary><div class="nest"><h4>输入</h4><pre>{
+  &quot;command&quot;: &quot;rg -n &#39;trim&#39; src/parser.rs&quot;,
+  &quot;description&quot;: &quot;Find trim calls&quot;
+}</pre><h4>输出</h4><pre>12: let l = l.trim();
+</pre></div></details>
+</div></details>
+<details><summary>修改 src/parser.rs <span class="muted">· +3 −1 · 编辑 1 次 · 1 步</span></summary><div class="nest">
+<details class="step" id="s15"><summary><span class="n">7</span><span class="tag">改</span>改 src/parser.rs <span class="muted">✓</span> <span class="faint">0.8s</span></summary><div class="nest"><h4>输入</h4><pre>{
+  &quot;file_path&quot;: &quot;/work/demo/src/parser.rs&quot;,
+  &quot;new_string&quot;: &quot;new&quot;,
+  &quot;old_string&quot;: &quot;old&quot;
+}</pre><h4>输出</h4><pre>The file /work/demo/src/parser.rs has been updated.</pre></div></details>
+</div></details>
+<details><summary>运行测试 <span class="muted">· 通过 · 1 步</span></summary><div class="nest">
+<details class="step" id="s17"><summary><span class="n">8</span><span class="tag">测试</span>Run tests <code>cargo test</code> <span class="muted">✓ 通过</span> <span class="faint">3.8s</span></summary><div class="nest"><h4>输入</h4><pre>{
+  &quot;command&quot;: &quot;cargo test&quot;,
+  &quot;description&quot;: &quot;Run tests&quot;
+}</pre><h4>输出</h4><pre>running 43 tests
+test result: ok. 43 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.42s
+</pre></div></details>
+</div></details>
+<div class="text last">修好了：空行现在会跳过。43 个测试都通过。</div>
+</div>
+<div class="turn" id="t2">
+<h2>第 2 回合 · 你 · 10:00 · 6 秒 · 2 步 · 改了 1 个文件</h2>
+<div class="prompt">顺便把 README 里的用法更新一下</div>
+<details><summary>查看代码 <span class="muted">· 读了 1 个文件：README.md · 1 步</span></summary><div class="nest">
+<details class="step" id="s21"><summary><span class="n">1</span><span class="tag">读</span>读 README.md <span class="muted">✓</span> <span class="faint">0.8s</span></summary><div class="nest"><h4>输入</h4><pre>{
+  &quot;file_path&quot;: &quot;/work/demo/README.md&quot;
+}</pre><h4>输出</h4><pre>     1	line 1
+     2	line 2
+     3	line 3
+     4	line 4
+     5	line 5
+     6	line 6
+     7	line 7
+     8	line 8
+     9	line 9
+    10	line 10
+    11	line 11
+    12	line 12
+    13	line 13
+    14	line 14
+    15	line 15
+    16	line 16
+    17	line 17
+    18	line 18
+    19	line 19
+    20	line 20
+    21	line 21
+    22	line 22
+    23	line 23
+    24	line 24
+    25	line 25
+    26	line 26
+    27	line 27
+    28	line 28
+    29	line 29
+    30	line 30
+    31	line 31
+    32	line 32
+    33	line 33
+    34	line 34
+    35	line 35
+    36	line 36
+    37	line 37
+    38	line 38
+    39	line 39
+    40	line 40
+    41	line 41
+    42	line 42
+    43	line 43
+    44	line 44
+    45	line 45
+    46	line 46
+    47	line 47
+    48	line 48
+    49	line 49
+    50	line 50
+    51	line 51
+    52	line 52
+    53	line 53
+    54	line 54
+    55	line 55
+    56	line 56
+    57	line 57
+    58	line 58
+    59	line 59
+    60	line 60
+</pre></div></details>
+</div></details>
+<details><summary>修改 README.md <span class="muted">· +4 −4 · 编辑 1 次 · 1 步</span></summary><div class="nest">
+<details class="step" id="s23"><summary><span class="n">2</span><span class="tag">改</span>改 README.md <span class="muted">✓</span> <span class="faint">0.8s</span></summary><div class="nest"><h4>输入</h4><pre>{
+  &quot;file_path&quot;: &quot;/work/demo/README.md&quot;,
+  &quot;new_string&quot;: &quot;new&quot;,
+  &quot;old_string&quot;: &quot;old&quot;
+}</pre><h4>输出</h4><pre>The file /work/demo/README.md has been updated.</pre></div></details>
+</div></details>
+<div class="text last">README 已更新。</div>
+</div>
+<div class="turn" id="t3">
+<h2>第 3 回合 · 你 · 10:00 · 12 秒 · 2 步</h2>
+<div class="prompt">提交吧</div>
+<details><summary>查看和运行命令 <span class="muted">· 运行 2 条命令 · 2 步</span></summary><div class="nest">
+<details class="step" id="s27"><summary><span class="n">1</span><span class="tag">命令</span>Show status <code>git status --short</code> <span class="muted">✓</span> <span class="faint">3.8s</span></summary><div class="nest"><h4>输入</h4><pre>{
+  &quot;command&quot;: &quot;git status --short&quot;,
+  &quot;description&quot;: &quot;Show status&quot;
+}</pre><h4>输出</h4><pre> M src/parser.rs
+ M README.md
+</pre></div></details>
+<details class="step" id="s29"><summary><span class="n">2</span><span class="tag">命令</span>Commit <code>git commit -am &#39;Skip blank lines&#39;</code> <span class="muted">✓</span> <span class="faint">3.8s</span></summary><div class="nest"><h4>输入</h4><pre>{
+  &quot;command&quot;: &quot;git commit -am &#39;Skip blank lines&#39;&quot;,
+  &quot;description&quot;: &quot;Commit&quot;
+}</pre><h4>输出</h4><pre>[main 1a2b3c4] Skip blank lines
+</pre></div></details>
+</div></details>
+<div class="text last">已提交。</div>
+</div>
+</section>
+<section class="page changes">
+<p class="muted">改了 2 个文件 · +13 −7</p>
+<div class="file"><h3>src/parser.rs <span class="muted">+9 −3</span></h3>
+<div class="faint">第 1 回合 · 第 3 步</div><div class="diff">
+<div class="del"><span class="num"></span>- old 0</div>
+<div class="del"><span class="num"></span>- old 1</div>
+<div class="add"><span class="num">1</span>+ new 0</div>
+<div class="add"><span class="num">2</span>+ new 1</div>
+<div class="add"><span class="num">3</span>+ new 2</div>
+<div class="add"><span class="num">4</span>+ new 3</div>
+<div class="add"><span class="num">5</span>+ new 4</div>
+<div class="add"><span class="num">6</span>+ new 5</div>
+</div>
+<div class="faint">第 1 回合 · 第 7 步</div><div class="diff">
+<div class="del"><span class="num"></span>- old 0</div>
+<div class="add"><span class="num">1</span>+ new 0</div>
+<div class="add"><span class="num">2</span>+ new 1</div>
+<div class="add"><span class="num">3</span>+ new 2</div>
+</div>
+</div>
+<div class="file"><h3>README.md <span class="muted">+4 −4</span></h3>
+<div class="faint">第 2 回合 · 第 2 步</div><div class="diff">
+<div class="del"><span class="num"></span>- old 0</div>
+<div class="del"><span class="num"></span>- old 1</div>
+<div class="del"><span class="num"></span>- old 2</div>
+<div class="del"><span class="num"></span>- old 3</div>
+<div class="add"><span class="num">1</span>+ new 0</div>
+<div class="add"><span class="num">2</span>+ new 1</div>
+<div class="add"><span class="num">3</span>+ new 2</div>
+<div class="add"><span class="num">4</span>+ new 3</div>
+</div>
+</div>
+</section>
+<section class="page timeline">
+<pre class="tl">你                                                                ███           ███ 2 秒
+模型   ██████████████████████      ████████      ███ ███       █████ ███ ███ █████ ███       ███       ████ 23 秒
+工具            ██  ██  ██  ✗✗✗✗✗✗✗✗  ██  ████████ ███ █████████       ███ ███       █████████ █████████ 24 秒
+子代理   0 秒
+</pre>
+</section>
+</div>
+</body>
+</html>

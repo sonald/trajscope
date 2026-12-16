@@ -13,6 +13,8 @@
 //!   slash commands, subagent files …) is left out and counted. Each file is checked by
 //!   [`check_sts`] before the folder is kept.
 //!
+//! - HTML (06 M6-3): one trajectory as a static page, see [`crate::html`].
+//!
 //! Where: never into a harness's folder or the index, never over something that exists; written
 //! under a temporary name and renamed when done. File names are trajectory ids, never titles.
 //! Next to a redacted export goes `<name>.redaction.tsv`: the rules version and how many
@@ -40,6 +42,8 @@ pub enum Format {
     Tsm,
     /// Hugging Face session traces, one file per trajectory.
     Sts,
+    /// One trajectory as a page to read in a browser.
+    Html,
 }
 
 impl Format {
@@ -49,6 +53,7 @@ impl Format {
             "csv" => Format::Csv,
             "tsm" | "jsonl" => Format::Tsm,
             "sts" => Format::Sts,
+            "html" => Format::Html,
             _ => return None,
         })
     }
@@ -59,12 +64,13 @@ impl Format {
             Format::Csv => "CSV",
             Format::Tsm => "TSM JSONL",
             Format::Sts => "STS-Format",
+            Format::Html => "HTML",
         }
     }
 
     /// Whether it writes trajectories (from the result's paths) rather than the result table.
     pub fn per_trajectory(self) -> bool {
-        matches!(self, Format::Tsm | Format::Sts)
+        matches!(self, Format::Tsm | Format::Sts | Format::Html)
     }
 }
 
@@ -73,6 +79,8 @@ pub struct Options {
     pub redact: bool,
     /// Change ids not to make (from the dry run).
     pub skip: Vec<String>,
+    /// HTML: times are shown at this offset.
+    pub tz_offset_min: i32,
 }
 
 /// What an export did, or (dry run) would do.
@@ -123,7 +131,7 @@ pub fn check_out(out: &Path, protected: &[PathBuf]) -> Result<()> {
         _ => PathBuf::from("."),
     };
     let dir = parent.canonicalize().with_context(|| format!("目录 {} 不存在", parent.display()))?;
-    for p in protected {
+    for p in protected.iter().filter(|p| !p.as_os_str().is_empty()) {
         let p = p.canonicalize().unwrap_or_else(|_| p.clone());
         if dir.starts_with(&p) {
             bail!("不往 {} 里写：那是 agent 的会话目录或者索引", p.display());
@@ -156,22 +164,37 @@ fn part(out: &Path) -> PathBuf {
 /// Export the rows of `sql` (compiled TQL) as `format` to `out`; with `out` None, a dry run:
 /// everything but writing.
 pub fn export(q: &Query, sql: &str, format: Format, out: Option<&Path>, opts: &Options) -> Result<Outcome> {
+    if format.per_trajectory() {
+        return export_files(&paths_of(q, sql)?, format, out, opts);
+    }
+    run(out, opts, |red| table(q, sql, format, out, red))
+}
+
+/// Export these trajectory files as `format` (one of the per-trajectory ones); HTML takes
+/// exactly one.
+pub fn export_files(paths: &[PathBuf], format: Format, out: Option<&Path>, opts: &Options) -> Result<Outcome> {
+    run(out, opts, |mut red| {
+        if let Some(r) = red.as_deref_mut() {
+            learn_files(r, paths);
+        }
+        match format {
+            Format::Tsm => tsm(paths, out, red),
+            Format::Sts => sts(paths, out, red),
+            Format::Html => html(paths, out, red, opts.tz_offset_min),
+            Format::Parquet | Format::Csv => bail!("{} 导出的是查询结果的表，不是轨迹文件", format.name()),
+        }
+    })
+}
+
+/// One export with one redactor: the temporary name is removed whatever fails, and the sidecar
+/// written when it is done.
+fn run(
+    out: Option<&Path>,
+    opts: &Options,
+    f: impl FnOnce(Option<&mut Redactor>) -> Result<Outcome>,
+) -> Result<Outcome> {
     let mut r = Redactor::new(opts.skip.iter().cloned());
-    let mut red = opts.redact.then_some(&mut r);
-    let done = (|| -> Result<Outcome> {
-        Ok(if format.per_trajectory() {
-            let paths = paths_of(q, sql)?;
-            if let Some(r) = red.as_deref_mut() {
-                learn_files(r, &paths);
-            }
-            match format {
-                Format::Tsm => tsm(&paths, out, red)?,
-                _ => sts(&paths, out, red)?,
-            }
-        } else {
-            table(q, sql, format, out, red)?
-        })
-    })();
+    let done = f(opts.redact.then_some(&mut r));
     // Whatever failed, nothing is left under the temporary name.
     if done.is_err()
         && let Some(out) = out
@@ -188,6 +211,26 @@ pub fn export(q: &Query, sql: &str, format: Format, out: Option<&Path>, opts: &O
             std::fs::write(&side, summary(&o.changes)).with_context(|| format!("写不了 {}", side.display()))?;
         }
     }
+    Ok(o)
+}
+
+/// One trajectory as a page (06 M6-3). The page is checked before it is kept: no script, nothing
+/// loaded from elsewhere.
+fn html(paths: &[PathBuf], out: Option<&Path>, red: Option<&mut Redactor>, tz: i32) -> Result<Outcome> {
+    let [path] = paths else {
+        bail!("HTML 一次只导出一条轨迹，这里有 {} 条", paths.len());
+    };
+    let page = crate::html::page_of(path, red, tz).with_context(|| format!("读不了 {}", path.display()))?;
+    if let Some(bad) = crate::html::unsafe_part(&page) {
+        bail!("页面里有不该有的 {bad}，没有写");
+    }
+    let mut o = Outcome { rows: 1, ..Default::default() };
+    let Some(out) = out else { return Ok(o) };
+    let tmp = part(out);
+    std::fs::write(&tmp, &page).with_context(|| format!("写不了 {}", tmp.display()))?;
+    std::fs::rename(&tmp, out)?;
+    o.checked = format!("页面 {} KB，没有脚本，也不从别处加载任何东西", page.len().div_ceil(1024));
+    o.written = Some(out.to_path_buf());
     Ok(o)
 }
 
@@ -773,11 +816,21 @@ pub enum SheetStage {
     Failed,
 }
 
-/// The formats the sheet offers, in Tab order.
+/// The formats a sheet for a query's result offers, in Tab order.
 pub const FORMATS: [Format; 4] = [Format::Parquet, Format::Csv, Format::Tsm, Format::Sts];
+/// The formats the reader's sheet offers (one trajectory).
+pub const ONE_FORMATS: [Format; 3] = [Format::Html, Format::Tsm, Format::Sts];
+const ALL: [Format; 5] = [Format::Parquet, Format::Csv, Format::Tsm, Format::Sts, Format::Html];
 
 fn format_index(f: Format) -> usize {
-    FORMATS.iter().position(|x| *x == f).unwrap_or(0)
+    ALL.iter().position(|x| *x == f).unwrap_or(0)
+}
+
+/// What a sheet exports: the rows of a query over the index, or one trajectory file.
+#[derive(Clone, Debug)]
+enum Src {
+    Sql(String),
+    File(PathBuf),
 }
 
 /// 导出 (05 M6-2): what is about to be exported, how many, as what, to where, and what
@@ -789,22 +842,25 @@ pub struct Sheet {
     /// Which sheet: work done for one closed before is not this one's.
     id: usize,
     data: PathBuf,
-    sql: String,
+    src: Src,
     /// What is exported, in words ("会话列表里的 12 条会话").
     pub what: String,
     /// Rows of the result, and the trajectories it names.
     pub rows: usize,
     pub trajectories: usize,
     pub format: Format,
+    /// What Tab goes through.
+    formats: Vec<Format>,
+    tz: i32,
     dir: PathBuf,
     /// Stamp for the file name (yyyymmdd-hhmm, local time).
     stamp: String,
     pub stage: SheetStage,
     /// What the export did, or why it failed.
     pub result: String,
-    /// Per format (in [`FORMATS`] order): what redaction would change, once counted.
-    counts: [Option<std::result::Result<String, String>>; 4],
-    counting: [bool; 4],
+    /// Per format (by [`format_index`]): what redaction would change, once counted.
+    counts: [Option<std::result::Result<String, String>>; 5],
+    counting: [bool; 5],
     work: Vec<SheetWork>,
 }
 
@@ -828,8 +884,9 @@ pub struct SheetVm {
 pub struct SheetWork {
     sheet: usize,
     data: PathBuf,
-    sql: String,
+    src: Src,
     format: Format,
+    tz: i32,
     /// None: a dry run.
     out: Option<PathBuf>,
 }
@@ -871,10 +928,15 @@ impl SheetWork {
             if let Some(out) = &self.out {
                 check_out(out, &protected_dirs(&self.data))?;
             }
-            let store = crate::index::open_store_reader(&self.data)?;
-            let q = Query::open(&store)?;
-            let opts = Options { redact: true, skip: Vec::new() };
-            let o = export(&q, &self.sql, self.format, self.out.as_deref(), &opts)?;
+            let opts = Options { redact: true, skip: Vec::new(), tz_offset_min: self.tz };
+            let o = match &self.src {
+                Src::Sql(sql) => {
+                    let store = crate::index::open_store_reader(&self.data)?;
+                    let q = Query::open(&store)?;
+                    export(&q, sql, self.format, self.out.as_deref(), &opts)?
+                }
+                Src::File(p) => export_files(std::slice::from_ref(p), self.format, self.out.as_deref(), &opts)?,
+            };
             Ok(if wrote { describe(&o, self.format, true) } else { changes_text(&o.changes) })
         };
         SheetDone { sheet: self.sheet, format: self.format, wrote, result: go().map_err(|e| format!("{e:#}")) }
@@ -904,24 +966,59 @@ impl Sheet {
             Ok((rows, trajectories))
         };
         let (rows, trajectories) = count().map_err(|e| format!("{e:#}"))?;
+        let format = if trajectories > 0 { Format::Tsm } else { Format::Parquet };
+        Ok(Sheet::with(data, dir, Src::Sql(sql), what, (rows, trajectories), format, FORMATS.to_vec(), now_ms, tz))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn with(
+        data: &Path,
+        dir: &Path,
+        src: Src,
+        what: String,
+        (rows, trajectories): (usize, usize),
+        format: Format,
+        formats: Vec<Format>,
+        now_ms: i64,
+        tz: i32,
+    ) -> Sheet {
         let mut s = Sheet {
             id: TEMP.fetch_add(1, Ordering::Relaxed),
             data: data.to_path_buf(),
-            sql,
+            src,
             what,
             rows,
             trajectories,
-            format: if trajectories > 0 { Format::Tsm } else { Format::Parquet },
+            format,
+            formats,
+            tz,
             dir: dir.to_path_buf(),
             stamp: stamp(now_ms, tz),
             stage: SheetStage::Plan,
             result: String::new(),
             counts: Default::default(),
-            counting: [false; 4],
+            counting: [false; 5],
             work: Vec::new(),
         };
         s.count();
-        Ok(s)
+        s
+    }
+
+    /// The trajectory the reader shows (06 M6-3): HTML first, or TSM or STS.
+    pub fn for_reader(data: &Path, dir: &Path, path: &Path, now_ms: i64, tz: i32) -> Sheet {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let what = format!("这一条轨迹（{name}）");
+        Sheet::with(
+            data,
+            dir,
+            Src::File(path.to_path_buf()),
+            what,
+            (1, 1),
+            Format::Html,
+            ONE_FORMATS.to_vec(),
+            now_ms,
+            tz,
+        )
     }
 
     /// The sessions a list shows (the search page's list, or what a search found).
@@ -991,8 +1088,9 @@ impl Sheet {
             self.work.push(SheetWork {
                 sheet: self.id,
                 data: self.data.clone(),
-                sql: self.sql.clone(),
+                src: self.src.clone(),
                 format: self.format,
+                tz: self.tz,
                 out: None,
             });
         }
@@ -1005,6 +1103,7 @@ impl Sheet {
             Format::Csv => ".csv",
             Format::Tsm => ".jsonl",
             Format::Sts => "-sts",
+            Format::Html => ".html",
         };
         let mut n = 1;
         loop {
@@ -1023,10 +1122,11 @@ impl Sheet {
             SheetStage::Writing => true,
             SheetStage::Done | SheetStage::Failed => !matches!(k, "enter" | "escape" | "backspace"),
             SheetStage::Plan => {
-                let i = format_index(self.format);
+                let (fs, n) = (&self.formats, self.formats.len());
+                let i = fs.iter().position(|f| *f == self.format).unwrap_or(0);
                 match k {
-                    "tab" | "right" | "l" => self.format = FORMATS[(i + 1) % FORMATS.len()],
-                    "shift+tab" | "left" | "h" => self.format = FORMATS[(i + FORMATS.len() - 1) % FORMATS.len()],
+                    "tab" | "right" | "l" => self.format = fs[(i + 1) % n],
+                    "shift+tab" | "left" | "h" => self.format = fs[(i + n - 1) % n],
                     "enter" => {
                         if !self.writable(self.format) {
                             self.result = "选出的行里没有 path 或 traj_id，只能导成 Parquet 或 CSV".into();
@@ -1037,8 +1137,9 @@ impl Sheet {
                             self.work.push(SheetWork {
                                 sheet: self.id,
                                 data: self.data.clone(),
-                                sql: self.sql.clone(),
+                                src: self.src.clone(),
                                 format: self.format,
+                                tz: self.tz,
                                 out: Some(out),
                             });
                         }
@@ -1102,7 +1203,7 @@ impl Sheet {
         SheetVm {
             what: self.what.clone(),
             size,
-            formats: FORMATS.iter().map(|f| (f.name().to_string(), *f == self.format)).collect(),
+            formats: self.formats.iter().map(|f| (f.name().to_string(), *f == self.format)).collect(),
             to,
             changes,
             redaction: format!(

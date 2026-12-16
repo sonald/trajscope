@@ -147,7 +147,7 @@ function hints(vm: Json): string {
       const a = vm.page?.ask
       if (a) return ASK_HINTS[a.stage] ?? ""
       const ask = vm.page?.llm ? " · a 问这条会话" : ""
-      return `j/k 移动 · Enter 展开或看这一步 · [ ] 回合 · n/p 值得看的地方 · 1–5 换页 · g/b/u 标注 · m 笔记${ask}`
+      return `j/k 移动 · Enter 展开或看这一步 · [ ] 回合 · n/p 值得看的地方 · 1–5 换页 · g/b/u 标注 · m 笔记${ask} · Ctrl+E 导出`
     }
     default:
       return "j/k 移动 · Enter 打开 · Esc 回主页"

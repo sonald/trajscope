@@ -57,7 +57,7 @@ fn sql(src: &str) -> String {
 }
 
 fn redacted() -> Options {
-    Options { redact: true, skip: vec![] }
+    Options { redact: true, skip: vec![], tz_offset_min: 0 }
 }
 
 #[test]
@@ -124,7 +124,7 @@ fn dry_run_lists_what_the_export_changes() {
     // Skipping one leaves that value, and only it.
     let id = o.changes.iter().find(|c| c.rule == "github_token").unwrap().id.clone();
     let out2 = dir.path().join("t2.jsonl");
-    export(&q, &s, Format::Tsm, Some(&out2), &Options { redact: true, skip: vec![id] }).unwrap();
+    export(&q, &s, Format::Tsm, Some(&out2), &Options { redact: true, skip: vec![id], tz_offset_min: 0 }).unwrap();
     let body2 = fs::read_to_string(&out2).unwrap();
     assert!(body2.contains(&token()) && !body2.contains("alice"));
 }
@@ -337,4 +337,53 @@ fn the_sheet() {
     assert_eq!(s3.stage, SheetStage::Plan);
     assert!(s3.result.contains("只能导成 Parquet 或 CSV"));
     assert!(Sheet::for_sessions(&data, &to, &[], "", START, 0).is_err());
+}
+
+/// 06 M6-3: the reader's sheet exports the one trajectory it shows, from its file (no query):
+/// HTML first, then TSM and STS; the page is checked, redacted, and has its summary.
+#[test]
+fn the_readers_sheet() {
+    use tscope_service::export::{Sheet, SheetStage, export_files};
+    let dir = tempfile::tempdir().unwrap();
+    let data = indexed(dir.path());
+    let to = dir.path().join("exports");
+    fs::create_dir(&to).unwrap();
+    let file = dir.path().join("home/.claude/projects/-home-alice-proj/0b0e0000-0000-4000-8000-0000000000ee.jsonl");
+    let mut s = Sheet::for_reader(&data, &to, &file, START, 480);
+    assert_eq!((s.format, s.trajectories), (Format::Html, 1));
+    let vm = s.vm();
+    let names: Vec<&str> = vm.formats.iter().map(|f| f.0.as_str()).collect();
+    assert_eq!(names, ["HTML", "TSM JSONL", "STS-Format"]);
+    assert!(vm.to.ends_with(".html") && !vm.what.contains("alice"), "{} {}", vm.to, vm.what);
+    run_work(&mut s);
+    let counted = s.vm().changes;
+    assert!(counted.contains("路径里的用户名") && counted.contains("邮箱"), "{counted}");
+    assert_eq!(fs::read_dir(&to).unwrap().count(), 0);
+    s.key("tab");
+    assert_eq!(s.format, Format::Tsm);
+    s.key("shift+tab");
+    let target = s.out();
+    s.key("enter");
+    run_work(&mut s);
+    assert_eq!(s.stage, SheetStage::Done, "{}", s.result);
+    let page = fs::read_to_string(&target).unwrap();
+    assert_eq!(tscope_service::html::unsafe_part(&page), None);
+    for leak in ["alice", &token(), "dave.k@corp-mail.co.uk"] {
+        assert!(!page.contains(leak), "{leak}");
+    }
+    assert_eq!(fs::read_dir(&to).unwrap().count(), 2, "the page and its summary");
+
+    // HTML takes one trajectory; a table format takes a query.
+    let two = [file.clone(), file.clone()];
+    let opts = Options { redact: true, ..Default::default() };
+    let e = export_files(&two, Format::Html, None, &opts).unwrap_err();
+    assert!(e.to_string().contains("一次只导出一条"), "{e}");
+    assert!(export_files(&two[..1], Format::Csv, None, &opts).is_err());
+    // Through a query too, when it picks exactly one.
+    let q = query(&data);
+    let out = dir.path().join("one.html");
+    let o = export(&q, &sql("| where cwd ~ \"proj\" | select path"), Format::Html, Some(&out), &opts).unwrap();
+    assert!(describe(&o, Format::Html, true).contains("没有脚本"));
+    assert!(sidecar(&out).exists());
+    assert!(export(&q, &sql("| select path"), Format::Html, None, &opts).is_err());
 }

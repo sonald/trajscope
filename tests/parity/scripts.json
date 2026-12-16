@@ -17,5 +17,6 @@
   {"name": "ask", "llm": true, "steps": [{"keys": ["j", "enter", "a"]}, {"type": "哪里出错"}, {"keys": ["enter"]}]},
   {"name": "export-sessions", "steps": [{"keys": ["s", "ctrl+e", "tab", "shift+tab", "tab", "enter"]}]},
   {"name": "export-tasks", "steps": [{"keys": ["d", "enter", "ctrl+e", "enter"]}]},
-  {"name": "export-review-cancel", "steps": [{"keys": ["r", "ctrl+e", "tab", "escape", "j"]}]}
+  {"name": "export-review-cancel", "steps": [{"keys": ["r", "ctrl+e", "tab", "escape", "j"]}]},
+  {"name": "export-reader", "steps": [{"keys": ["j", "enter", "ctrl+e", "tab", "tab", "tab", "enter"]}]}
 ]

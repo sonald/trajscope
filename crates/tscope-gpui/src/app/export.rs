@@ -39,6 +39,13 @@ impl AppView {
                 Some(r) => Sheet::for_review(&data, &dir, r, now, tz),
                 None => Err("审查队列还没出来".into()),
             },
+            Screen::Reader => match &self.reader {
+                Some(r) => {
+                    let path = std::path::PathBuf::from(&r.read(cx).nav.traj.path);
+                    Ok(Sheet::for_reader(&data, &dir, &path, now, tz))
+                }
+                None => return,
+            },
             _ => return,
         };
         match sheet {

@@ -181,7 +181,8 @@ enum Cmd {
     /// changed and writes nothing.
     Export {
         tql: String,
-        /// parquet, csv, tsm (JSONL, one trajectory a line) or sts (a folder, one file each).
+        /// parquet, csv, tsm (JSONL, one trajectory a line), sts (a folder, one file each) or html
+        /// (one trajectory as a page; the query must pick exactly one).
         #[arg(long)]
         format: String,
         /// The file (the folder, for sts) to write; must not exist yet.
@@ -196,6 +197,24 @@ enum Cmd {
         dry_run: bool,
         #[arg(long)]
         data: Option<PathBuf>,
+    },
+    /// One trajectory as a static HTML page: no scripts, nothing loaded from elsewhere. Redacted
+    /// unless --no-redact; --dry-run lists what redaction would change and writes nothing.
+    Html {
+        file: PathBuf,
+        /// The page to write; must not exist yet.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Change ids from the dry run not to make, comma-separated.
+        #[arg(long, value_delimiter = ',')]
+        skip: Vec<String>,
+        #[arg(long)]
+        no_redact: bool,
+        #[arg(long)]
+        dry_run: bool,
+        /// Show times at this UTC offset ("+08:00"); else TSCOPE_UTC_OFFSET, else UTC.
+        #[arg(long)]
+        utc_offset: Option<String>,
     },
     /// Counts over the whole index (sessions, turns, tools, tokens, cost, this week).
     Stats {
@@ -1128,7 +1147,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Cmd::Export { tql, format, out, skip, no_redact, dry_run, data } => {
             use tscope_service::export::{Format, Options, check_out, describe, export, protected_dirs};
-            let f = Format::parse(&format).context("--format 只认 parquet、csv、tsm、sts")?;
+            let f = Format::parse(&format).context("--format 只认 parquet、csv、tsm、sts、html")?;
             let data = data.or_else(tscope_service::index::default_root).context("找不到索引的目录，用 --data 指定")?;
             let out = match (out, dry_run) {
                 (_, true) => None,
@@ -1143,9 +1162,29 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let store = tscope_service::index::open_store_reader(&data)
                 .with_context(|| format!("{} 里没有能用的索引，先运行 tscope index", data.display()))?;
             let q = tscope_query::Query::open(&store)?;
-            let opts = Options { redact: !no_redact, skip };
+            let opts = Options { redact: !no_redact, skip, tz_offset_min: 0 };
             let o = export(&q, &sql, f, out.as_deref(), &opts)?;
             print!("{}", describe(&o, f, opts.redact));
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Html { file, out, skip, no_redact, dry_run, utc_offset } => {
+            use tscope_service::export::{Format, Options, check_out, describe, export_files, protected_dirs};
+            let tz = match utc_offset.or_else(|| std::env::var("TSCOPE_UTC_OFFSET").ok()) {
+                Some(o) => parse_offset(&o).with_context(|| format!("看不懂时区偏移 {o}"))?,
+                None => 0,
+            };
+            let out = match (out, dry_run) {
+                (_, true) => None,
+                (Some(o), false) => {
+                    let data = tscope_service::index::default_root().unwrap_or_default();
+                    check_out(&o, &protected_dirs(&data))?;
+                    Some(o)
+                }
+                (None, false) => anyhow::bail!("给 --out，或者先用 --dry-run 看看脱敏会换掉什么"),
+            };
+            let opts = Options { redact: !no_redact, skip, tz_offset_min: tz };
+            let o = export_files(&[file], Format::Html, out.as_deref(), &opts)?;
+            print!("{}", describe(&o, Format::Html, opts.redact));
             Ok(ExitCode::SUCCESS)
         }
         Cmd::SegCounts { paths } => {

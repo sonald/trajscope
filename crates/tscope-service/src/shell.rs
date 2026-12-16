@@ -359,6 +359,10 @@ impl Shell {
                 Some(r) => crate::export::Sheet::for_review(&self.data, &dir, r, now, tz),
                 None => Err("审查队列还没出来".into()),
             },
+            Screen::Reader => match &self.reader {
+                Some(r) => Ok(crate::export::Sheet::for_reader(&self.data, &dir, Path::new(&r.traj.path), now, tz)),
+                None => return,
+            },
             _ => return,
         };
         match sheet {
@@ -568,7 +572,7 @@ impl Shell {
             }
             return true;
         }
-        if k == "ctrl+e" && matches!(self.screen, Screen::Sessions | Screen::Tasks | Screen::Review) {
+        if k == "ctrl+e" && matches!(self.screen, Screen::Sessions | Screen::Tasks | Screen::Review | Screen::Reader) {
             self.open_export();
             return true;
         }
