@@ -20,7 +20,7 @@ export class Rpc implements Backend {
   private next = 1
   private waiting = new Map<number, { ok: (v: Json) => void; fail: (e: Error) => void }>()
 
-  constructor(bin: string, args: string[], env?: NodeJS.ProcessEnv) {
+  constructor(bin: string, args: string[], env?: Record<string, string | undefined>) {
     this.child = spawn(bin, ["serve", "--stdio", ...args], { stdio: ["pipe", "pipe", "inherit"], env: env ?? process.env })
     this.child.stdout!.setEncoding("utf8")
     this.child.stdout!.on("data", (chunk: string) => {

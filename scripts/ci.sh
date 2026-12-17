@@ -46,6 +46,8 @@ cargo test -p tscope-gpui --locked
 step "terminal app: key scripts on createTestApp against tscope serve (synthetic index)"
 if [ -d tui/node_modules ]; then
     (cd tui && npm test --silent)
+    # The terminal app as shipped: scriptc compiles a narrower TypeScript than node runs.
+    (cd tui && npm run build --silent >/dev/null)
     step "both front ends: the same key scripts end in the same state"
     scripts/parity.sh
 else
