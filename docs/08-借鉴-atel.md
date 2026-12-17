@@ -6,11 +6,14 @@
 **读了**：
 - README；
 - `atel skill` 打印的操作说明 `internal/cli/SKILL.md`，以及分析员说明 `skills/atel-analyst/SKILL.md`；
-- 数据模型 `internal/model`、事件归一 `adapters/normalize.go`、pi 记录扩展 `adapters/pi.ts` 的前 180 行；
-- 动作配对的 SQL `store/actions.go` 前 200 行、摘要里的"观察" `store/report.go`；
-- `scopes`、`outcomes` 的结构体，`cost/pricing.go` 的注释和函数签名，`store/cost.go` 里去重和零值的部分。
+- 数据模型 `internal/model`、事件归一 `adapters/normalize.go`；
+- pi 记录扩展 `adapters/pi.ts` 的前 80 行和事件挂钩列表（omp 的也看了列表）；
+- 动作配对的 SQL `store/actions.go` 前 200 行；
+- `scopes`、`outcomes` 的结构体，`cost/pricing.go` 的注释和函数签名。
 
-**没读**：测试、`attach`/`launch`、`cost` 的计价细节、Codex hook 接收端。
+**只 grep 过**：`store/report.go`（"观察"的种类）、`store/cost.go`（去重和零值）。
+
+**没读**：测试、`attach`/`launch`、计价细节、Codex hook 接收端。
 
 ## 结论
 
@@ -18,7 +21,7 @@
 `.atel/events.sqlite`，再配一套给 agent 用的只读命令行。轨迹镜是**读取端**，读 harness 自己已经写好的
 记录。这些记录本来就完整，atel 的 README 自己也说用现成的 JSONL 也能做。
 
-值得拿的只有下面几条具体想法，都不大。前两条实测有缺口。
+值得拿的只有下面几条具体想法。前两条实测有缺口。
 
 ## 1. 它是什么，和轨迹镜差在哪
 
@@ -49,20 +52,28 @@
 - **金额不让模型算**：分析员说明要求 agent 照抄工具给的金额，不自己算。
 
 **轨迹镜现在**：
-- **token 已经做得不比它差**：
+- **token 大体做好了**：
   - 四类 token 分开（`tscope-model` `Usage`）；
   - Codex 的缓存从 input 里扣掉（`adapters/codex.rs:563`）；
   - Claude Code 按 `message.id` 去重；
   - advisor 的 token 单独记（`SideUsage`）。
+- **差一处：缓存写没分档。**
+  - 本机记录的 `usage.cache_creation` 按 5 分钟和 1 小时拆开了：`ephemeral_1h_input_tokens`
+    非零 28,768 处，`ephemeral_5m_input_tokens` 非零 17,916 处，两种都常见。
+  - Anthropic 对这两档的缓存写收费不同（1 小时档更贵）。
+  - 我们只读了总数 `cache_creation_input_tokens`（`adapters/claude_code.rs:654`）。
+  - atel 的做法是不知道档位的缓存写不计价。
 - **但花费只用 harness 自己记的数**：TQL 的 `cost` 就是 `cost_usd`。
   - Claude Code 只有 `cost-state` 记录带花费；
   - Codex 恒为空；
   - pi 自己记。
 - **实测**（本机会话的临时副本，只看计数，用完删掉）：41 个主会话里 17 个有花费，24 个没有。
   统计页现在写"N 个会话没记花费"。
-- `analysis::llm` 里那张 `anthropic_price` 小表只用来估 LLM 功能自己的花费，不用于会话。
+- `analysis::llm` 里那张 `anthropic_price` 小表只用于 LLM 功能自己的预估，加上 `tscope llm use` 的价格设置；
+  会话不用它（查过调用处）。
 
 **建议**：
+- `Usage` 的缓存写分成 5 分钟、1 小时两档，要升 PARSER_VERSION。
 - 加一列 `cost_est`：按价目表从 token 算。`cost` 保持"harness 记的"不变，两列不混。
 - 价目表放 `<config>/pricing.toml`：
   - 内置一份，带日期；
@@ -70,8 +81,9 @@
 - 算不了的单独计数，统计页写"估了 N 个，M 个没价目"。
 - 概览里估出来的花费标"估"。
 - MCP 说明里加一句：金额从工具抄，不要自己算。
+- 有记录花费的 17 个会话正好拿来对账：`cost_est` 和 `cost` 差多少。
 
-工作量 S–M。主要成本是维护价目表，见 §4 问题 10。
+工作量 M：模型改动、重建索引、价目表。价目表要一直维护，见 §4 问题 10。
 
 ### 2.2 `tool_calls` 加 `command` 列：数"反复出现的命令"（对照 01 §2 开发者"反馈给 CLAUDE.md"）
 
@@ -87,7 +99,8 @@
 **轨迹镜现在**：
 - 能答一半：`tool_calls | where is_error | group tool` 能看哪个工具失败多。
   实测：Bash 失败 191 次，远多于其他工具。
-- 但 **`tool_calls` 视图没有 `command` 列**：`ToolCall.command` 在模型里有，没进 DuckDB 视图。
+- 但**哪个视图都没有命令文字**：`ToolCall.command` 在模型里有，写索引时只用来判断"是不是跑测试"和字形
+  （`store/rows.rs:302`、`:375`），没进 DuckDB 视图。
   - `where command ~ "python3 -c"` 报"没有 command 这一列"；
   - 全文搜索能找到（19 个会话、486 处），但不分字段：回复、工具输出里提到的也算进去；
   - 也没法按命令分组计数。
@@ -107,7 +120,8 @@
 - **分析员说明**：要求先定边界、只读边界内的东西，并且不把自己这份分析算成新产出。
 
 **轨迹镜现在**：
-- **索引会在分析过程中变**：`Mcp::fresh()` 每次调用都检查，索引变了就重载。桌面版打开时会跑索引任务，
+- **索引会在分析过程中变**：每次 TQL 查询前（`mcp.rs:267`）和加完标注后（`:583`），`Mcp::fresh()` 都会检查，
+  索引变了就重载。桌面版打开时会跑索引任务，
   所以一次多步分析可能前后看到的不是同一份数据。
 - **分析会话本身也会进索引**：用 MCP 做分析的 Claude Code 会话也在 `~/.claude/projects` 里，
   下次索引就进来了。
@@ -136,8 +150,15 @@
 - **"未知"和"假"分开**：atel 反复强调，没记录退出码就是未知，`tool_error: false` 不等于退出码是 0，
   也不从输出文字里解析退出码。我们的 `ToolResult.exit_code` 注释写着"harness 记的**或输出里写的**"。
   Claude Code 只能这样拿到退出码，这样做没错，但来源没区分。以后要细分时，可以加一位标出来源。
-- **用户拒绝的调用**：atel 单独有 `denied` 状态。我们的 Claude Code 适配器把拒绝当成 `is_error`，
-  也就是算失败。本机 156 个文件里只有 1 次拒绝，先不动。
+- **被拒绝的调用**：atel 单独有 `denied` 状态。
+  - 我们的 Claude Code 适配器只看 `tool_result.is_error`（`claude_code.rs:553`），没有单独的拒绝状态。
+    从代码看，拒绝会算成失败（没在真实记录上逐条核对）。
+  - 按固定文字在本机记录里粗数：
+    - "doesn't want to proceed"（用户拒绝）4 处；
+    - "Permission for this action was denied"（自动模式拦下）11 处；
+    - "blocked by the permission" 7 处。
+  - 这些数里可能混着引用这些文字的地方，只能说是几十处以内，所以先不动。
+  - 要做的话：加一个"被拒绝"状态，字形上和 `!` 分开。
 - **观察项**：摘要里的"观察"（重试、工具报错、缺开始、缺结束、父代理冲突）每类最多带 5 条证据引用，
   明说"不是结论"。这和我们 M5-2 检测器"说看到了什么，不下结论"是同一个思路，不用改。
 
