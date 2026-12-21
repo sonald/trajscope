@@ -76,8 +76,8 @@ class Grid:
         return ''.join(rows)
 
 
-def build():
-    g = Grid()
+def head(g, page='对话', focus_turn=2, marks=(), legend=True):
+    """Rows 0-5: where you are, the pages, the one-row strip."""
     # row 0: where am I + pages
     c = g.put(0, 1, '‹ 主页', 'faint')
     c = g.put(0, c + 3, 'shop-api', 'faint')
@@ -85,7 +85,7 @@ def build():
     g.put(0, c + 2, 'Claude Code · 12月12日 18:02–19:01', 'faint')
     x = COLS - 30
     for t in ['概览', '对话', '改动', '原文']:
-        if t == '对话':
+        if t == page:
             g.put(0, x, f' {t} ', 'ink', 'sel', bold=True)
         else:
             g.put(0, x, f' {t} ', 'muted')
@@ -102,7 +102,7 @@ def build():
         pos.append((x, w))
         x += w + (gap if i == 1 else 1)
     for (px, w), t in zip(pos, TURNS):
-        focus = t['n'] == 2
+        focus = t['n'] == focus_turn or focus_turn is None
         lab = f'{t["n"]} {t["prompt"]}'
         g.put(2, px, fit(lab, min(w, 60) - 1), 'ink' if focus else 'faint', bold=focus)
         tk = lambda ta: px + int((ta - t['start']) * k)
@@ -124,13 +124,23 @@ def build():
     g.put(3, gx, '离开 35 分', 'faint')
     g.put(4, pos[0][0], hm(TURNS[0]['start']), 'faint')
     g.put(4, pos[2][0], hm(TURNS[2]['start']), 'faint')
-    legend = [('▆', 'model', '模型在想'), ('▆', 'tool', '跑工具'), ('▞', 'tool', '子代理'), ('▆', 'bad', '没通过')]
+    legend_items = [('▆', 'model', '模型在想'), ('▆', 'tool', '跑工具'), ('▞', 'tool', '子代理'), ('▆', 'bad', '没通过')]
     c = COLS - 46
-    for ch, col, name in legend:
+    for ch, col, name in (legend_items if legend else []):
         c = g.put(4, c, ch, col)
         c = g.put(4, c + 1, name, 'faint') + 2
+    # marks: what this page points at (edits to one file, the record you are on), ink ▲ under the track
+    for ta in marks:
+        for (px, w), t in zip(pos, TURNS):
+            if t['start'] <= ta <= t['end']:
+                g.put(4, px + int((ta - t['start']) * k), '▲', 'ink')
     g.put(5, 0, '─' * COLS, 'line')
 
+
+
+def build():
+    g = Grid()
+    head(g)
     # panes
     L, Cw = 40, 98
     cx = L + 3
@@ -269,15 +279,17 @@ def build():
     return g
 
 
-if __name__ == '__main__':
-    out = sys.argv[1] if len(sys.argv) > 1 else '/tmp/tsr/mock'
-    g = build()
-    doc = f'''<!doctype html><html><head><meta charset="utf-8"><style>
+def doc(g):
+    return f'''<!doctype html><html><head><meta charset="utf-8"><style>
 body{{margin:0;background:{TERM_BG};width:1920px;height:1003px;overflow:hidden}}
 .wrap{{padding:3px 0 0 3px}}
 .r{{display:flex;height:20px;line-height:20px;font-family:'Source Han Mono SC',monospace;font-size:16px;white-space:pre}}
 .r span{{display:inline-block;text-align:left;overflow:visible}}
 </style></head><body><div class="wrap">{g.html()}</div></body></html>'''
+
+
+if __name__ == '__main__':
+    out = sys.argv[1] if len(sys.argv) > 1 else '/tmp/tsr/mock'
     with open(os.path.join(out, 'tui-convo.html'), 'w', encoding='utf-8') as f:
-        f.write(doc)
+        f.write(doc(build()))
     print('ok')

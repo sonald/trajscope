@@ -58,7 +58,11 @@ def rounds(turn):
 
 
 def strip(W, C, theme='light', turns=(), highlights=(), focus_turn=None, bg_tasks=(), left_pad=24,
-          legend=True, ids=False):
+          legend=True, ids=False, marks=(), focus_all=False, abandoned=(), live=False, tick_fmt=None, bracket=None):
+    """abandoned: turn numbers on a route the session did not go on with (drawn grey, hatched);
+    live: the file is still being written (a breathing dot after the last round);
+    tick_fmt: f(turn) -> axis text, for sessions without clock times (drawn on a step axis);
+    bracket: (t_a, t_b, label) an ink bracket over the track, e.g. the subagent you are inside."""
     P = CHART[theme]
     x0, x1 = left_pad, W - 24
     gaps = sum(1 for a, b in zip(turns, turns[1:]) if b['start'] - a['end'] > 300)
@@ -100,12 +104,14 @@ def strip(W, C, theme='light', turns=(), highlights=(), focus_turn=None, bg_task
     label_right = x1
     for (px, w), t in zip(pos, turns):
         focus = t['n'] == focus_turn
-        dim = focus_turn is not None and not focus
+        dim = focus_turn is not None and not focus and not focus_all
         # turn label: number always if there is room, title where it fits
         room = min(w, label_right - px)
         if room >= 18:
             title = f'&nbsp; {e(t["prompt"])}' if room >= 110 else ''
             tag = '&nbsp; <span style="color:%s">你纠正</span>' % C['bad'] if t.get('corrected') and room >= 80 else ''
+            if t.get('tag') and room >= 80:
+                tag = '&nbsp; <span style="color:%s">%s</span>' % (C['muted'], t['tag'])
             p.append(f'<div class="ell lab" data-n="{t["n"]}" style="position:absolute;left:{px}px;top:{y_lab}px;max-width:{room:.0f}px;'
                      f'font-size:13px;line-height:20px;color:{C["ink"] if focus else C["muted"]};{"font-weight:600" if focus else ""}">'
                      f'<span class="badge" style="display:inline-block;min-width:18px;height:18px;line-height:18px;border-radius:9px;text-align:center;'
@@ -115,11 +121,14 @@ def strip(W, C, theme='light', turns=(), highlights=(), focus_turn=None, bg_task
         for (rs, re_, summary, verify, parts) in rounds(t):
             L = (rs - t['start']) * k + px
             Wd = max((re_ - rs) * k - 2, 2)
+            outside = bracket is not None and (re_ <= bracket[0] or rs >= bracket[1])
             p.append(f'<div class="round" style="position:absolute;left:{L:.1f}px;width:{Wd:.1f}px;top:{y_trk}px;height:{h_trk}px;'
-                     f'border-radius:4px;overflow:hidden;display:flex;{"opacity:.32" if dim else ""}">')
+                     f'border-radius:4px;overflow:hidden;display:flex;{"opacity:.32" if dim or outside else ""}">')
             for kind, a, b in parts:
                 col = {'model': P['model'], 'tool': P['tool'], 'bad': P['bad'], 'sub': P['tool']}[kind]
                 bgc = (f'repeating-linear-gradient(135deg,{col} 0 3px,{C["bg"]} 3px 5px)' if kind == 'sub' else col)
+                if t['n'] in abandoned:
+                    bgc = f'repeating-linear-gradient(135deg,{C["line2"]} 0 2px,{C["bg"]} 2px 5px)'
                 p.append(f'<div class="seg" data-a="{a - T0:.0f}" data-b="{b - T0:.0f}" data-kind="{kind}" '
                          f'style="flex:none;width:{(b - a) / (re_ - rs) * 100:.2f}%;height:100%;background:{bgc}"></div>')
             p.append('</div>')
@@ -127,11 +136,27 @@ def strip(W, C, theme='light', turns=(), highlights=(), focus_turn=None, bg_task
                 xm = (re_ - t['start']) * k + px - 6
                 p.append(f'<div class="fail" data-a="{re_ - T0:.0f}" style="position:absolute;left:{xm - 7:.0f}px;top:{y_trk - 16}px;'
                          f'width:14px;height:14px;line-height:14px;text-align:center;font-size:12px;font-weight:700;color:{P["bad"]};{"opacity:.5" if dim else ""}">✗</div>')
+    if live:
+        lx = pos[-1][0] + pos[-1][1] + 4
+        p.append(f'<div class="live" style="position:absolute;left:{lx - 4:.0f}px;top:{y_trk + 1}px;width:12px;height:12px;border-radius:50%;'
+                 f'background:{P["model"]};box-shadow:0 0 0 5px {P["model"]}33"></div>')
+    if bracket:
+        ba, bb, blab = bracket
+        xa, xb = tx(ba), tx(bb)
+        p.append(f'<div style="position:absolute;left:{xa:.0f}px;width:{xb - xa:.0f}px;top:{y_trk - 6}px;height:{h_trk + 12}px;'
+                 f'border:2px solid {C["ink"]};border-radius:6px" title="{e(blab)}"></div>')
     # background tasks: thin line under the track
     for (a, b, name) in bg_tasks:
         xa, xb = tx(a), tx(b)
         p.append(f'<div class="bg" title="{e(name)}" style="position:absolute;left:{xa:.0f}px;width:{xb - xa:.0f}px;top:{y_bg}px;height:3px;'
                  f'border-radius:2px;background:{P["bgtask"]}"></div>')
+    # marks: what this page points at (e.g. the edits to one file), ink ticks under the track
+    for (ta, label) in marks:
+        xm = tx(ta)
+        if xm is None:
+            continue
+        p.append(f'<div title="{e(label)}" style="position:absolute;left:{xm - 1:.0f}px;top:{y_trk + h_trk + 2}px;width:3px;height:9px;'
+                 f'border-radius:1px;background:{C["ink"]}"></div>')
     # gaps: cut, with a break mark and the time away
     for i, t in enumerate(turns[:-1]):
         nxt = turns[i + 1]
@@ -147,7 +172,7 @@ def strip(W, C, theme='light', turns=(), highlights=(), focus_turn=None, bg_task
     for (px, w), t in zip(pos, turns):
         if px - last > 64 and px < legend_left - 60:
             last = px
-            p.append(f'<div style="position:absolute;left:{px}px;top:{y_ax}px;font-size:13px;color:{C["faint"]}">{hm(t["start"])}</div>')
+            p.append(f'<div style="position:absolute;left:{px}px;top:{y_ax}px;font-size:13px;color:{C["faint"]}">{tick_fmt(t) if tick_fmt else hm(t["start"])}</div>')
     if not legend:
         p.append(f'<div style="position:absolute;right:24px;top:{y_ax}px;font-size:13px;color:{C["faint"]}">{hm(turns[-1]["end"])}</div>')
     return (f'<div class="strip" style="position:relative;height:{H}px;border-bottom:1px solid {C["line"]};margin-top:6px">'

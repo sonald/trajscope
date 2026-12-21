@@ -121,3 +121,55 @@ DIFF_BEFORE = [  # step 9: the edit just before the failing test
 
 # Background tasks (run_in_background): the only thing that runs alongside the main line.
 BG_TASKS = [(at(18, 10, 0), at(18, 13, 30), 'cargo build --release（后台）')]
+
+# ---- 改动页: src/config/mod.rs, edited four times in this session ----
+FILE_EDITS = [  # (turn, step, time, kind, +, -, what came after)
+    (2, 9, at(18, 7, 58), '改', 22, 41, ('✗', 'cargo test -p config · 1 项失败')),
+    (2, 17, at(18, 10, 40), '改', 9, 6, (None, '没有马上验证')),
+    (2, 24, at(18, 13, 20), '改', 6, 12, ('✗', 'cargo test · 编译不过')),
+    (3, 3, at(18, 56, 0), '改', 4, 4, ('✓', 'cargo test · 通过')),
+]
+# net change of the session to mod.rs, side by side: (old_no, old, new_no, new, kind) kind: same/del/add/chg
+MOD_NET = [
+    (1, 'use std::{env, fs, path::Path};', 1, 'use std::{env, path::Path};', 'chg'),
+    (2, '', 2, '', 'same'),
+    (3, 'use crate::error::{Error, Result};', 3, 'use crate::error::{Error, Result};', 'same'),
+    (None, '', 4, 'mod layers;', 'add'),
+    (None, '', 5, 'pub use layers::{Layer, Source};', 'add'),
+    (4, '', 6, '', 'same'),
+    (5, '#[derive(Debug, Clone, Deserialize)]', 7, '#[derive(Debug, Clone, Default, Deserialize)]', 'chg'),
+    (6, 'pub struct Config {', 8, 'pub struct Config {', 'same'),
+    (7, '    pub port: u16,', 9, '    pub port: u16,', 'same'),
+    (8, '    pub db_url: String,', 10, '    pub db_url: String,', 'same'),
+    (9, '    pub log_level: String,', 11, '    pub log_level: String,', 'same'),
+    (10, '}', 12, '}', 'same'),
+    (11, '', 13, '', 'same'),
+    (12, 'pub fn load(path: &Path) -> Result<Config> {', 14, 'pub fn load(path: &Path) -> Result<Config> {', 'same'),
+    (13, '    let text = fs::read_to_string(path)?;', 15, '    let mut cfg = layers::defaults();', 'chg'),
+    (14, '    let mut cfg: Config = toml::from_str(&text)?;', 16, '    layers::apply_file(&mut cfg, path)?;', 'chg'),
+    (15, '    if let Ok(p) = env::var("APP_PORT") {', 17, '    layers::apply_env(&mut cfg, env::vars(), "SHOP_")?;', 'chg'),
+    (16, '        cfg.port = p.parse().map_err(Error::Port)?;', None, '', 'del'),
+    (17, '    }', None, '', 'del'),
+    (18, '    if let Ok(u) = env::var("APP_DB_URL") {', None, '', 'del'),
+    (19, '        cfg.db_url = u;', None, '', 'del'),
+    (20, '    }', None, '', 'del'),
+    (21, '    cfg.validate()?;', 18, '    cfg.validate()?;', 'same'),
+    (22, '    Ok(cfg)', 19, '    Ok(cfg)', 'same'),
+    (23, '}', 20, '}', 'same'),
+]
+
+# ---- 原文页: the records around line 214 ----
+RAW_LINES = [  # (line, kind, time, summary, bytes)
+    (208, 'model', '18:08:46', '调用 Bash · cargo build', 412),
+    (209, 'tool', '18:08:46', '结果 · Finished dev profile in 15.8s', 690),
+    (210, 'model', '18:08:49', '思考 · 182 字', 1204),
+    (211, 'model', '18:08:50', '调用 Bash · cargo test -p config', 431),
+    (212, 'meta', '18:08:50', '进度 · bash_progress', 220),
+    (213, 'meta', '18:09:01', '进度 · bash_progress', 221),
+    (214, 'fail', '18:09:04', '结果 · 退出码 101 · test result: FAILED', 2310),
+    (215, 'model', '18:09:05', '调用 Read · tests/config.rs', 398),
+    (216, 'tool', '18:09:05', '结果 · 64 行', 3120),
+    (217, 'model', '18:09:09', '文字 · 有一项失败：file_overrides_default…', 980),
+    (218, 'model', '18:09:12', '调用 Edit · src/config/layers.rs', 1655),
+    (219, 'tool', '18:09:12', '结果 · 已修改', 512),
+]
