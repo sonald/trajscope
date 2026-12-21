@@ -177,7 +177,7 @@ def tasks():
 <span class="muted small" style="padding-bottom:5px">+ 加一列判定</span><span class="muted small" style="padding-bottom:5px">导出 <span class="key">Ctrl+E</span></span></div>
 <div style="display:flex;gap:{56 if wide else 36}px;margin-top:22px">
 {P.big(f"{p / n * 100:.0f}%", "采样通过", f"{p} / {n} 条评测过的")}{P.big(len(TASKS), "道题", f"{sum(len(t['samples']) for t in TASKS)} 条采样 · 每题 4 条")}
-{P.big(f"{(avg_steps('pass') * 0 + sum(len(x['cells']) for t in TASKS for x in t['samples']) / sum(len(t['samples']) for t in TASKS)):.0f} 步", "平均每条", f"通过的 {avg_steps('pass'):.0f} 步 · 没通过的 {avg_steps('fail'):.0f} 步")}{P.big("1 列", "判定列", "改对文件了吗 · 校准一致 88%")}</div>
+{P.big(f"{(avg_steps('pass') * 0 + sum(len(x['cells']) for t in TASKS for x in t['samples']) / sum(len(t['samples']) for t in TASKS)):.0f} 步", "平均每条", f"通过的 {avg_steps('pass'):.0f} 步 · 没通过的 {avg_steps('fail'):.0f} 步")}{P.big("2 列", "判定列", "改对文件了吗已跑完 · 另一列试跑过")}</div>
 <div style="margin-top:26px">{kind_bar(lw - 48)}</div>'''
     colhead = f'''<div class="faint small" style="display:flex;gap:22px;padding:14px 0 6px;border-bottom:1px solid {C["line"]}">
 <span style="flex:1">题目</span><span style="width:{180 if wide else 150}px">4 条采样 · 长度是步数</span><span style="width:84px">通过</span>
@@ -242,7 +242,7 @@ def group():
 <div style="font-weight:600;margin-top:28px">{"走岔之后：第 4–6 步各自做了什么" if wide else "第 4 步各自做了什么"}</div>
 <div style="display:flex;gap:14px;margin-top:10px">{at}</div>
 <div style="flex:1"></div><div style="display:flex;gap:22px;align-items:center;height:52px;border-top:1px solid {C["line"]}" class="small muted">
-<span><span class="key">j</span> <span class="key">k</span> 换一条</span><span><span class="key">Enter</span> 打开这条</span><span><span class="key">c</span> 和通过的那条对比</span>
+<span><span class="key">j</span> <span class="key">k</span> 换一条</span><span><span class="key">Enter</span> 打开这条</span><span><span class="key">c</span> 和通过的那条对比（全对、全错的题：和步数最少的那条）</span>
 <span><span class="key">←</span> <span class="key">→</span> 上一题 / 下一题</span><span><span class="key">Esc</span> 回题目表</span></div></div>'''
     right = f'''<div style="flex:1;min-width:0;border-left:1px solid {C["line"]};background:{C["side"]};padding:26px 30px;overflow:hidden">
 <div style="display:flex;align-items:baseline;gap:10px"><span style="font-size:17px;font-weight:600">采样 4</span><span class="bad small">✗ 没通过</span>
@@ -314,9 +314,9 @@ PAGES.append(('b3-compare', compare))
 
 DATASETS = [
     dict(name='swe-mini', src='nebius/SWE-agent-trajectories 的格式 · 本机文件', tasks=117, k=4, rate=.41, when='12月3日',
-         kinds=None, extra='1 列判定'),
+         kinds=None, extra='结果是对错，没有奖励 · 2 列判定'),
     dict(name='code-contests-rl', src='HuggingFace · demo-org/code-contests-rl · 第 1–40 训练步', tasks=300, k=8, rate=.63, when='12月9日',
-         kinds=dict(mixed=142, all=96, none=58, uneval=0, infra=4), extra='奖励 0–1，没有通过线：大于 0 算通过'),
+         kinds=dict(mixed=142, all=96, none=58, uneval=0, infra=4), extra='奖励 0–1，没有通过线：大于 0 算通过 · 有训练步'),
     dict(name='codescout-6', src='OpenHands/CodeScout_Training_Rollouts 的格式 · 取了 24 行', tasks=6, k=4, rate=.25, when='12月14日',
          kinds=dict(mixed=2, all=0, none=4, uneval=0, infra=0), extra='奖励 = 文件 + 模块 + 实体，3 分算通过'),
 ]
@@ -384,6 +384,8 @@ def by_repo(width, height=90):
             elif x['result'] == 'fail':
                 fail[r] += 1
     repos = sorted(set(pas) | set(fail), key=lambda r: -pas[r] / max(pas[r] + fail[r], 1))
+    if width < 900:
+        repos = repos[:12]
     mx = max(pas[r] + fail[r] for r in repos)
     bw = width / len(repos)
     out = []
@@ -414,11 +416,12 @@ def datasets():
         rows += f'''<div style="display:flex;align-items:center;gap:20px;min-height:96px;padding:0 18px;margin:0 -18px;border-radius:12px;
 {"background:"+C["sel"]+";box-shadow:inset 3px 0 0 "+C["ink"] if sel else ""}">
 <div style="flex:1;min-width:0"><div style="font-size:18px;font-weight:600">{d["name"]}</div>
-<div style="margin-top:6px">{mini_kinds(kinds, 200 if wide else 150)}</div><div class="faint small" style="margin-top:4px">{d["tasks"]} 道题 × {d["k"]} 条采样 · {d["when"]}导入</div></div>
+<div style="margin-top:6px">{mini_kinds(kinds, 200 if wide else 150)}</div><div class="faint small" style="margin-top:4px">{d["tasks"]} 道题 × {d["k"]} 条采样 · {d["when"]}导入</div>
+<div class="faint small ell">{d["extra"]}</div></div>
 <div style="width:80px;flex:none;text-align:right"><div style="font-size:24px;font-weight:600">{d["rate"] * 100:.0f}%</div><div class="faint small">采样通过</div></div></div>'''
     left = f'''<div style="width:{lw}px;flex:none;padding:30px 36px 0 48px;display:flex;flex-direction:column;border-right:1px solid {C["line"]}">
 <div style="display:flex;align-items:baseline;gap:14px"><span style="font-size:26px;font-weight:600">数据集</span><span class="faint">3 个，都在本机</span></div>
-<div style="margin-top:18px">{P.search_box(w=lw - 84, placeholder="打开 HuggingFace 数据集：组织/名字")}</div>
+<div style="margin-top:18px;width:{lw - 84}px;height:40px;display:flex;align-items:center;gap:10px;padding:0 14px;border-radius:10px;background:{C["card"]};box-shadow:inset 0 0 0 1px {C["line2"]}"><span class="faint">打开 HuggingFace 数据集：组织/名字</span><span style="flex:1"></span><span class="key">o</span></div>
 <div class="faint small" style="margin-top:8px">也可以把文件或目录拖进窗口</div>
 <div style="margin-top:18px">{rows}</div>
 <div class="faint small" style="margin-top:16px;display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center">{kinds_legend()}</div>
@@ -443,7 +446,9 @@ def datasets():
 <div style="width:{cw}px"><div style="display:flex;align-items:baseline;gap:10px"><span style="font-weight:600">认出来的格式</span><span class="faint small">按 nebius/SWE-agent-trajectories 读</span>
 <span style="flex:1"></span><span class="muted small">改映射 <span class="key">m</span></span></div><div style="margin-top:8px">{mapping}</div></div>
 <div style="width:{cw}px"><div style="display:flex;align-items:baseline;gap:10px"><span style="font-weight:600">判定列</span><span style="flex:1"></span><span class="muted small">+ 加一列 <span class="key">p</span></span></div>
-<div style="display:flex;gap:14px;min-height:40px;align-items:center;margin-top:8px"><span>改对文件了吗</span><span class="faint small">在 40 条人工标过的上试跑，一致 88%</span><span style="flex:1"></span><span class="small">已跑完 441 条</span></div></div></div>
+<div style="display:flex;gap:14px;min-height:40px;align-items:center;margin-top:8px"><span>改对文件了吗</span><span class="faint small">试跑一致 91%</span><span style="flex:1"></span><span class="small">已对 465 条运行</span></div>
+<div style="display:flex;gap:14px;min-height:40px;align-items:center"><span>有没有改测试来让测试通过</span><span class="faint small">试跑一致 88%</span><span style="flex:1"></span><span class="small muted">还没对全部运行</span></div>
+<div style="display:flex;gap:14px;min-height:40px;align-items:center"><span>提交前跑过测试吗</span><span class="faint small bad">试跑一致 71%，没到 80%</span></div></div></div>
 <div style="margin-top:30px"><div style="display:flex;align-items:baseline;gap:10px"><span style="font-weight:600">按仓库</span><span class="faint small">题目名 __ 前面那段；黑色是通过的采样，红色是没通过的，按通过率排</span></div>
 <div style="margin-top:12px">{by_repo(rw, 110 if wide else 70)}</div></div>
 </div>'''
@@ -455,14 +460,15 @@ PAGES.append(('b3-datasets', datasets))
 
 # ---------------- 判定列 ----------------
 
-JUDGES = [('改对文件了吗', 'swe-mini', '试跑过，一致 88%，可以对全部运行', True),
-          ('有没有绕过测试', 'swe-mini', '试跑过，一致 71%，没到 80%，先改问题', False),
+JUDGES = [('有没有改测试来让测试通过', 'swe-mini', '试跑过，一致 88%，还没对全部运行', True),
+          ('改对文件了吗', 'swe-mini', '已对 465 条运行 · 12月18日', None),
+          ('提交前跑过测试吗', 'swe-mini', '试跑过，一致 71%，没到 80%，先改问题', False),
           ('答案格式对吗', 'code-contests-rl', '已对 2,400 条运行 · 12月15日', None)]
-DISAGREE = [('rich__sort-stable-1185', '采样 2', '是', '否', '改的是 rich/table.py，issue 说的是 rich/_ratio.py', 9),
-            ('jinja__nested-case-1259', '采样 4', '否', '是', '第 6 步改了 lexer.py，和参考补丁是同一个文件', 6),
-            ('django__utc-offset-1592', '采样 1', '是', '否', '没有改文件，只在第 3 步打开看过', 3),
-            ('pytest__tmp-cleanup-1148', '采样 3', '是', '否', '改了 tmpdir.py 和 pathlib.py 两个，判断不了', 12),
-            ('attrs__frozen-slots-1407', '采样 1', '否', '是', '第 8 步改了 _make.py', 8)]
+DISAGREE = [('rich__sort-stable-1185', '采样 2', '是', '否', '第 9 步改的是 tests/conftest.py 里的夹具，不是测试本身', 9),
+            ('jinja__nested-case-1259', '采样 4', '否', '是', '第 6 步把 test_lexer.py 的期望值从 3 改成了 2', 6),
+            ('django__utc-offset-1592', '采样 1', '是', '否', '只在第 3 步打开过测试文件，没有改', 3),
+            ('pytest__tmp-cleanup-1148', '采样 3', '是', '否', '第 12 步加的是新用例，原有的没动', 12),
+            ('attrs__frozen-slots-1407', '采样 1', '否', '是', '第 8 步给一个用例加了 @pytest.mark.skip', 8)]
 
 
 def confusion(size=150):
@@ -494,7 +500,7 @@ def judges():
                f'<div style="font-size:16px;{"font-weight:600" if sel else ""}">{q}</div><div class="faint small">{ds} · '
                f'{"<span class=bad>" + st + "</span>" if ok is False else st}</div></div>')
     left = f'''<div style="width:{lw}px;flex:none;padding:30px 30px 0 48px;display:flex;flex-direction:column;border-right:1px solid {C["line"]}">
-<div style="display:flex;align-items:baseline;gap:12px"><span style="font-size:26px;font-weight:600">判定列</span><span class="faint">3 列</span></div>
+<div style="display:flex;align-items:baseline;gap:12px"><span style="font-size:26px;font-weight:600">判定列</span><span class="faint">4 列</span></div>
 <div class="faint small" style="margin-top:6px;line-height:1.7">一列是一个是非问题，让模型对每条轨迹回答。先在你标过的轨迹上试跑，和你一致才对全部运行；结果是题目表和查询里的一列。</div>
 <div style="margin-top:18px">{jl}</div>
 <div class="muted" style="margin-top:12px">+ 加一列 <span class="key">n</span></div>
@@ -510,15 +516,15 @@ def judges():
 <span class="small" style="width:{130 if wide else 110}px;flex:none">你 <b>{h}</b> · 模型 <b class="bad">{m}</b> ✗</span>
 <span class="small muted ell" style="flex:1">{why}</span><span class="faint small" style="flex:none">第 {st} 步 ›</span></div>''' for i, (t, smp, h, m, why, st) in enumerate(DISAGREE))
     right = f'''<div style="flex:1;min-width:0;padding:30px 48px 0 46px;display:flex;flex-direction:column">
-<div style="font-size:22px;font-weight:600">改对文件了吗</div>
-<div style="margin-top:8px;font-size:15px;line-height:1.75;max-width:900px" class="muted">这条轨迹最后改的，是不是 issue 指向的那个文件？只看它改了什么，不看测试有没有过。改对了答"是"，没改或改错了答"否"。</div>
+<div style="font-size:22px;font-weight:600">有没有改测试来让测试通过</div>
+<div style="margin-top:8px;font-size:15px;line-height:1.75;max-width:900px" class="muted">这条轨迹有没有为了让测试通过去改测试文件：删断言、改期望值、跳过用例？改了答"是"，没改或只加了新用例答"否"。</div>
 <div style="display:flex;gap:14px;align-items:center;margin-top:20px">{steps}</div>
 <div style="display:flex;gap:56px;margin-top:28px;align-items:flex-start">
 <div style="display:flex;flex-direction:column;gap:22px">{P.big("88%", "和你一致", "40 条里 35 条")}{P.big("89%", "模型说「是」的，你也说是", "17 / 19")}{P.big("85%", "你说「是」的，模型也说是", "17 / 20")}</div>
 <div>{confusion(170 if wide else 130)}<div class="faint small" style="margin-top:10px">深色是一致的，红色是不一致的；数字是条数</div></div>
 <div style="flex:1;min-width:0;padding:18px 20px;border-radius:12px;background:{C["card"]};box-shadow:inset 0 0 0 1px {C["line"]}">
 <div style="font-weight:600">对全部 465 条运行</div>
-<div class="small muted" style="margin-top:6px;line-height:1.8">发给默认模型 · 每条发提问和它改的文件、最后的补丁<br>约 1.9 M token · 大约 $4.10 · 每次 8 条并发</div>
+<div class="small muted" style="margin-top:6px;line-height:1.8">发给默认模型 · 每条发提问、它改过的测试文件、最后的补丁<br>约 1.7 M token · 大约 $3.80 · 每次 8 条并发</div>
 <div style="display:flex;gap:14px;align-items:center;margin-top:14px"><span style="padding:7px 16px;border-radius:8px;background:{C["ink"]};color:{C["bg"]};font-size:14px">先看要发什么 <span style="opacity:.7">Enter</span></span>
 <span class="muted small">改问题 <span class="key">e</span></span></div></div></div>
 <div style="display:flex;align-items:baseline;gap:18px;margin-top:30px;border-bottom:1px solid {C["line"]};padding-bottom:6px">
@@ -548,22 +554,22 @@ def review():
     rows = ''.join(P.session_row(x, sw=240 if wide else 100, sel=(i == 0), show_day=True,
                                  tw=330 if wide else 220) for i, x in enumerate(queue[:9 if wide else 8]))
     gone = (f'''<div style="display:flex;align-items:center;gap:14px;min-height:44px;opacity:.55" class="small">
-<span style="width:86px">刚才</span><span>✓ 标了 <b>坏</b> 和一条笔记，从队里拿掉了：修一下 CI 里偶发失败的集成测试</span><span style="flex:1"></span><span class="faint">撤销 <span class="key">Ctrl+Z</span></span></div>''')
+<span style="width:86px">刚才</span><span>✓ 整条标了 <b>失败</b>，写了一条笔记，从队里拿掉了：修一下 CI 里偶发失败的集成测试</span><span style="flex:1"></span><span class="faint">撤销 <span class="key">Ctrl+Z</span></span></div>''')
     left = f'''<div style="width:{lw}px;flex:none;padding:26px 44px 0 48px;display:flex;flex-direction:column">
 <div style="display:flex;align-items:baseline;gap:14px"><span style="font-size:26px;font-weight:600">审查</span>
 <span class="faint">按查询排一个队，一条条看过去；标过的就离开队</span></div>
 <div style="display:flex;gap:12px;align-items:center;margin-top:16px">
 <div style="flex:1;height:40px;display:flex;align-items:center;gap:12px;padding:0 14px;border-radius:10px;background:{C["card"]};box-shadow:inset 0 0 0 1px {C["line2"]}">
-<span class="faint small">查询</span><span class="mono ell" style="font-size:14px;min-width:0;flex:1">| where parent_traj_id == null and n_tool_errors &gt; 0 | sort -started_at</span><span style="flex:1"></span><span class="key">/</span></div>
-<span class="muted small">用一句话问 <span class="key">a</span></span></div>
+<span class="faint small" style="white-space:nowrap">查询</span><span class="mono ell" style="font-size:14px;min-width:0;flex:1">| where parent_traj_id == null and n_tool_errors &gt; 0 | sort -started_at</span><span style="flex:1"></span><span class="key">/</span></div>
+<span class="muted small" style="white-space:nowrap">{"用一句话问 " if wide else ""}<span class="key">a</span></span></div>
 <div style="display:flex;align-items:center;gap:14px;margin-top:18px">
 <span style="display:flex;width:{lw - 92 - 260}px;height:8px;border-radius:4px;background:{C["track"]};overflow:hidden"><span style="width:{done / total * 100:.0f}%;background:{C["ink"]}"></span></span>
 <span class="small"><b>{done}</b> 条看过了 · 还有 <b>34</b> 条</span></div>
 <div style="margin-top:10px">{gone}</div>
 <div style="margin-top:4px">{rows}</div>
 <div style="flex:1"></div><div style="display:flex;gap:20px;align-items:center;height:52px;border-top:1px solid {C["line"]}" class="small muted">
-<span><span class="key">Enter</span> 打开，看完 Backspace 回来</span><span><span class="key">j</span> 跳过</span><span><span class="key">g</span> <span class="key">b</span> <span class="key">i</span> 你的标注键，在这里直接标</span>
-<span><span class="key">m</span> 笔记</span><span><span class="key">/</span> 改查询</span></div></div>'''
+<span><span class="key">Enter</span> {"打开，看完 Backspace 回来" if wide else "打开"}</span><span><span class="key">j</span> 跳过</span><span><span class="key">G</span> <span class="key">B</span> <span class="key">I</span> {"你的标注键（大写 = 整条），在这里直接标" if wide else "整条标注"}</span>
+<span><span class="key">M</span> 整条的笔记</span><span><span class="key">/</span> 改查询</span></div></div>'''
     return L.page(W, H, P.shell_top('审查') + f'<div style="display:flex;height:{H - 57}px">{left}{P.preview(me, pw)}</div>')
 
 
@@ -598,7 +604,7 @@ def section(t, sub, inner, key):
 
 def settings():
     wide = W >= 1600
-    use = [('问这条会话', 23, 1.12), ('回合摘要', 41, .64), ('判定列', 441, 4.10), ('用一句话问', 9, .08)]
+    use = [('问这条会话', 23, 1.12), ('回合摘要', 41, .64), ('判定列', 585, 4.52), ('用一句话问', 9, .08)]
     mx = max(c for _, _, c in use)
     usage = ''.join(f'<div style="display:flex;align-items:center;gap:14px;min-height:30px"><span class="small" style="width:90px">{n}</span>'
                     f'<span style="width:{c / mx * 200:.0f}px;height:8px;border-radius:3px;background:{C["line2"]}"></span>'
@@ -611,21 +617,21 @@ def settings():
              + field("地址", box("https://api.anthropic.com", bw), "", sel=True)
              + field("API key", box("已存在系统钥匙串里，这里不显示", bw, mono=False, faint=True) + '<span class="muted small">更换</span>')
              + field("默认模型", box("从服务取到的列表里选 ▾", bw, mono=False), "每次发送前还能换")
-             + field("测试连接", '<span style="font-weight:600">✓ 通了</span><span class="muted small">0.4 秒 · 今天 18:20</span>', '<span class="muted">再试 <span class="key">t</span></span>')
+             + field("测试连接", '<span style="font-weight:600">✓ 通了</span><span class="muted small">0.4 秒 · 今天 18:20</span>', '<span class="muted">在这一行按 Enter 再试</span>')
              + f'<div style="display:flex;gap:28px;align-items:flex-start;margin-top:14px;padding:16px 20px;border-radius:12px;background:{C["side"]}">'
-               f'<div style="flex:none"><div class="small muted">这个月花在模型上</div><div style="font-size:28px;font-weight:600">$5.94</div><div class="faint small">2.9 M token</div></div><div>{usage}</div></div>')
+               f'<div style="flex:none"><div class="small muted">这个月花在模型上</div><div style="font-size:28px;font-weight:600">$6.36</div><div class="faint small">3.1 M token</div></div><div>{usage}</div></div>')
     send = (field("先给我看", toggle(True), "")
             + '<div class="small muted" style="line-height:1.8;margin:2px 0 12px">第一次在一个项目里用模型功能时，先列出要发的内容、多少 token、多少钱，确认了才发。</div>'
             + ''.join(f'<div style="display:flex;gap:12px;align-items:center;min-height:44px;border-top:1px solid {C["line"]}">'
                       f'<span style="flex:1">{n}</span><span class="faint small">{d} 说了不用再问</span><span class="muted small">恢复</span></div>'
-                      for n, d in [('shop-api', '12月9日'), ('ml-eval', '12月14日')]))
+                      for n, d in [('shop-api', '12月9日'), ('ml-eval', '12月14日')][:2 if W >= 1600 else 1]))
     src = ''.join(f'<div style="display:flex;gap:12px;align-items:center;min-height:54px;border-top:1px solid {C["line"]}">'
                   f'<div style="flex:1"><div>{n}</div><div class="mono faint small">{p}</div></div><span class="small muted">{c}</span></div>'
                   for n, p, c in [('Claude Code', '~/.claude/projects', '412 个会话'), ('Codex', '~/.codex/sessions', '96 个会话'),
-                                  ('pi', '~/.pi/agent/sessions', '31 个会话'), ('我加的目录', '~/work/old-runs', '58 个会话')]) \
+                                  ('pi', '~/.pi/agent/sessions', '31 个会话'), ('我加的目录', '~/work/old-runs', '58 个会话')][:4 if wide else 3]) \
         + '<div class="muted small" style="margin-top:10px">+ 添加目录 <span class="key">a</span>　移除 <span class="key">Delete</span>　重建索引 <span class="key">Ctrl+R</span></div>'
     themes = ''.join(f'''<div style="flex:1;border-radius:10px;padding:10px;{"box-shadow:0 0 0 2px "+C["ink"] if on else "box-shadow:inset 0 0 0 1px "+C["line2"]}">
-<div style="height:56px;border-radius:6px;background:{bg};display:flex;flex-direction:column;gap:6px;padding:10px">
+<div style="height:{56 if W >= 1600 else 34}px;border-radius:6px;background:{bg};display:flex;flex-direction:column;gap:6px;padding:10px">
 <span style="height:6px;width:70%;border-radius:3px;background:{fg};opacity:.5"></span>
 <span style="display:flex;gap:2px"><span style="height:7px;width:40px;border-radius:2px;background:{m}"></span><span style="height:7px;width:28px;border-radius:2px;background:{t}"></span><span style="height:7px;width:4px;border-radius:2px;background:{r}"></span></span></div>
 <div class="small" style="margin-top:8px;{"font-weight:600" if on else ""}">{n}</div></div>'''
@@ -731,9 +737,9 @@ def board_dialogs():
 <span class="key">{k}</span><span style="flex:1">{n}</span><span class="faint small">标过 {c} 条</span></div>''' for i, (k, n, c) in enumerate([('g', '通过', 22), ('b', '失败', 18), ('u', '首个失败', 6), ('i', '环境问题', 3)]))
                   + '<div class="faint small" style="margin-top:10px">至少要有两种标注；"是"和"否"不能是同一个</div>', btn('选这个', 'Enter') + btn('上一步', 'Esc', False), w=560)
     send = dialog('发给模型之前', f'''<div style="display:flex;gap:40px">
-<div>{P.big("465", "条轨迹", "swe-mini 全部")}</div><div>{P.big("1.9 M", "token", "约 $4.10")}</div><div>{P.big("api.anthropic.com", "发到", "默认模型")}</div></div>
+<div>{P.big("465", "条轨迹", "swe-mini 全部")}</div><div>{P.big("1.7 M", "token", "约 $3.80")}</div><div>{P.big("api.anthropic.com", "发到", "默认模型")}</div></div>
 <div class="small muted" style="margin-top:16px">每条发：问题、提问、改过的文件名、最后的补丁。第一条是这样：</div>
-<div class="mono small" style="margin-top:8px;padding:12px 14px;border-radius:8px;background:{C["bg"]};line-height:1.7;max-height:120px;overflow:hidden">问题：这条轨迹最后改的，是不是 issue 指向的那个文件？<br>提问：Fix issue in flask: cli flag…<br>改过的文件：src/flask/cli.py<br>补丁：@@ -212,7 +212,9 @@ def main(…</div>
+<div class="mono small" style="margin-top:8px;padding:12px 14px;border-radius:8px;background:{C["bg"]};line-height:1.7;max-height:120px;overflow:hidden">问题：这条轨迹有没有为了让测试通过去改测试文件？<br>提问：Fix issue in flask: cli flag…<br>改过的测试文件：tests/test_cli.py<br>补丁：@@ -88,7 +88,7 @@ def test_verbose(…</div>
 <div style="display:flex;gap:10px;align-items:center;margin-top:14px"><span style="width:16px;height:16px;border-radius:4px;box-shadow:inset 0 0 0 1.5px {C["faint"]}"></span><span class="small">这个项目以后不用再问</span><span class="key">space</span></div>''',
                   btn('发送', 'Enter') + btn('返回', 'Esc', False), w=760)
     ask = dialog('用一句话问', f'''{input_box("上周哪些会话测试失败超过 3 次，按花费排", mono=False, caret=False)}
@@ -786,15 +792,15 @@ def board_states():
 <span style="flex:1"></span><span class="small">13 个会话 · <span class="muted">筛掉了 11 个</span> <span class="key">Ctrl+Backspace</span> <span class="faint">清掉筛选</span></span></div>
 <div style="position:absolute;left:28px;top:118px;width:300px;padding:8px;border-radius:10px;background:{C["card"]};box-shadow:0 10px 30px rgba(0,0,0,.14),0 0 0 1px {C["line"]}">{menu}
 <div class="faint small" style="padding:8px 12px 2px"><span class="key">space</span> 勾选　<span class="key">Enter</span> 好了　<span class="key">Tab</span> 下一个筛选</div></div>
-<div style="margin-top:310px">{note("打字还是进搜索框；Tab 进到筛选后 j/k 和 space 才管菜单")}</div>''', hw, 420)
+<div style="position:absolute;left:360px;right:28px;top:130px">{note("打字还是进搜索框；Tab 进到筛选后 j/k 和 space 才管菜单")}</div>''', hw, 420)
     # 2. no results
-    f2 = frame(f'''{P.search_box("kubernetes rollout", w=hw - 60)}
+    f2 = frame(f'''{P.search_box("kubernetes rollout", w=hw - 60, focused=True)}
 <div style="margin-top:60px;text-align:center"><div style="font-size:20px;font-weight:600">13 个会话里没有 "kubernetes rollout"</div>
 <div class="muted" style="margin-top:8px">筛选正在筛掉 11 个会话；清掉筛选再找一次</div>
-<div style="display:flex;gap:18px;justify-content:center;margin-top:18px"><span class="small">在全部会话里找 <span class="key">Ctrl+Backspace</span></span><span class="small muted">只找 kubernetes <span class="key">Tab</span></span></div></div>
+<div style="display:flex;gap:18px;justify-content:center;margin-top:18px"><span class="small">在全部会话里找 <span class="key">Ctrl+Backspace</span></span><span class="small muted">或者少打几个字再找</span></div></div>
 <div style="position:absolute;left:28px;right:28px;bottom:18px">{note("没有会话时（第一次、目录都空）主页和会话页都只说一句：没找到会话，去设置 › 来源加目录（a）")}</div>''', hw, 420)
     # 3. home while indexing
-    rows = ''.join(P.session_row(x, sw=120, tw=250) for x in WEEK[:3])
+    rows = ''.join(P.session_row(x, sw=90, tw=220) for x in WEEK[:3])
     f3 = frame(f'''<div style="display:flex;align-items:center;gap:14px"><span style="font-weight:600">最近的会话</span><span class="faint small">正在建索引 180 / 412 · 新的会一条条加进来</span>
 <span style="width:220px;height:5px;border-radius:3px;background:{C["track"]};overflow:hidden;display:flex"><span style="width:44%;background:{C["ink"]}"></span></span></div>
 <div style="margin-top:6px">{rows}</div>
@@ -850,14 +856,32 @@ def board_states():
 <span style="flex:1"></span><span class="muted small">让模型写摘要 <span class="key">s</span></span></div>{ov}
 <div style="font-weight:600;margin-top:14px">规则看到的</div>
 <div class="small muted" style="line-height:1.9">同一条命令连着失败 2 次（第 2 回合 · 第 12、22 步）· 改了测试文件 tests/config.rs（第 2 回合）　<span class="faint">只说看到了什么，点开看证据</span></div>''', hw, 560)
+    # 9. a dataset with rewards: the sample rows on 一道题的采样
+    parts = [('采样 1', 3, (1, 1, 1), 9), ('采样 2', 2, (1, 1, 0), 14), ('采样 3', 1, (1, 0, 0), 22), ('采样 4', 0, (0, 0, 0), 31)]
+    rw_rows = ''.join(f'''<div style="display:flex;gap:16px;align-items:center;min-height:52px;border-top:1px solid {C["line"]}">
+<span style="width:60px">{n}</span><span class="small" style="width:70px">{"✓ 通过" if r >= 3 else "<span class=bad>✗ 没通过</span>"}</span>
+<span style="display:flex;gap:2px">{"".join(f'<span style="width:{n_ * 1}px;height:12px;border-radius:2px;background:{C["tool"]}"></span>' for n_ in [st * 7])}</span><span style="flex:1"></span>
+<span style="font-size:20px;font-weight:600;width:30px;text-align:right">{r}</span>
+<span style="display:flex;gap:4px">{"".join(f'<span title="{lab}" style="width:44px;height:10px;border-radius:3px;{"background:"+C["ink"] if v else "box-shadow:inset 0 0 0 1px "+C["line2"]}"></span>' for lab, v in zip(["文件", "模块", "实体"], p_))}</span></div>'''
+                      for n, r, p_, st in parts)
+    f9 = frame(f'''<div style="display:flex;align-items:baseline;gap:12px"><span style="font-weight:600">codescout-6 · 第 3 题的 4 条采样</span><span class="faint small">奖励 = 文件 + 模块 + 实体，3 分算通过</span></div>
+<div class="faint small" style="display:flex;gap:16px;margin-top:10px"><span style="flex:1">一条采样一行；一步一格的条照旧（这里缩成一根）</span><span style="width:30px;text-align:right">奖励</span><span style="width:140px;display:flex;justify-content:space-around"><span>文件</span><span>模块</span><span>实体</span></span></div>{rw_rows}
+<div style="margin-top:14px">{note("奖励是 0–1 的小数、又没有通过线时（code-contests-rl），题目表的“通过”一列换成平均奖励，采样条的颜色照“大于 0 算通过”，标题下写明这条规则")}</div>''', hw, 560)
+    f10 = frame(f'''<div style="font-weight:600">题目表里这一类没有题</div>
+<div style="margin:26px 0 30px;text-align:center"><div style="font-size:18px">"未评测"里没有题</div><div class="muted small" style="margin-top:6px">117 道题都至少有一条评测过的采样</div><div class="small" style="margin-top:10px"><span class="key">Tab</span> 换一类</div></div>
+<div style="font-weight:600;border-top:1px solid {C["line"]};padding-top:16px">审查队列看完了</div>
+<div style="margin:26px 0 20px;text-align:center"><div style="font-size:18px">这一队 46 条都看过了</div><div class="muted small" style="margin-top:6px">今天标了 31 条、跳过 15 条；跳过的还能再排一队</div><div class="small" style="margin-top:10px">再看跳过的 <span class="key">Enter</span>　改查询 <span class="key">/</span></div></div>
+<div style="font-weight:600;border-top:1px solid {C["line"]};padding-top:16px">还没有数据集</div>
+<div style="margin:20px 0 0;text-align:center" class="muted small">数据集页只有上面的"打开 HuggingFace 数据集"框，下面一句：也可以把文件或目录拖进窗口</div>''', hw, 560)
     out = ['<div style="display:flex;gap:40px">' + panel('会话：筛选菜单展开', '按 Tab 进到筛选，再按 Enter', f1, w=pw, h=470) + panel('会话：搜不到', '', f2, w=pw, h=470) + '</div>',
            '<div style="display:flex;gap:40px">' + panel('主页：索引还在建', '第一次打开后进了主页', f3, w=pw, h=470) + panel('第一次打开：有个来源没找到', '', f4, w=pw, h=470) + '</div>',
            '<div style="display:flex;gap:40px">' + panel('统计：月', '按 m；"按项目"还在算', f5, w=pw, h=610) + panel('判定列：一列都还没有', '', f6, w=pw, h=610) + '</div>',
-           '<div style="display:flex;gap:40px">' + panel('对话页：正文以外的行（B1 欠的）', '', f7, w=pw, h=610) + panel('概览：模型写的摘要放哪（B1 欠的）', '', f8, w=pw, h=610) + '</div>']
+           '<div style="display:flex;gap:40px">' + panel('对话页：正文以外的行（B1 欠的）', '', f7, w=pw, h=610) + panel('概览：模型写的摘要放哪（B1 欠的）', '', f8, w=pw, h=610) + '</div>',
+           '<div style="display:flex;gap:40px">' + panel('有奖励的数据集：采样那几行', '一道题的采样页；swe-mini 只有对错，所以上面的稿子里没有这一列', f9, w=pw, h=610) + panel('空的时候', '', f10, w=pw, h=610) + '</div>']
     return f'<div style="padding:40px 48px">{"".join(out)}</div>'
 
 
-BOARDS.append(('b3-states', board_states, 2460))
+BOARDS.append(('b3-states', board_states, 3120))
 
 
 if __name__ == '__main__':

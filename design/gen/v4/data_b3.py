@@ -36,7 +36,7 @@ def _sample(rnd, result, n=None):
         ending = '提交'
     else:
         ending = rnd.choice(ENDINGS + ['提交', '提交'])
-    judge = None if result in ('none', 'infra') else (rnd.random() < (.85 if result == 'pass' else .25))
+    judge = None if result == 'infra' else (rnd.random() < (.85 if result == 'pass' else (.5 if result == 'none' else .25)))
     return dict(cells=cells, result=result, ending=ending, judge=judge)
 
 

@@ -29,7 +29,7 @@ def at(h, m, s=0):
 # A round: (start, end, summary, verify result or None, steps, kind of failure text)
 # A step: (n, kind, title, detail, start, end, status)  status: ok | fail | sub
 SESSION = dict(
-    project='shop-api', harness='Claude Code', model='claude-sonnet (合成)', branch='main',
+    project='shop-api', harness='Claude Code', model='（合成的模型名）', branch='main',
     title='把配置加载改成分层的', start=at(18, 2, 10), end=at(19, 1, 40), cost=1.84,
     tokens='1.2 M', files=[('src/config/layers.rs', 118, 0), ('src/config/mod.rs', 7, 10),
                            ('tests/config.rs', 36, 4), ('src/main.rs', 6, 9), ('src/env.rs', 12, 7),
