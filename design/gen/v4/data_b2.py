@@ -7,7 +7,7 @@ import random
 from data import SESSION, TURNS, at
 
 NOW_DAY = 12
-DAYS = {7: '周一', 8: '周二', 9: '周三', 10: '周四', 11: '周五', 12: '周六'}
+DAYS = {6: '周日', 7: '周一', 8: '周二', 9: '周三', 10: '周四', 11: '周五', 12: '周六'}
 
 TITLES = [
     ('shop-api', 'Claude Code', '把配置加载改成分层的'),
@@ -77,6 +77,11 @@ def week():
                      steps=sum(t['steps'] for t in tt), corrected=rnd.random() < 0.2,
                      outcome=('测试失败 %d 次，最后通过' % fails) if fails else rnd.choice(['改完，测试通过', '只看没改', '改完，没有跑测试']))
         out.append(s)
+    # a long one: 60 turns over about five hours (tests the collapse and scale rules)
+    lt = _turns(rnd, at(9, 5), 60, 0.05)
+    out.append(dict(project='ml-eval', harness='Claude Code', title='把评测流水线整体迁到新集群', day=6, start=at(9, 5), end=lt[-1]['end'],
+                    turns=lt, cost=9.84, tokens=6.3, fails=sum(t['fails'] for t in lt), files=31,
+                    steps=sum(t['steps'] for t in lt), corrected=True, outcome='60 个回合'))
     out.sort(key=lambda s: (-s['day'], -s['start']))
     out[0]['live'] = True  # the newest one is still being written
     return out

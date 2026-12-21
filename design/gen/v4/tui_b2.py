@@ -12,17 +12,18 @@ from tui import COLS, ROWS, Grid, cw, fit
 
 T.P.update(track='#2B2D33')
 NAV = [('主页', 'h'), ('会话', 's'), ('数据集', 'd'), ('统计', 't'), ('判定列', 'p'), ('审查', 'r'), ('设置', ',')]
-MAX_ACT = max(active(s) for s in WEEK)
+MAX_ACT = 90 * 60  # as on the desktop: length is active time up to 90 minutes, longer ones end in ›
 
 
-def top(g, act, right=''):
-    c = g.put(0, 1, '轨迹镜', 'ink', bold=True) + 4
+def top(g, act, right='', keys=True):
+    c = g.put(0, 1, 'TrajScope', 'ink', bold=True)
+    c = g.put(0, c + 1, '轨迹镜', 'faint') + 3
     for n, k in NAV:
         if n == act:
             c = g.put(0, c, f' {n} ', 'ink', 'sel', bold=True)
         else:
             c = g.put(0, c, f' {n} ', 'muted')
-        c = g.put(0, c, k, 'faint') + 3
+        c = g.put(0, c, k if keys else ' ', 'faint') + 3
     if right:
         g.put(0, COLS - cw(right) - 2, right, 'faint')
     g.put(1, 0, '─' * COLS, 'line')
@@ -39,6 +40,18 @@ def cells(g, r, x, s, width, dim=False, live=False):
     """A session in cells: per turn ▆ model share then tool share; a failed check is a red ▆ at its
     place; gaps over 5 minutes are one '·'. Returns the end column."""
     turns = s['turns']
+    if len(turns) * 2 > width:  # too many turns: one continuous run, red cells kept
+        m = int(width * .56)
+        g.put(r, x, '▆' * m, 'model')
+        g.put(r, x + m, '▆' * (width - m), 'tool')
+        k = width / max(active(s), 1)
+        acc = 0
+        for t in turns:
+            for (rs, re_, summ, v, nn) in t['rounds']:
+                if v and v.startswith('✗'):
+                    g.put(r, x + min(int((acc + re_ - t['start']) * k), width - 1), '▆', 'bad')
+            acc += t['end'] - t['start']
+        return x + width
     gaps = sum(1 for a, b in zip(turns, turns[1:]) if b['start'] - a['end'] > 300)
     k = max(width - gaps - (len(turns) - 1 - gaps), len(turns)) / max(active(s), 1)
     c = x
@@ -61,7 +74,7 @@ def cells(g, r, x, s, width, dim=False, live=False):
     return c
 
 
-def srow(g, r, x0, x1, s, sel=False, show_day=True, sw=34):
+def srow(g, r, x0, x1, s, sel=False, show_day=True, sw=34, proj=False):
     bg = 'sel' if sel else None
     if sel:
         g.fill_bg(r, x0 - 1, x1, 'sel')
@@ -70,11 +83,18 @@ def srow(g, r, x0, x1, s, sel=False, show_day=True, sw=34):
     g.put(r, x0, fit(when, 15), 'faint', bg)
     tw = x1 - x0 - 16 - sw - 30
     title = s['title'] + ('  你纠正' if s.get('corrected') else '')
+    pw = 24 if proj else 0
+    tw -= pw
     g.put(r, x0 + 16, fit(s['title'], tw - 1), 'ink', bg, bold=sel)
+    if proj:
+        g.put(r, x0 + 16 + tw, fit(f'{s["project"]} · {s["harness"]}', pw - 1), 'faint', bg)
+    tw += pw
     if s.get('corrected'):
-        g.put(r, x0 + 16 + min(cw(s['title']) + 2, tw - 8), '你纠正', 'bad', bg)
+        g.put(r, x0 + 16 + min(cw(s['title']) + 2, tw - 8 - pw), '你纠正', 'bad', bg)
     cx = x0 + 16 + tw
-    cells(g, r, cx, s, max(int(active(s) / MAX_ACT * sw), 3), live=s.get('live'))
+    end = cells(g, r, cx, s, max(int(min(active(s) / MAX_ACT, 1) * sw), 3), live=s.get('live'))
+    if active(s) > MAX_ACT:
+        g.put(r, end + 1, '›', 'faint')
     if s['fails']:
         g.put(r, x1 - 28, f'✗{s["fails"]}', 'bad', bg)
     d = dur(active(s))
@@ -111,7 +131,7 @@ def home():
     r = 3
     c = g.put(r, 2, '接着看', 'faint')
     g.put(r, c + 2, '停在第 2 回合第 12 步 · cargo test 失败的那一步 · 今天 20:40 看过', 'faint')
-    g.put(r, L1 - 12, 'Enter 继续', 'ink')
+    g.put(r, L1 - 22, 'Enter 继续  j 到列表', 'ink')
     r += 1
     c = g.put(r, 2, me['title'], 'ink', bold=True)
     g.put(r, c + 2, f'{me["project"]} · {me["harness"]} · 今天 {hm(me["start"])}–{hm(me["end"])}', 'muted')
@@ -152,11 +172,8 @@ def home():
     g.put(r, L1 - 8, 's 全部', 'faint')
     r += 2
     for i, s in enumerate([x for x in WEEK if x is not me][:13]):
-        srow(g, r, 2, L1 - 2, s, sel=(i == 0))
-        g.put(r + 1, 18, f'{s["project"]} · {s["harness"]} · {len(s["turns"])} 个回合', 'faint', 'sel' if i == 0 else None)
-        if i == 0:
-            g.fill_bg(r + 1, 1, L1 - 2, 'sel')
-            g.put(r + 1, 1, '▌', 'ink', 'sel')
+        srow(g, r, 2, L1 - 2, s)
+        g.put(r + 1, 18, f'{s["project"]} · {s["harness"]} · {len(s["turns"])} 个回合', 'faint')
         r += 3
         if r >= ROWS - 3:
             break
@@ -166,7 +183,7 @@ def home():
     X = L1 + 3
     r = 3
     c = g.put(r, X, '这一周', 'ink', bold=True)
-    g.put(r, c + 2, '12月7日–12日', 'faint')
+    g.put(r, c + 2, '最近 7 天 · 12月6日–12日', 'faint')
     g.put(r, COLS - 8, 't 统计', 'faint')
     r += 2
     cost = sum(s['cost'] or 0 for s in WEEK)
@@ -176,8 +193,8 @@ def home():
     g.put(r + 2, X + 44, f'{sum(1 for s in WEEK if s["cost"] is None)} 个没记花费', 'faint')
     r += 5
     g.put(r, X, '每天干了多久', 'faint')
-    vals = [sum(active(s) for s in WEEK if s['day'] == d) for d in range(7, 13)]
-    bars(g, r + 9, X, vals, ['一', '二', '三', '四', '五', '今天'], h=8, bw=5, gap=5, hl=5)
+    vals = [sum(active(s) for s in WEEK if s['day'] == d) for d in range(6, 13)]
+    bars(g, r + 9, X, vals, ['6日', '7日', '8日', '9日', '10日', '11日', '今天'], h=8, bw=5, gap=4, hl=6)
     r += 13
     g.put(r, X, '时间花在哪', 'faint')
     tot_a = sum(active(s) for s in WEEK)
@@ -202,16 +219,16 @@ def home():
         g.put(r + 2 + i * 2, X + 22, '▆' * (p // 5), 'ink')
         g.put(r + 2 + i * 2, X + 22 + p // 5, '▆' * (20 - p // 5), 'track')
         g.put(r + 2 + i * 2, COLS - 14, f'{t} 题 · {p}%', 'faint')
-    hints(g, [('j/k', '选'), ('Enter', '打开'), ('/', '搜索'), ('s', '全部会话'), ('t', '统计'), ('o', '打开数据集'), ('?', '全部快捷键')])
+    hints(g, [('Enter', '继续接着看'), ('j/k', '到列表里选'), ('/', '搜索'), ('s', '全部会话'), ('t', '统计'), ('o', '打开数据集'), ('?', '全部快捷键')])
     return g
 
 
 def sessions():
     g = Grid()
-    top(g, '会话')
+    top(g, '会话', '打字就是搜索 · Esc 清空，再按回主页', keys=False)
     L1 = 128
     r = 3
-    g.put(r, 2, '/', 'ink')
+    g.put(r, 2, '▏', 'ink')
     g.put(r, 4, '搜索全部会话：提问、回复、命令、文件名、输出', 'faint')
     g.put(r + 1, 2, '─' * (L1 - 6), 'line')
     c = 2
@@ -235,7 +252,7 @@ def sessions():
             r += 1
             if r >= ROWS - 2:
                 break
-        srow(g, r, 2, L1 - 3, s, sel=s is me, show_day=False, sw=26)
+        srow(g, r, 2, L1 - 3, s, sel=s is me, show_day=False, sw=22, proj=True)
         r += 1
     for rr in range(2, ROWS - 1):
         g.put(rr, L1, '│', 'line')
@@ -279,7 +296,7 @@ def sessions():
             g.put(r + 1 + i, X + 51 + n - 1, '▆', 'bad')
         d = dur(t['end'] - t['start'])
         g.put(r + 1 + i, COLS - 2 - cw(d), d, 'faint')
-    g.put(ROWS - 3, X, 'Enter 打开   2 直接看对话', 'ink')
+    g.put(ROWS - 3, X, 'Enter 打开   ↑/↓ 换一条', 'ink')
     hints(g, [('↑/↓', '选'), ('Enter', '打开'), ('Tab', '到筛选'), ('Esc', '清空/回主页'), ('Ctrl+E', '导出'), ('?', '全部快捷键')])
     return g
 
@@ -289,11 +306,11 @@ def stats():
     top(g, '统计')
     r = 3
     c = g.put(r, 2, '这一周', 'ink', bold=True)
-    c = g.put(r, c + 2, '12月7日–12日', 'faint')
+    c = g.put(r, c + 2, '最近 7 天 · 12月6日–12日', 'faint')
     c = g.put(r, c + 3, ' 周 w ', 'ink', 'sel', bold=True)
     c = g.put(r, c + 1, ' 月 m ', 'muted')
     g.put(r, COLS - 70, '查询 / ', 'faint')
-    g.put(r, COLS - 63, 'where started > -7d', 'ink')
+    g.put(r, COLS - 63, '| where started_at > -7d', 'ink')
     g.put(r, COLS - 20, 'a 用一句话问', 'faint')
     r += 2
     cost = sum(s['cost'] or 0 for s in WEEK)
@@ -309,12 +326,12 @@ def stats():
     r += 1
     L1 = 100
     g.put(r, 2, '每天干活的时间', 'ink', bold=True)
-    vals = [sum(active(s) for s in WEEK if s['day'] == d) for d in range(7, 13)]
-    bars(g, r + 10, 2, vals, ['一', '二', '三', '四', '五', '今天'], h=8, bw=8, gap=7, hl=5, fmt=lambda v: f'{v / 3600:.1f}时')
+    vals = [sum(active(s) for s in WEEK if s['day'] == d) for d in range(6, 13)]
+    bars(g, r + 10, 2, vals, ['6日', '7日', '8日', '9日', '10日', '11日', '今天'], h=8, bw=8, gap=5, hl=6, fmt=lambda v: f'{v / 3600:.1f}时')
     r2 = r + 13
     g.put(r2, 2, '每天的花费', 'ink', bold=True)
-    cv = [sum(s['cost'] or 0 for s in WEEK if s['day'] == d) for d in range(7, 13)]
-    bars(g, r2 + 8, 2, cv, ['一', '二', '三', '四', '五', '今天'], h=6, bw=8, gap=7, hl=5, fmt=lambda v: f'${v:.0f}')
+    cv = [sum(s['cost'] or 0 for s in WEEK if s['day'] == d) for d in range(6, 13)]
+    bars(g, r2 + 8, 2, cv, ['6日', '7日', '8日', '9日', '10日', '11日', '今天'], h=6, bw=8, gap=5, hl=6, fmt=lambda v: f'${v:.0f}')
     r3 = r2 + 11
     g.put(r3, 2, '时间花在哪', 'ink', bold=True)
     tot_a = sum(active(s) for s in WEEK)
