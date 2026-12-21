@@ -118,3 +118,6 @@ DIFF_BEFORE = [  # step 9: the edit just before the failing test
     (' ', 55, '    cfg.validate()?;'),
     (' ', 56, '    Ok(cfg)'),
 ]
+
+# Background tasks (run_in_background): the only thing that runs alongside the main line.
+BG_TASKS = [(at(18, 10, 0), at(18, 13, 30), 'cargo build --release（后台）')]

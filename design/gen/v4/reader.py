@@ -11,7 +11,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(__file__))
-from data import (DIFF_BEFORE, HIGHLIGHTS, MODEL_TEXT, ROUND2_STEPS, SESSION, TEST_CMD, TEST_OUT, TURNS,
+from data import (BG_TASKS, DIFF_BEFORE, HIGHLIGHTS, MODEL_TEXT, ROUND2_STEPS, SESSION, TEST_CMD, TEST_OUT, TURNS,
                   dur, hm)
 
 e = html.escape
@@ -62,104 +62,14 @@ def topbar(W, tab):
 
 # ---------------- session strip ----------------
 
-def short_gap(s):
-    return f'{s // 3600}时' if s >= 3600 else f'{s // 60}分'
+def strip(W, focus_turn=2, turns=None, highlights=None):
+    import strip as S
+    html_, h = S.strip(W, C, 'dark' if C is not None and C.get('bg') == DARK['bg'] else 'light', turns=turns or TURNS,
+                       focus_turn=focus_turn, bg_tasks=BG_TASKS if turns is None else ())
+    return html_
 
 
-def strip(W, focus_turn=2, left_pad=24, turns=None, highlights=None):
-    """The whole session on one time axis. Idle gaps are cut and labelled; lanes are named.
-
-    Long sessions: a turn label needs 90px (else only its number, from 18px; else nothing); a
-    clock time is written only where it does not touch the previous one; with more than four
-    long gaps each gap gets 44px and one line.
-    """
-    TURNS = turns or globals()['TURNS']
-    HL = HIGHLIGHTS if highlights is None else highlights
-    label_w = 64
-    x0 = left_pad + label_w
-    x1 = W - 24
-    gaps = sum(1 for a, b in zip(TURNS, TURNS[1:]) if b['start'] - a['end'] > 300)
-    gap_px = 74 if gaps <= 4 else 44
-    small_gap = 10 if len(TURNS) < 20 else 3
-    active = sum(t['end'] - t['start'] for t in TURNS)
-    n_small = len(TURNS) - 1 - gaps
-    k = (x1 - x0 - gaps * gap_px - n_small * small_gap) / active
-
-    pos = []
-    x = x0
-    for i, t in enumerate(TURNS):
-        w = (t['end'] - t['start']) * k
-        pos.append((x, w))
-        x += w
-        if i + 1 < len(TURNS):
-            x += gap_px if TURNS[i + 1]['start'] - t['end'] > 300 else small_gap
-
-    def tx(t_abs):
-        for (px, w), t in zip(pos, TURNS):
-            if t['start'] <= t_abs <= t['end']:
-                return px + (t_abs - t['start']) * k
-        return None
-
-    H = 118
-    y_turn, y_you, y_model, y_tool = 6, 34, 62, 84
-    parts = []
-    # lane labels
-    for y, name in [(y_you, '你'), (y_model, '模型'), (y_tool, '工具')]:
-        parts.append(f'<div class="faint small" style="position:absolute;left:{left_pad}px;top:{y - 4}px">{name}</div>')
-    for i, ((px, w), t) in enumerate(zip(pos, TURNS)):
-        focus = t['n'] == focus_turn
-        # focus bracket
-        if focus:
-            parts.append(f'<div style="position:absolute;left:{px - 6}px;top:2px;width:{w + 12}px;height:{H - 4}px;'
-                         f'background:{C["sel"]};border-radius:8px"></div>')
-        # turn label
-        col = C['ink'] if focus else C['muted']
-        label = f'{t["n"]}&nbsp; {e(t["prompt"])}' if w >= 90 else (str(t['n']) if w >= 18 else '')
-        parts.append(f'<div class="ell" style="position:absolute;left:{px}px;top:{y_turn}px;width:{max(w, 10)}px;'
-                     f'font-size:13px;color:{col};{"font-weight:600" if focus else ""}">{label}</div>')
-        # you: prompt marker
-        parts.append(f'<div style="position:absolute;left:{px}px;top:{y_you - 1}px;width:3px;height:16px;'
-                     f'background:{C["ink"]};border-radius:2px"></div>')
-        # model / tool segments per round: model thinks first, then tools run
-        for (rs, re_, summary, verify, steps) in t['rounds']:
-            a, b = tx(rs), tx(re_)
-            m = a + (b - a) * 0.42
-            parts.append(f'<div style="position:absolute;left:{a + 1}px;top:{y_model}px;width:{max(m - a - 2, 1)}px;height:10px;'
-                         f'background:{C["model"]};border-radius:2px"></div>')
-            bad = verify and verify.startswith('✗')
-            tool_w = max(b - m - 2, 1)
-            parts.append(f'<div style="position:absolute;left:{m}px;top:{y_tool}px;width:{tool_w}px;height:10px;'
-                         f'background:{C["tool"]};border-radius:2px"></div>')
-            if bad:
-                parts.append(f'<div style="position:absolute;left:{b - 9}px;top:{y_tool - 3}px;width:8px;height:16px;'
-                             f'background:{C["bad"]};border-radius:2px"></div>')
-    # highlights on the "you" lane: failures as red ticks, corrections as a red ring
-    for kind, text, turn, step, t_abs in HL:
-        x = tx(t_abs)
-        if kind == '测试失败':
-            pass
-        else:
-            parts.append(f'<div style="position:absolute;left:{x + 6}px;top:{y_you - 4}px;font-size:13px;color:{C["bad"]}">你纠正</div>')
-    # idle gaps
-    for i, t in enumerate(TURNS[:-1]):
-        nxt = TURNS[i + 1]
-        if nxt['start'] - t['end'] > 300:
-            gx = pos[i][0] + pos[i][1]
-            gtxt = f'离开<br>{dur(nxt["start"] - t["end"])}' if gap_px > 60 else short_gap(nxt["start"] - t["end"])
-            parts.append(f'<div style="position:absolute;left:{gx + 2}px;top:{y_model - 2}px;width:{gap_px - 4}px;'
-                         f'text-align:center;font-size:13px;color:{C["faint"]};line-height:1.25;white-space:nowrap">{gtxt}</div>')
-            parts.append(f'<div style="position:absolute;left:{gx + 8}px;top:{y_tool + 12}px;width:{gap_px - 16}px;height:0;'
-                         f'border-top:1px dashed {C["line2"]}"></div>')
-    # time ticks under the lanes
-    last_tick = -999
-    for t in TURNS:
-        px, w = pos[TURNS.index(t)]
-        if px - last_tick > 64 and px < x1 - 80:
-            last_tick = px
-            parts.append(f'<div class="faint" style="position:absolute;left:{px}px;top:{y_tool + 13}px;font-size:13px">{hm(t["start"])}</div>')
-    parts.append(f'<div class="faint" style="position:absolute;right:24px;top:{y_tool + 13}px;font-size:13px">{hm(TURNS[-1]["end"])}</div>')
-    return (f'<div style="position:relative;height:{H}px;border-bottom:1px solid {C["line"]};margin-top:10px">'
-            + ''.join(parts) + '</div>')
+STRIP_H = 97
 
 
 # ---------------- left: where to look + turns ----------------
@@ -225,7 +135,7 @@ def center_pane(wf=220, show_text=True):
 <span class="faint" style="width:64px;flex:none">第 {i} 轮</span>
 <span class="ell" style="flex:1;{"font-weight:600" if opened else ""}">{e(summary)}{vtxt}</span>
 <span style="position:relative;width:{wf}px;height:14px;flex:none;background:{C["away"]};border-radius:3px">
-<span style="position:absolute;left:{L:.1f}px;width:{Wd:.1f}px;top:0;height:14px;border-radius:3px;background:{C["bad"] if bad else (C["accent"] if opened else C["bar"])}"></span></span>
+<span style="position:absolute;left:{L:.1f}px;width:{Wd:.1f}px;top:0;height:14px;border-radius:3px;background:{C["bad"] if bad else (C["ink"] if opened else C["bar"])}"></span></span>
 <span class="faint small" style="width:76px;text-align:right;flex:none">{dur(re_ - rs)}</span></div>''')
         if opened:
             # steps on the round's own axis
@@ -293,7 +203,7 @@ def convo(W, H):
         body_left = ''
     cw = W - lw - iw
     return page(W, H, topbar(W, '对话') + strip(W) + f'''
-<div style="display:flex;height:{H - 56 - 129}px">{body_left}
+<div style="display:flex;height:{H - 56 - STRIP_H}px">{body_left}
 <div style="width:{cw}px;flex:none;padding:0 36px;overflow:hidden">{center_pane(wf=wf)}</div>
 {inspector(iw, None if H > 950 else 17)}</div>''')
 

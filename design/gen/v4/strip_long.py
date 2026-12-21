@@ -21,5 +21,5 @@ for n in range(1, 51):
     t += length + rnd.randint(20, 90)
 out = sys.argv[1]
 for W in (1920, 1440):
-    html_ = reader.page(W, 140, reader.strip(W, focus_turn=23, turns=turns, highlights=[]))
+    html_ = reader.page(W, 110, reader.strip(W, focus_turn=23, turns=turns))
     open(os.path.join(out, f'strip-long-{W}.html'), 'w').write(html_)

@@ -15,8 +15,8 @@ from data import HIGHLIGHTS, MODEL_TEXT, ROUND2_STEPS, TEST_OUT, TURNS, dur, hm
 
 COLS, ROWS = 213, 49
 TERM_BG = '#17181B'  # the dark theme's own background: deepin-terminal does not report its colour
-P = dict(ink='#E9E7E2', muted='#B0ACA4', faint='#8A857D', accent='#93B2F2', bad='#F2907B', sel='#2F3A52',
-         band='#2C313C', model='#A29D95', tool='#6A655E', line='#3A3D45', code='#2E2E2E')
+P = dict(model='#4a90ee', tool='#1aa88c', model_d='#2B3E5C', tool_d='#1E453D', ink='#E9E7E2', muted='#B0ACA4', faint='#8A857D', accent='#93B2F2', bad='#F0705E', sel='#2F3A52',
+         band='#2C313C', line='#3A3D45', code='#2E2E2E', bar='#6A655E')
 
 
 def cw(s):
@@ -90,55 +90,55 @@ def build():
         else:
             g.put(0, x, f' {t} ', 'muted')
         x += 7
-    # strip rows 2..6
-    x0, x1 = 9, COLS - 2
-    gap = 10
+    # strip: one row of cells. ▆ in the model / tool colour per round (model share first), red end for a
+    # check that did not pass with ✗ above it; rounds of other turns dim; a gap is cut and written.
+    x0, x1 = 1, COLS - 2
+    gap = 12
     active = sum(t['end'] - t['start'] for t in TURNS)
-    k = (x1 - x0 - gap - 2 * 1) / active
+    k = (x1 - x0 - gap - 2) / active
     pos, x = [], x0
     for i, t in enumerate(TURNS):
         w = max(int(round((t['end'] - t['start']) * k)), 6)
         pos.append((x, w))
         x += w + (gap if i == 1 else 1)
-
-    def tx(ta):
-        for (px, w), t in zip(pos, TURNS):
-            if t['start'] <= ta <= t['end']:
-                return px + int((ta - t['start']) * k)
-        return None
-    for r, name in [(3, '你'), (4, '模型'), (5, '工具')]:
-        g.put(r, 1, name, 'faint')
     for (px, w), t in zip(pos, TURNS):
         focus = t['n'] == 2
-        if focus:
-            for r in range(2, 7):
-                g.fill_bg(r, px - 1, px + w + 1, 'band')
-        g.put(2, px, fit(f'{t["n"]} {t["prompt"]}', w - 1), 'ink' if focus else 'muted', 'band' if focus else None, bold=focus)
-        g.put(3, px, '▎', 'ink', 'band' if focus else None)
-        for (rs, re_, s, v, n) in t['rounds']:
-            a, b = tx(rs), tx(re_)
-            m = a + max(int((b - a) * 0.42), 1)
-            g.put(4, a, '▆' * max(m - a - 1, 1), 'model', 'band' if focus else None)
-            g.put(5, m, '▂' * max(b - m - 1, 1), 'tool', 'band' if focus else None)
+        lab = f'{t["n"]} {t["prompt"]}'
+        g.put(2, px, fit(lab, min(w, 60) - 1), 'ink' if focus else 'faint', bold=focus)
+        tk = lambda ta: px + int((ta - t['start']) * k)
+        for (rs, re_, summ, v, n) in t['rounds']:
+            a, b2 = tk(rs), max(tk(re_) - 1, tk(rs) + 1)
+            m = a + max(int((b2 - a) * 0.56), 1)
+            dim = not focus
+            g.put(3, a, '▆' * (m - a), 'model_d' if dim else 'model')
+            sub = '子代理' in summ
+            g.put(3, m, ('▞' if sub else '▆') * (b2 - m), 'tool_d' if dim else 'tool')
             if v and v.startswith('✗'):
-                g.put(5, b - 2, '█', 'bad', 'band' if focus else None)
-    g.put(3, tx(TURNS[2]['start']) + 2, '你纠正', 'bad')
-    gx = pos[1][0] + pos[1][1] + 2
-    g.put(4, gx, '离开', 'faint')
-    g.put(5, gx, '35 分钟', 'faint')
+                g.put(3, b2 - 1, '▆', 'bad')
+    # ✗ marks sit under the track (the label row is taken by titles)
     for (px, w), t in zip(pos, TURNS):
-        g.put(6, px, hm(t['start']), 'faint', 'band' if t['n'] == 2 else None)
-    g.put(6, COLS - 7, hm(TURNS[-1]['end']), 'faint')
-    g.put(7, 0, '─' * COLS, 'line')
+        for (rs, re_, summ, v, n) in t['rounds']:
+            if v and v.startswith('✗'):
+                g.put(4, px + int((re_ - t['start']) * k) - 2, '✗', 'bad')
+    gx = pos[1][0] + pos[1][1] + 2
+    g.put(3, gx, '离开 35 分', 'faint')
+    g.put(4, pos[0][0], hm(TURNS[0]['start']), 'faint')
+    g.put(4, pos[2][0], hm(TURNS[2]['start']), 'faint')
+    legend = [('▆', 'model', '模型在想'), ('▆', 'tool', '跑工具'), ('▞', 'tool', '子代理'), ('▆', 'bad', '没通过')]
+    c = COLS - 46
+    for ch, col, name in legend:
+        c = g.put(4, c, ch, col)
+        c = g.put(4, c + 1, name, 'faint') + 2
+    g.put(5, 0, '─' * COLS, 'line')
 
     # panes
     L, Cw = 40, 98
     cx = L + 3
     rx = cx + Cw + 3
-    for r in range(8, ROWS - 1):
+    for r in range(6, ROWS - 1):
         g.put(r, rx - 2, '│', 'line')
     # left
-    r = 9
+    r = 7
     g.put(r, 2, f'值得看的地方 {len(HIGHLIGHTS)}', 'faint')
     r += 1
     for i, (kind, text, turn, step, ta) in enumerate(HIGHLIGHTS):
@@ -159,7 +159,7 @@ def build():
         g.put(r, 2, str(t['n']), 'faint', 'sel' if sel else None)
         g.put(r, 5, fit(t['prompt'], L - 5), 'ink', 'sel' if sel else None, bold=sel)
         bw = max(int((t['end'] - t['start']) / longest * 16), 1)
-        c = g.put(r + 1, 5, '━' * bw, 'model' if not sel else 'accent', 'sel' if sel else None)
+        c = g.put(r + 1, 5, '━' * bw, 'bar' if not sel else 'ink', 'sel' if sel else None)
         c = g.put(r + 1, c + 1, dur(t['end'] - t['start']), 'faint', 'sel' if sel else None)
         if t['fails']:
             g.put(r + 1, c + 1, '✗' * t['fails'], 'bad', 'sel' if sel else None)
@@ -170,7 +170,7 @@ def build():
 
     # center
     t = TURNS[1]
-    r = 9
+    r = 7
     g.put(r, cx, f'第 2 回合 · 你 · {hm(t["start"])}', 'faint')
     r += 1
     g.put(r, cx, fit(t['prompt'], Cw), 'ink', bold=True)
@@ -200,7 +200,7 @@ def build():
         a = int((rs - t['start']) / span * bar_w)
         b = max(int((re_ - t['start']) / span * bar_w), a + 1)
         g.put(r, bx, '─' * bar_w, 'line')
-        g.put(r, bx + a, '━' * (b - a), 'bad' if bad else ('accent' if opened else 'model'))
+        g.put(r, bx + a, '━' * (b - a), 'bad' if bad else ('ink' if opened else 'bar'))
         d = dur(re_ - rs)
         g.put(r, cx + Cw - cw(d), d, 'faint')
         r += 1 if opened or i == 1 else 2
@@ -229,7 +229,7 @@ def build():
 
     # right: the step
     R = COLS - rx - 1
-    r = 9
+    r = 7
     g.put(r, rx, '第 2 回合 · 第 2 轮 · 第 12 步', 'faint')
     g.put(r, COLS - 20, '‹ 上一步   下一步 ›', 'faint')
     r += 1
