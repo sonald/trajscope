@@ -28,6 +28,11 @@ def panel(title, when, body, w=PW):
 <div style="border:1px solid {C["line2"]};border-radius:12px;overflow:hidden;background:{C["bg"]};position:relative">{body}</div></div>'''
 
 
+def note_style():
+    # mock annotations, not product text: a sticky-note tint so nobody reads them as UI copy
+    return 'background:%s;color:%s' % ('#3A3526' if L.is_dark() else '#FBF3D5', C['muted'])
+
+
 def bar(left, right=''):
     return f'''<div style="height:56px;display:flex;align-items:center;padding:0 24px;gap:18px;border-bottom:1px solid {C["line"]}">
 {left}<span style="flex:1"></span>{right}<div style="display:flex;gap:28px" class="muted"><span>概览</span>
@@ -81,7 +86,7 @@ def board_strip():
                                            f'<span style="color:{C["ink"]}">正在写入 · 跟着最新</span></span>'),
                          f'<span class="faint small" style="margin-right:18px">停下跟随后这里变成 <span class="key">End</span> 跟到最新</span>')
                      + strip_(T, focus_turn=4, bg_tasks=BG_TASKS, live=True)
-                     + f'<div class="muted" style="padding:16px 36px 20px">会话条右端的蓝点在呼吸：模型正在想。新的一轮出现时从左往右长出来，不跳动画面。</div>'))
+                     + f'<div style="padding:16px 36px 20px;{note_style()}">注：会话条右端的蓝点在呼吸：模型正在想。新的一轮出现时从左往右长出来，不跳动画面。</div>'))
 
     # 2. rewind: two routes in one file
     t0 = at(14, 0)
@@ -100,8 +105,8 @@ def board_strip():
 <div class="muted" style="margin-top:4px">第 2–3 回合那条路线没有接着走（41 行记录，24 步，测试失败 2 次）。会话条上它们是灰色斜纹。</div>
 <div class="small" style="margin-top:8px;display:flex;gap:22px"><span>看那条路线 <span class="key">Enter</span></span><span class="faint">它的第一句：“用 offset 分页就行”</span></div></div></div>
 </div>
-<div style="width:620px;flex:none;border-left:1px solid {C["line"]};padding:18px 28px" class="muted">
-<div style="font-weight:600;color:{C["ink"]}">pi 的分支（同一位置的另一种写法）</div>
+<div style="width:620px;flex:none;border-left:1px solid {C["line"]};padding:18px 28px;{note_style()}">
+<div style="font-weight:600;color:{C["ink"]}">注：pi 的分支（同一位置的另一种写法）</div>
 <div style="margin-top:8px">pi 只保存当前路线。分支点显示成一行：</div>
 <div style="display:flex;gap:12px;align-items:center;min-height:44px;margin-top:6px;padding:0 14px;border-radius:8px;background:{C["side"]}">
 <span>↶</span><span style="color:{C["ink"]}">从这里回到了前面重来</span><span class="faint small">另一条路线上的 23 条记录没有显示</span></div>
@@ -114,8 +119,8 @@ def board_strip():
 <div class="faint small">子代理 · 主代理在第 2 回合第 3 轮交给它 · 18:09</div>
 <div style="font-size:20px;font-weight:600;margin:4px 0 10px">找出所有读环境变量的地方，列出文件和行号</div>
 {row(1, '搜', 'rg "env::var" src/', '6 处')}{row(2, '读', 'src/env.rs')}{row(3, '读', 'src/main.rs')}
-</div><div style="width:620px;flex:none;border-left:1px solid {C["line"]};padding:18px 28px" class="muted">
-会话条不换：主会话照常画，子代理那一段用黑框框出来，框外变淡。<br>标题前的“‹ 主会话”就是回去的路。<br>步数多的子代理，框里还是一轮一段。<br>
+</div><div style="width:620px;flex:none;border-left:1px solid {C["line"]};padding:18px 28px;{note_style()}">
+注：会话条不换：主会话照常画，子代理那一段用黑框框出来，框外变淡。<br>标题前的“‹ 主会话”就是回去的路。<br>步数多的子代理，框里还是一轮一段。<br>
 <span class="key">Backspace</span> 回到主会话第 2 回合第 3 轮。</div></div>'''
     out.append(panel('在子代理里面', '对话里在“子代理”那一步按 Enter 进入；按 Backspace 回到主会话',
                      bar(f'<span class="faint">‹ 主会话</span><span style="font-size:17px;font-weight:600">子代理：找出读环境变量的地方</span>'
@@ -137,17 +142,21 @@ def board_strip():
                      bar(title_left()) + strip_(TURNS, focus_turn=2, bg_tasks=BG_TASKS, marks=hits, focus_all=True) + srch))
 
     # 5. dataset sample without clock times: step axis
-    ST = [turn(1, 0, 45, '修复 parse_date 对时区的处理', 9, fails=(2, 4, 8))]
-    ST[0]['steps'] = 45
+    rnd = __import__('random').Random(7)
+    cells = []
+    for i in range(45):
+        cells.append('model' if i % 2 == 0 else ('bad' if i in (13, 25, 41) else 'tool'))
+    ST = [dict(n=1, start=0, end=45, steps=45, prompt='修复 parse_date 对时区的处理', rounds=[], cells=cells, fails=3)]
     tick = {1: '第 1 步'}
     sample = f'''<div style="display:flex;align-items:center;gap:20px;height:64px;padding:0 36px;background:{C["side"]};border-bottom:1px solid {C["line"]}">
 <span style="font-weight:600">第 3 / 8 条采样</span><span class="bad">✗ 没通过 · 奖励 0.0</span><span class="muted">达到步数上限 · 45 步</span>
 <span class="faint small">判定：环境问题？否</span><span style="flex:1"></span>
 <span class="small"><span class="key">[</span> <span class="key">]</span> 换这道题的另一条采样</span></div>'''
-    out.append(panel('数据集里的一条采样（没有时间戳）', '没有时钟时间的轨迹按步数画：一步一样宽，刻度写第几步',
-                     bar(title_left('swe-mini · 第 117 题', '<span class="faint small">数据集 · 8 条采样</span>'))
+    out.append(panel('数据集里的一条采样（没有时间戳）', '没有时钟时间的轨迹按步数画：一步一格，蓝是模型的一步，青是工具的一步，红是工具报错；不画用时比例和后台任务',
+                     bar('<span class="faint">‹ 题目表</span><span class="faint">swe-mini</span><span style="font-size:17px;font-weight:600">第 117 题</span>'
+                         '<span class="faint small">8 条采样</span>')
                      + sample + strip_(ST, focus_all=True, tick_fmt=lambda t: tick[t['n']], legend=True)
-                     + '<div class="muted" style="padding:14px 36px 18px">长度表示步数，不表示时间；“离开”不会出现。</div>'))
+                     + '<div style="height:14px"></div>'))
 
     # 6. one turn
     one = [turn(1, at(9, 30), 26, '把 CI 里的 clippy 警告全修掉', 9, fails=(2, 5))]
@@ -172,8 +181,8 @@ def board_panels():
 <span class="small" style="font-weight:600">笔记 · 第 12 步</span>
 <span style="flex:1;border-bottom:2px solid {C["ink"]};padding-bottom:2px">断言写反了，期望值应该是文件里的 8080<span style="display:inline-block;width:2px;height:18px;background:{C["ink"]};vertical-align:middle"></span></span>
 <span class="faint small"><span class="key">Enter</span> 记下　清空就删掉　<span class="key">Esc</span> 不改了</span></div></div>
-<div style="width:620px;flex:none;border-left:1px solid {C["line"]};padding:18px 28px" class="muted">
-<div style="font-weight:600;color:{C["ink"]}">标注键是你的标注表</div>
+<div style="width:620px;flex:none;border-left:1px solid {C["line"]};padding:18px 28px;{note_style()}">
+<div style="font-weight:600;color:{C["ink"]}">注：标注键是你的标注表</div>
 <div style="margin-top:8px;line-height:2">
 <span class="key">g</span> 通过　<span class="key">b</span> 失败　<span class="key">u</span> 首个失败　<span class="key">i</span> 环境问题</div>
 <div style="margin-top:6px">小写标这一步；大写标整条（显示在标题右边）。再按一次去掉。</div>
@@ -199,33 +208,30 @@ def board_panels():
 <div class="muted" style="margin-top:6px">这条会话的摘录 · 约 3.8 万 token · 约 $0.12 · 发给 Anthropic（设置里的默认模型）</div>
 <div style="display:flex;gap:20px;align-items:center;margin-top:10px" class="small"><span>☐ 这个项目以后不用再问 <span class="key">x</span></span><span style="flex:1"></span>
 <span class="faint">返回 <span class="key">Esc</span></span><span style="padding:4px 14px;border-radius:6px;background:{C["ink"]};color:{C["bg"]}">发送 Enter</span></div>
-<div class="faint small" style="margin-top:6px">（第一次在一个项目里问时先出这个框；确认后才有上面的回答）</div></div></div></div>'''
+<div class="small" style="margin-top:8px;padding:4px 8px;border-radius:4px;{note_style()}">注：第一次在一个项目里问时先出这个框；确认后才有上面的回答</div></div></div></div>'''
     out.append(panel('问这条会话', '设置里打开 LLM 功能后，按 a；右侧面板换成问答，对话变淡但还能上下移动', bar(title_left()) + ask))
 
     # 3. copy menu + 4. help + 5. export, side by side
     half = (PW - 40) // 2
-    copy = f'''<div style="height:330px;display:flex">
+    copy = f'''<div style="height:360px;display:flex">
 <div style="flex:1;padding:20px 28px;background:{C["card"]};position:relative">
 <div class="faint small">第 2 回合 · 第 2 轮 · 第 12 步</div>
 <div class="mono" style="font-size:17px;margin-top:8px">cargo test -p config</div>
 <div class="bad">✗ 1 项失败 · 退出码 101</div>
 <div class="mono" style="margin-top:14px;background:{C["code"]};border-radius:8px;padding:10px 14px;font-size:13px;line-height:1.65;height:150px;overflow:hidden;color:{C["muted"]}">running 7 tests<br>test layers::defaults ... ok<br>test layers::file_overrides_default ... FAILED<br>…</div>
 <div style="position:absolute;right:28px;top:44px;width:330px;padding:8px;border-radius:10px;background:{C["bg"]};border:1px solid {C["line2"]};box-shadow:0 8px 24px #0002">
-{''.join(f'<div style="display:flex;gap:12px;align-items:center;min-height:40px;padding:0 10px;border-radius:6px;{"background:"+C["sel"] if i == 1 else ""}"><span class="key">{i}</span><span>{x}</span></div>' for i, x in enumerate(['命令', '输出（23 行）', '命令和输出', '这一步的 JSON', '原文位置 session.jsonl:214'], 1))}
+{''.join(f'<div style="display:flex;gap:12px;align-items:center;min-height:44px;padding:0 10px;border-radius:6px;{"background:"+C["sel"] if i == 1 else ""}"><span class="key">{i}</span><span>{x}</span></div>' for i, x in enumerate(['命令', '输出（23 行）', '命令和输出', '这一步的 JSON', '原文位置 session.jsonl:214'], 1))}
 <div class="faint small" style="padding:6px 10px 2px">按数字复制 · <span class="key">Esc</span> 关掉</div></div></div></div>'''
     keys = [('移动', [('j k', '上下一行'), ('[ ]', '上一回合 / 下一回合'), ('n p', '下一个 / 上一个值得看的地方'), ('Enter', '打开这一步，或进入子代理'), ('Backspace', '退回上一个位置')]),
             ('看', [('1–4', '概览 对话 改动 原文'), ('v', '这一回合按轮 / 逐条'), ('/', '搜索这条会话'), ('o', '这一步的原文'), ('End', '跟到最新')]),
-            ('记', [('g b u i', '标注（大写标整条）'), ('m M', '笔记'), ('c', '复制'), ('a s', '问这条会话 / 回合摘要'), ('Ctrl+E', '导出这条')])]
-    hp = ''.join(f'<div style="flex:1"><div class="faint small" style="margin-bottom:6px">{g}</div>' +
-                 ''.join(f'<div style="display:flex;gap:12px;min-height:34px;align-items:center"><span class="mono small" style="width:84px;flex:none;color:{C["ink"]}">{k}</span><span class="small muted">{v}</span></div>' for k, v in ks)
+            ('记', [('g b u i', '你的标注表里的键（大写标整条）'), ('m M', '笔记'), ('c', '复制'), ('a s', '问这条会话 / 回合摘要'), ('Ctrl+E', '导出这条')]),
+            ('回放', [('空格', '开始 / 暂停'), ('+ -', '快一点 / 慢一点'), ('Esc', '停下'), ('Enter', '停下并打开这一步')])]
+    hp = ''.join(f'<div style="flex:1 1 40%"><div class="faint small" style="margin-bottom:6px">{g}</div>' +
+                 ''.join(f'<div style="display:flex;gap:12px;min-height:40px;align-items:center"><span class="mono" style="width:80px;flex:none;font-size:14px;color:{C["ink"]}">{k}</span><span class="muted" style="font-size:14px">{v}</span></div>' for k, v in ks)
                  + '</div>' for g, ks in keys)
-    helpb = f'''<div style="height:330px;padding:22px 28px;background:{C["card"]}">
+    helpb = f'''<div style="height:560px;overflow:hidden;padding:22px 28px;background:{C["card"]}">
 <div style="display:flex"><span style="font-weight:600">快捷键</span><span style="flex:1"></span><span class="faint small"><span class="key">?</span> 或 <span class="key">Esc</span> 关掉</span></div>
-<div style="display:flex;gap:28px;margin-top:14px">{hp}</div></div>'''
-    out.append('<div style="display:flex;gap:40px">' +
-               panel('复制', '选中一步按 c；菜单贴着详情右上角', copy, half) +
-               panel('快捷键', '按 ?；三列，和设置 › 快捷键是同一份', helpb, half) + '</div>')
-
+<div style="display:flex;flex-wrap:wrap;gap:6px 28px;margin-top:10px">{hp}</div></div>'''
     exp = f'''<div style="height:360px;display:flex;align-items:center;justify-content:center;background:{C["side"]}">
 <div style="width:560px;padding:22px 26px;border-radius:12px;background:{C["bg"]};border:1px solid {C["line2"]};box-shadow:0 12px 32px #0002">
 <div style="font-weight:600;font-size:17px">导出这一条轨迹</div>
@@ -236,14 +242,20 @@ def board_panels():
 <div style="display:flex;gap:16px;margin-top:12px"><span class="faint" style="width:56px">脱敏</span><span>☑ 去掉密钥和本机路径</span></div>
 <div style="display:flex;gap:18px;margin-top:20px;justify-content:flex-end" class="small"><span class="faint">取消 <span class="key">Esc</span></span>
 <span style="padding:4px 14px;border-radius:6px;background:{C["ink"]};color:{C["bg"]}">导出 Enter</span></div></div></div>'''
-    flat = f'''<div style="height:360px;padding:16px 36px;overflow:hidden">
+    flat = f'''<div style="height:560px;padding:16px 36px;overflow:hidden">
 <div class="faint small" style="margin-bottom:6px">第 2 回合 · 逐条（<span class="key">v</span> 切回按轮）</div>
 <div class="muted" style="padding:6px 0 6px 64px">先看一下现在的 config 模块结构。</div>
 {row(1, '读', 'src/config/mod.rs', indent=0)}{row(2, '搜', 'rg "fn load" src/', '3 处', indent=0)}
 <div class="muted" style="padding:6px 0 6px 64px">现在是一次性读文件再覆盖两个环境变量。我新建 layers.rs……</div>
-{row(3, '新建', 'src/config/layers.rs', '+118', indent=0)}{row(4, '测试', 'cargo test -p config', '✗ 1 项失败', 'fail', indent=0)}</div>'''
+{row(3, '新建', 'src/config/layers.rs', '+118', indent=0)}{row(4, '改', 'src/config/mod.rs', '+22 −41', indent=0)}{row(5, '改', 'src/main.rs', '+3 −5', indent=0)}
+<div class="muted" style="padding:6px 0 6px 64px">编译一下再跑这个包的测试。</div>
+{row(6, '跑', 'cargo build', indent=0)}{row(7, '测试', 'cargo test -p config', '✗ 1 项失败', 'fail', indent=0)}
+<div class="muted" style="padding:6px 0 6px 64px">有一项失败：file_overrides_default，期望端口写反了。</div>{row(8, '读', 'tests/config.rs', indent=0)}</div>'''
     out.append('<div style="display:flex;gap:40px">' +
-               panel('导出', 'Ctrl+E；读会话时导出这一条，列表里导出选中的', exp, half) +
+               panel('复制', '选中一步按 c；菜单贴着详情右上角', copy, half) +
+               panel('导出', 'Ctrl+E；读会话时导出这一条，列表里导出选中的', exp, half) + '</div>')
+    out.append('<div style="display:flex;gap:40px">' +
+               panel('快捷键', '按 ?；和设置 › 快捷键是同一份，标注键从你的标注表读', helpb, PW - half - 40) +
                panel('逐条', '按 v：这一回合不分轮，模型的话和步骤按发生顺序排', flat, half) + '</div>')
     return L.page(W, 0, '<div style="padding:32px 24px">' + ''.join(out) + '</div>').replace(
         f'width:{W}px;height:0px;overflow:hidden', f'width:{W}px')

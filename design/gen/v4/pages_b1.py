@@ -35,7 +35,7 @@ STRIP_H = 97
 
 # ---------------- 改动 ----------------
 
-FILES = [('src/config/', 'layers.rs', 118, 0, 3), ('src/config/', 'mod.rs', 41, 63, 4), ('src/', 'main.rs', 6, 9, 2),
+FILES = [('src/config/', 'layers.rs', 118, 0, 3), ('src/config/', 'mod.rs', 7, 10, 4), ('src/', 'main.rs', 6, 9, 2),
          ('src/', 'env.rs', 12, 7, 2), ('tests/', 'config.rs', 36, 4, 3), ('', 'README.md', 14, 3, 1)]
 
 
@@ -56,8 +56,10 @@ def changes():
 <span class="small" style="width:66px;text-align:right">+{a} <span class="faint">−{dl}</span></span>
 {f'<span class="faint small" style="width:34px;text-align:right">{n} 次</span>' if W >= 1600 else ''}</div>''')
     left = (f'<div style="width:{400 if W >= 1600 else 300}px;flex:none;padding:16px 24px;background:{C["side"]};overflow:hidden">'
-            f'<div style="display:flex;align-items:baseline"><span style="font-weight:600">改了 6 个文件</span>'
-            f'<span class="faint small" style="margin-left:10px">+227 −86{" · 深色是加的行，浅色是删的行" if W >= 1600 else ""}</span></div>{"".join(rows)}</div>')
+            f'<div style="display:flex;align-items:center"><span style="font-weight:600">改了 6 个文件</span>'
+            f'<span class="faint small" style="margin-left:10px">+193 −33</span><span style="flex:1"></span>'
+            f'<span class="faint small" style="display:flex;gap:10px;align-items:center"><span style="width:14px;height:7px;border-radius:2px;background:{C["add_bar"]}"></span>加'
+            f'<span style="width:14px;height:7px;border-radius:2px;background:{C["del_bar"]}"></span>删</span></div>{"".join(rows)}</div>')
 
     # where in the file each edit landed (fraction ranges of the file)
     HITS = {9: [(0, .06), (.55, .95)], 17: [(.16, .2), (.62, .7)], 24: [(.6, .74)], 3: [(.68, .72)]}
@@ -70,7 +72,7 @@ def changes():
     # this file's edits
     er = [f'''<div style="display:flex;gap:12px;align-items:center;min-height:56px;padding:0 12px;margin:0 -12px;border-radius:8px;background:{C["sel"]};box-shadow:inset 3px 0 0 {C["ink"]}">
 <div style="flex:1"><div style="font-weight:600">合起来看</div><div class="faint small">这条会话对它的净改动</div></div>
-<span class="small">+41 <span class="faint">−63</span></span></div>''']
+<span class="small">+7 <span class="faint">−10</span></span></div>''']
     for (turn, step, t, kind, a, d, (res, txt)) in FILE_EDITS:
         col = C['bad'] if res == '✗' else (C['muted'])
         mark = {'✗': '✗', '✓': '通过', None: '—'}[res]
@@ -80,10 +82,11 @@ def changes():
 <div class="small ell" style="color:{col}">之后：{e(txt)}</div>{fmap(turn, step)}</div>
 <span class="small" style="padding-top:2px">+{a} <span class="faint">−{d}</span></span></div>''')
     middle = (f'<div style="width:{420 if W >= 1600 else 360}px;flex:none;padding:16px 28px;border-right:1px solid {C["line"]};overflow:hidden">'
-              f'<div style="display:flex;align-items:baseline;margin-bottom:10px"><span style="font-weight:600">mod.rs 改了 4 次</span>'
-              f'<span class="faint small" style="margin-left:10px">上面会话条里的黑色短线</span></div>{"".join(er)}'
-              f'<div class="faint small" style="margin-top:18px;line-height:1.7">每行下面的细条是整个文件，黑色是这次动到的地方</div>'
-              f'<div class="faint small" style="margin-top:6px;line-height:1.7">↑↓ 换一次改动　Enter 在对话里看这一步</div></div>')
+              f'<div style="display:flex;align-items:center;margin-bottom:10px"><span style="font-weight:600">mod.rs 改了 4 次</span>'
+              f'<span style="flex:1"></span><span class="faint small" style="display:flex;gap:8px;align-items:center">'
+              f'<span style="width:3px;height:10px;border-radius:1px;background:{C["ink"]}"></span>时刻'
+              f'<span style="width:16px;height:5px;border-radius:2px;background:{C["track"]};position:relative"><span style="position:absolute;left:5px;width:5px;top:0;bottom:0;background:{C["ink"]}"></span></span>文件里的位置</span></div>{"".join(er)}'
+              f'<div class="faint small" style="margin-top:18px;line-height:1.7"><span class="key">Tab</span> 换栏　<span class="key">j</span> <span class="key">k</span> 上下　<span class="key">Enter</span> 在对话里看这一步</div></div>')
 
     # side by side
     def cell(no, text, kind, side):
@@ -138,7 +141,7 @@ def changes():
         mode = f'<span style="color:{C["ink"]}">并排</span>　上下'
     diff = f'''<div style="flex:1;min-width:0;padding:16px 32px;overflow:hidden">
 <div style="display:flex;align-items:baseline;gap:14px"><span class="mono" style="font-size:17px;font-weight:500">src/config/mod.rs</span>
-<span class="small" style="white-space:nowrap">+41 <span class="faint">−63</span></span><span class="faint small">{"合起来看 · 会话开始前 → 会话结束后" if W >= 1600 else "合起来看"}</span><span style="flex:1"></span>
+<span class="small" style="white-space:nowrap">+7 <span class="faint">−10</span></span><span class="faint small">{"合起来看 · 会话开始前 → 会话结束后" if W >= 1600 else "合起来看"}</span><span style="flex:1"></span>
 <span class="faint small">{mode}　<span class="key">c</span> 复制</span></div>
 {body}</div>'''
     marks = [(t, f'第 {s} 步') for (_, s, t, *_r) in FILE_EDITS]
@@ -203,7 +206,7 @@ def raw():
 <span class="faint small" style="width:64px;text-align:right">{t}</span>
 <span class="faint small" style="width:56px;text-align:right">{b / 1024:.1f} KB</span></div>''')
     middle = f'''<div style="width:{720 if W >= 1600 else 600}px;flex:none;padding:16px 32px;border-right:1px solid {C["line"]}">
-<div style="display:flex;align-items:baseline;margin-bottom:8px"><span style="font-weight:600">session.jsonl</span><span class="faint small" style="margin-left:10px">第 203–221 行 · 都在第 2 回合第 2 轮</span></div>
+<div style="display:flex;align-items:baseline;margin-bottom:8px"><span style="font-weight:600">session.jsonl</span><span class="faint small" style="margin-left:10px">第 214 行前后 · 都在第 2 回合第 2 轮</span></div>
 {"".join(rows)}
 <div class="faint small" style="margin-top:16px">j / k 上下一行　Enter 展开　Backspace 回到对话</div></div>'''
 
@@ -215,7 +218,7 @@ def raw():
         (0, 'toolUseResult', 'object', '{4}'), (1, 'stdout', 'string', '23 行'), (1, 'stderr', 'string', '""'),
         (1, 'interrupted', 'bool', 'false'), (0, 'uuid', 'string', '"u000214"'), (0, 'parentUuid', 'string', '"u000213"'),
     ]
-    tr = ''.join(f'''<div style="display:flex;gap:14px;min-height:30px;align-items:center;padding-left:{d * 22}px">
+    tr = ''.join(f'''<div style="display:flex;gap:14px;min-height:34px;align-items:center;padding-left:{d * 22}px">
 <span class="mono" style="font-size:13.5px;{"color:"+C["bad"]+";font-weight:600" if k == "is_error" else ""}">{e(k)}</span>
 <span class="faint small">{t}</span><span class="mono ell" style="font-size:13.5px;color:{C["muted"]}">{e(v)}</span></div>''' for d, k, t, v in tree)
     right = f'''<div style="flex:1;min-width:0;padding:16px 32px;background:{C["card"]}">

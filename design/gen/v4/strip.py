@@ -44,6 +44,11 @@ def rounds(turn):
     rows below show the real order). A check that did not pass is the red end of its round.
     Mock only: the app sums recorded model / tool time per round."""
     out = []
+    if 'cells' in turn:  # no clock times: one cell per step, coloured by who acted, red for a failed result
+        for i, kind in enumerate(turn['cells']):
+            a, b = turn['start'] + i, turn['start'] + i + 1
+            out.append((a, b, '', '✗' if kind == 'bad' else None, [(kind, a, b)]))
+        return out
     for (rs, re_, summary, verify, steps) in turn['rounds']:
         m = rs + (re_ - rs) * 0.56
         bad = bool(verify and verify.startswith('✗'))
@@ -90,7 +95,15 @@ def strip(W, C, theme='light', turns=(), highlights=(), focus_turn=None, bg_task
     H = 88
     p = []
     # legend, top right
-    if legend:
+    step_axis = any('cells' in t for t in turns)
+    if legend and step_axis:
+        sw = lambda c: f'<span style="display:inline-block;width:12px;height:12px;border-radius:3px;background:{c}"></span>'
+        p.append(f'<div style="position:absolute;right:24px;top:{y_ax}px;display:flex;gap:18px;align-items:center;'
+                 f'font-size:13px;color:{C["muted"]};background:{C["bg"]};padding-left:16px">'
+                 f'<span style="display:flex;gap:6px;align-items:center">{sw(P["model"])}模型的一步</span>'
+                 f'<span style="display:flex;gap:6px;align-items:center">{sw(P["tool"])}工具的一步</span>'
+                 f'<span style="display:flex;gap:6px;align-items:center">{sw(P["bad"])}工具报错</span></div>')
+    elif legend:
         sw = lambda c, extra='': f'<span style="display:inline-block;width:12px;height:12px;border-radius:3px;background:{c};{extra}"></span>'
         hatch = (f'background:repeating-linear-gradient(135deg,{P["tool"]} 0 3px,{C["bg"]} 3px 5px)')
         p.append(f'<div style="position:absolute;right:24px;top:{y_ax}px;display:flex;gap:18px;align-items:center;'

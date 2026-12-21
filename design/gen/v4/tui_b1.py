@@ -11,7 +11,7 @@ from data import FILE_EDITS, MOD_NET, RAW_LINES, at, hm
 from tui import COLS, ROWS, Grid, cw, fit
 
 T.P.update(add_bg='#2A2A24', del_bg='#202226', hatch='#2B2D33')
-FILES = [('src/config/', 'layers.rs', 118, 0, 3), ('src/config/', 'mod.rs', 41, 63, 4), ('src/', 'main.rs', 6, 9, 2),
+FILES = [('src/config/', 'layers.rs', 118, 0, 3), ('src/config/', 'mod.rs', 7, 10, 4), ('src/', 'main.rs', 6, 9, 2),
          ('src/', 'env.rs', 12, 7, 2), ('tests/', 'config.rs', 36, 4, 3), ('', 'README.md', 14, 3, 1)]
 
 
@@ -39,7 +39,7 @@ def changes():
     L = 40
     r = 7
     c = g.put(r, 2, '改了 6 个文件', 'ink', bold=True)
-    g.put(r, c + 2, '+227 −86', 'faint')
+    g.put(r, c + 2, '+193 −33', 'faint')
     r += 2
     maxf = max(a + d for *_, a, d, n in FILES)
     cur = None
@@ -61,21 +61,24 @@ def changes():
         g.put(r, 27, num, 'ink', bg)
         g.put(r, L - 3, f'{n}次', 'faint', bg)
         r += 2
-    g.put(r, 2, '━ 亮的是加的行，暗的是删的行', 'faint')
+    c = g.put(r, 2, '━', 'muted')
+    c = g.put(r, c + 1, '加', 'faint')
+    c = g.put(r, c + 2, '━', 'line')
+    g.put(r, c + 1, '删', 'faint')
     vline(g, L + 1)
 
     # middle: this file's edits, each with what came after and where in the file it landed
     M0, MW = L + 3, 48
     r = 7
     c = g.put(r, M0, 'mod.rs 改了 4 次', 'ink', bold=True)
-    g.put(r, c + 2, '▲ 会话条上的位置', 'faint')
+    g.put(r, c + 2, '', 'faint')
     r += 2
     g.fill_bg(r, M0 - 1, M0 + MW, 'sel')
     g.fill_bg(r + 1, M0 - 1, M0 + MW, 'sel')
     g.put(r, M0 - 1, '▌', 'ink', 'sel')
     g.put(r + 1, M0 - 1, '▌', 'ink', 'sel')
     g.put(r, M0 + 1, '合起来看', 'ink', 'sel', bold=True)
-    g.put(r, M0 + MW - 9, '+41 −63', 'ink', 'sel')
+    g.put(r, M0 + MW - 9, '+7 −10', 'ink', 'sel')
     g.put(r + 1, M0 + 1, '这条会话对它的净改动', 'faint', 'sel')
     r += 3
     HITS = {9: [(0, .06), (.55, .95)], 17: [(.16, .2), (.62, .7)], 24: [(.6, .74)], 3: [(.68, .72)]}
@@ -90,7 +93,6 @@ def changes():
         for (fa, fb) in HITS[step]:
             g.put(r + 2, M0 + 1 + int(fa * mw), '━' * max(int((fb - fa) * mw), 1), 'ink')
         r += 4
-    g.put(r, M0 + 1, '细线是整个文件，亮的是这次动到的地方', 'faint')
     vline(g, M0 + MW + 1)
 
     # right: side by side net diff
@@ -99,9 +101,9 @@ def changes():
     half = (RW - 3) // 2
     r = 7
     c = g.put(r, R0, 'src/config/mod.rs', 'ink', bold=True)
-    c = g.put(r, c + 2, '+41 −63', 'ink')
+    c = g.put(r, c + 2, '+7 −10', 'ink')
     g.put(r, c + 2, '合起来看：会话开始前 → 结束后', 'faint')
-    g.put(r, COLS - 16, 'u 上下  c 复制', 'faint')
+    g.put(r, COLS - 8, 'c 复制', 'faint')
     r += 2
     g.put(r, R0 + 5, '之前', 'faint')
     g.put(r, R0 + half + 3 + 5, '之后', 'faint')
@@ -135,7 +137,7 @@ def changes():
         side(R0, 58 + i, ln, 'same', 'old')
         side(R0 + half + 3, 55 + i, ln, 'same', 'new')
         r += 1
-    hints(g, [('j/k', '文件'), ('Tab', '到改动次数'), ('Enter', '在对话里看这一步'), ('u', '并排/上下'), ('c', '复制'),
+    hints(g, [('Tab', '换栏'), ('j/k', '上下'), ('Enter', '在对话里看这一步'), ('c', '复制'),
               ('1-4', '换页'), ('?', '全部快捷键')], legend=True)
     return g
 
