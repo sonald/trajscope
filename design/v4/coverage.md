@@ -48,7 +48,7 @@ v4 的终端稿子（`tui-convo.png`、`tui-changes.png`、`tui-raw.png`、`tui-
 | 统计（周/月、查询、用一句话问、按项目、按天、花得最多） | B2 `b2-stats.png`、`tui-stats.png`；月、正在算 B3 `b3-states.png` |
 | 数据集、题目表、一道题的采样、两条对比 | B3 `b3-datasets.png`、`b3-tasks.png`、`b3-group.png`、`b3-compare.png`；终端 `tui-tasks.png`、`tui-group.png` |
 | 有奖励的数据集（奖励、分项、平均奖励）；题目表某类为空、审查队列看完、没有数据集 | B3 `b3-states.png` 最下面一排 |
-| 设置（来源 / 模型 / 发送 / 快捷键） | B3 `b3-settings.png`（一整页两栏；快捷键 = 帮助） |
+| 设置（来源 / 模型 / 发送 / 快捷键） | B3 `b3-settings.png`（一整页两栏）；快捷键改成设置里的第 5 节，统一配置所有按键（12-21 用户要求，见 `IMPLEMENT.md`，稿子第 6 步画） |
 | 判定列（新建、试跑、全部运行、发送确认） | B3 `b3-judges.png`、`b3-dialogs.png`、`b3-states.png`（空）；终端 `tui-judges.png` |
 | 审查队列 | B3 `b3-review.png` |
 | 打开 HuggingFace 数据集、改映射、拖进来的文件 | B3 `b3-dialog-data.png`、`b3-dialogs.png` |
