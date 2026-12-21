@@ -297,7 +297,7 @@ def sessions():
         d = dur(t['end'] - t['start'])
         g.put(r + 1 + i, COLS - 2 - cw(d), d, 'faint')
     g.put(ROWS - 3, X, 'Enter 打开   ↑/↓ 换一条', 'ink')
-    hints(g, [('↑/↓', '选'), ('Enter', '打开'), ('Tab', '到筛选'), ('Esc', '清空/回主页'), ('Ctrl+E', '导出'), ('?', '全部快捷键')])
+    hints(g, [('↑/↓', '选'), ('Enter', '打开'), ('Tab', '到筛选'), ('Esc', '清空/回主页'), ('Ctrl+E', '导出'), ('F1', '全部快捷键')])
     return g
 
 
