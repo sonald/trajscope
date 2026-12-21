@@ -1082,6 +1082,14 @@ impl AppView {
     }
 
     /// The key pressed as the handlers know it: through the key table, for where the app is
+    /// A key from a script (`TSCOPE_KEYS`), as if pressed: through the key table, then the page.
+    pub fn script_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let scopes = self.scopes(window, cx);
+        if let Some(k) = self.keymap.translate(&scopes, &tscope_service::keymap::normalize(key)) {
+            self.press(&k, window, cx);
+        }
+    }
+
     /// now. None: a default key you moved elsewhere.
     pub fn key_of(&self, k: &Keystroke, window: &Window, cx: &App) -> Option<String> {
         self.keymap.translate(&self.scopes(window, cx), &key_name(k)?)
@@ -1454,83 +1462,65 @@ impl AppView {
     }
 
     /// The main navigation on the left (board app shell). 数据集, 统计 and 设置 come in M3.
+    /// The top row (design/v4 B2): the wordmark, then the pages, each with its key from the key
+    /// table; the page you are on in ink, underlined.
     fn nav(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let item = |id: &'static str, icon: IconName, name: &'static str, on: bool, ready: bool| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .gap(px(12.))
-                .h(px(40.))
-                .px(px(12.))
-                .rounded(px(8.))
-                .when(on, |d| d.bg(p.sel).font_weight(FontWeight::MEDIUM))
-                .text_color(if on {
-                    p.ink
-                } else if ready {
-                    p.muted
-                } else {
-                    p.faint
-                })
-                .when(ready && !on, |d| d.cursor_pointer().hover(|s| s.text_color(p.ink)))
-                .child(Icon::new(icon).size(px(18.)).text_color(if on { p.ink } else { p.faint }))
-                .child(name)
-        };
-        div()
+        type Go = fn(&mut AppView, &mut Window, &mut Context<AppView>);
+        let pages: [(&'static str, &'static str, bool, Go); 7] = [
+            ("nav-home", "global.home", self.screen == Screen::Home, |v, w, cx| v.enter_home(w, cx)),
+            ("nav-sessions", "global.sessions", self.screen == Screen::Sessions, |v, w, cx| v.enter_sessions(w, cx)),
+            (
+                "nav-data",
+                "global.datasets",
+                matches!(self.screen, Screen::Datasets | Screen::Tasks | Screen::Group | Screen::Compare),
+                |v, w, cx| v.enter_datasets(w, cx),
+            ),
+            ("nav-stats", "global.stats", self.screen == Screen::Stats, |v, w, cx| v.enter_stats(w, cx)),
+            ("nav-judges", "global.judges", self.screen == Screen::Judges, |v, w, cx| v.enter_judges(w, cx)),
+            ("nav-review", "global.review", self.screen == Screen::Review, |v, w, cx| v.enter_review(w, cx)),
+            ("nav-settings", "global.settings", self.screen == Screen::Settings, |v, w, cx| v.enter_settings(w, cx)),
+        ];
+        let mut row = div()
             .flex_none()
-            .w(px(220.))
-            .h_full()
-            .bg(p.side)
+            .h(px(56.))
+            .w_full()
             .flex()
-            .flex_col()
-            .gap(px(4.))
-            .px(px(12.))
-            .py(px(20.))
+            .items_center()
+            .gap(px(30.))
+            .px(px(32.))
+            .border_b_1()
+            .border_color(p.line)
             .child(
                 div()
                     .flex()
                     .items_baseline()
-                    .gap(px(8.))
-                    .px(px(12.))
-                    .pb(px(20.))
-                    .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child("TrajScope"))
+                    .gap(px(6.))
+                    .mr(px(18.))
+                    .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child("TrajScope"))
                     .child(div().text_size(px(13.)).text_color(p.faint).child("轨迹镜")),
-            )
-            .child(
-                item("nav-home", IconName::LayoutDashboard, "主页", self.screen == Screen::Home, true)
-                    .on_click(cx.listener(|this, _, window, cx| this.enter_home(window, cx))),
-            )
-            .child(
-                item("nav-sessions", IconName::Inbox, "会话", self.screen == Screen::Sessions, true)
-                    .on_click(cx.listener(|this, _, window, cx| this.enter_sessions(window, cx))),
-            )
-            .child(
-                item(
-                    "nav-data",
-                    IconName::Folder,
-                    "数据集",
-                    matches!(self.screen, Screen::Datasets | Screen::Tasks | Screen::Group | Screen::Compare),
-                    true,
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.enter_datasets(window, cx))),
-            )
-            .child(
-                item("nav-stats", IconName::ChartPie, "统计", self.screen == Screen::Stats, true)
-                    .on_click(cx.listener(|this, _, window, cx| this.enter_stats(window, cx))),
-            )
-            .child(
-                item("nav-judges", IconName::CircleCheck, "判定列", self.screen == Screen::Judges, true)
-                    .on_click(cx.listener(|this, _, window, cx| this.enter_judges(window, cx))),
-            )
-            .child(
-                item("nav-review", IconName::Eye, "审查", self.screen == Screen::Review, true)
-                    .on_click(cx.listener(|this, _, window, cx| this.enter_review(window, cx))),
-            )
-            .child(div().flex_1())
-            .child(
-                item("nav-settings", IconName::Settings, "设置", self.screen == Screen::Settings, true)
-                    .on_click(cx.listener(|this, _, window, cx| this.enter_settings(window, cx))),
-            )
+            );
+        for (id, action, on, go) in pages {
+            let name = self.keymap.action(action).map(|a| a.name.clone()).unwrap_or_default();
+            let key = self.keymap.hint(action);
+            row = row.child(
+                div()
+                    .id(id)
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .border_b_2()
+                    .border_color(if on { p.ink } else { gpui_kit::transparent_black() })
+                    .cursor_pointer()
+                    .text_color(if on { p.ink } else { p.muted })
+                    .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .when(!on, |d| d.hover(|s| s.text_color(p.ink)))
+                    .child(name)
+                    .child(div().text_size(px(12.)).text_color(p.faint).font_weight(FontWeight::NORMAL).child(key))
+                    .on_click(cx.listener(move |this, _, window, cx| go(this, window, cx))),
+            );
+        }
+        row
     }
 
     /// The search box, big, as on both pages.
@@ -2723,16 +2713,34 @@ impl Render for AppView {
         let t = self.o.theme.clone();
         let body = match self.screen {
             Screen::First => self.first_open(p, cx),
-            Screen::Sessions => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.sessions(p, cx)),
-            Screen::Datasets => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.datasets_page(p, cx)),
-            Screen::Tasks => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.tasks_page(p, cx)),
-            Screen::Group => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.group_page(p, cx)),
-            Screen::Stats => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.stats_page(p, cx)),
-            Screen::Compare => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.compare_page(p)),
-            Screen::Settings => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.settings_page(p, cx)),
-            Screen::Judges => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.judges_page(p, cx)),
-            Screen::Review => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.review_page(p, cx)),
-            _ => div().flex_1().min_h_0().flex().child(self.nav(p, cx)).child(self.home(p, cx)),
+            Screen::Sessions => {
+                div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.sessions(p, cx))
+            }
+            Screen::Datasets => {
+                div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.datasets_page(p, cx))
+            }
+            Screen::Tasks => {
+                div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.tasks_page(p, cx))
+            }
+            Screen::Group => {
+                div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.group_page(p, cx))
+            }
+            Screen::Stats => {
+                div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.stats_page(p, cx))
+            }
+            Screen::Compare => {
+                div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.compare_page(p))
+            }
+            Screen::Settings => {
+                div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.settings_page(p, cx))
+            }
+            Screen::Judges => {
+                div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.judges_page(p, cx))
+            }
+            Screen::Review => {
+                div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.review_page(p, cx))
+            }
+            _ => div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.home(p, cx)),
         };
         let body = match self.opening.clone() {
             Some(o) => div().flex_1().min_h_0().flex().relative().child(body).child(self.dialog(&o, p, cx)),

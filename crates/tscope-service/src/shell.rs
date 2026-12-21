@@ -1279,7 +1279,22 @@ impl Shell {
         let ask_tql = matches!(self.screen, Screen::Stats | Screen::Review) && self.llm_ctx().is_some();
         json!({"screen": self.screen, "cursor": self.cursor, "keyed": self.keyed, "notice": self.notice, "editing": self.editing, "busy": self.busy(), "page": page,
             "export": self.export.as_ref().map(|s| s.vm()), "ask_tql": ask_tql, "tql_ask": self.tql_ask.as_ref().map(|a| a.vm()),
-            "hub_open": self.hub_open.as_ref().map(crate::hub_open::HubOpen::vm), "theme": self.theme_vm()})
+            "hub_open": self.hub_open.as_ref().map(crate::hub_open::HubOpen::vm), "theme": self.theme_vm(), "nav": self.nav_vm()})
+    }
+
+    /// The top line's pages, each `[screen, name, key]`, the key from the key table.
+    fn nav_vm(&self) -> Value {
+        let pages = ["home", "sessions", "datasets", "stats", "judges", "review", "settings"];
+        Value::Array(
+            pages
+                .iter()
+                .map(|id| {
+                    let action = format!("global.{id}");
+                    let name = self.keymap.action(&action).map(|a| a.name.clone()).unwrap_or_default();
+                    json!([id, name, self.keymap.hint(&action)])
+                })
+                .collect(),
+        )
     }
 
     /// Rows `from..from + count` of the reader's conversation (at most 100, 02 §7.2).

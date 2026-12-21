@@ -10,7 +10,8 @@
 //! - `TSCOPE_SEARCH="cargo test"` searches the session after opening, before the keys;
 //! - `TSCOPE_DATASET=name` starts the app shell on that dataset's task table, `TSCOPE_OPEN=org/name`
 //!   with the 打开 HuggingFace 数据集 dialog showing that name;
-//! - `TSCOPE_KEYS="enter j enter"` presses these keys after opening;
+//! - `TSCOPE_KEYS="enter j enter"` presses these keys after opening (the app shell too, through
+//!   the key table);
 //! - `TSCOPE_QUIT_AFTER=3` quits after this many seconds;
 //! - `TSCOPE_UTC_OFFSET=+08:00` shows clock times at this offset (default: the system's);
 //! - `TSCOPE_FOLLOW=0` does not jump to the latest turn of a file written in the last two
@@ -95,8 +96,19 @@ fn run_app(started: std::time::Instant) -> anyhow::Result<()> {
             report: std::env::var_os("TSCOPE_REPORT").map(|r| (started, PathBuf::from(r))),
             llm: llm_env(),
         };
-        gpui_kit::open_window(opts, cx, move |window, cx| cx.new(|cx| tscope_gpui::AppView::new(o, window, cx)))
-            .detach();
+        let keys: Vec<String> = std::env::var("TSCOPE_KEYS")
+            .map(|s| s.split_whitespace().map(str::to_string).collect())
+            .unwrap_or_default();
+        gpui_kit::open_window(opts, cx, move |window, cx| {
+            cx.new(|cx| {
+                let mut v = tscope_gpui::AppView::new(o, window, cx);
+                for k in &keys {
+                    v.script_key(k, window, cx);
+                }
+                v
+            })
+        })
+        .detach();
         if let Some(secs) = quit_after {
             cx.spawn(async move |cx| {
                 cx.background_executor().timer(Duration::from_secs_f64(secs)).await;

@@ -140,8 +140,8 @@ export function draw(frame: Frame, ui: Ui) {
   if (vm.screen !== "reader") {
     put(frame, top.x + 1, top.y, "TrajScope 轨迹镜", 20, st.bold)
     let x = top.x + 20
-    for (const [id, name, key] of SCREENS) {
-      const on = vm.screen === id || (id === "datasets" && (vm.screen === "tasks" || vm.screen === "group"))
+    for (const [id, name, key] of (vm.nav ?? SCREENS) as [string, string, string][]) {
+      const on = vm.screen === id || (id === "datasets" && (vm.screen === "tasks" || vm.screen === "group" || vm.screen === "compare"))
       const label = `${name} ${key}`
       put(frame, x, top.y, label, widthOf(label), on ? st.bold : st.muted)
       x += widthOf(label) + 3

@@ -1,4 +1,4 @@
-//! Colours, type and layout from `shared/theme.tokens.json` (generated from the v0.3 look by
+//! Colours, type and layout from `shared/theme.tokens.json` (generated from the v4 look by
 //! `scripts/gen-tokens.py`). Default light; dark follows the system. A chosen theme (06 M6-12,
 //! `tscope_service::theme`: `TSCOPE_THEME` or `tscope theme use`) replaces the colours, and its
 //! base fixes light or dark.
@@ -23,6 +23,21 @@ pub struct Palette {
     pub bad: Hsla,
     pub bad_soft: Hsla,
     pub code: Hsla,
+    /// v4 (design/gen/v4/look4.py): time away and empty tracks.
+    pub away: Hsla,
+    pub track: Hsla,
+    /// The data colours: the model working, a tool running (tool2: other turns), a check that
+    /// did not pass, a background task.
+    pub model: Hsla,
+    pub tool: Hsla,
+    pub tool2: Hsla,
+    pub fail: Hsla,
+    pub bgtask: Hsla,
+    /// A diff's added and removed lines: bars and row tints (never blue or green).
+    pub add_bar: Hsla,
+    pub del_bar: Hsla,
+    pub add_bg: Hsla,
+    pub del_bg: Hsla,
 }
 
 #[derive(Clone, Debug)]
@@ -65,6 +80,17 @@ fn palette(v: &Value) -> Palette {
         bad: hex(v, "bad"),
         bad_soft: hex(v, "bad_soft"),
         code: hex(v, "code"),
+        away: hex(v, "away"),
+        track: hex(v, "track"),
+        model: hex(v, "model"),
+        tool: hex(v, "tool"),
+        tool2: hex(v, "tool2"),
+        fail: hex(v, "fail"),
+        bgtask: hex(v, "bgtask"),
+        add_bar: hex(v, "add_bar"),
+        del_bar: hex(v, "del_bar"),
+        add_bg: hex(v, "add_bg"),
+        del_bg: hex(v, "del_bg"),
     }
 }
 

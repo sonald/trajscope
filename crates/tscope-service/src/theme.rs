@@ -1,8 +1,8 @@
 //! 06 M6-12 主题: the colours both apps draw with, from one file.
 //!
 //! A theme is a JSON file with the same keys as the `light` and `dark` blocks of
-//! `shared/theme.tokens.json` (bg, side, card, sel, line, line2, ink, muted, faint, accent,
-//! accent_hover, bad, bad_soft, code, scrim), plus `name` and `base` ("light" or "dark"). A key it
+//! `shared/theme.tokens.json` ([`KEYS`]: the surfaces and text, the v4 data colours model, tool,
+//! fail and their companions, accent, scrim), plus `name` and `base` ("light" or "dark"). A key it
 //! leaves out comes from its base; a value that is not `#rrggbb` is reported and the base's used
 //! instead. Type, layout and fonts are not in it (02 §8.3). Built in: 浅色, 深色, 高对比; the
 //! user's own go in `<config>/themes/*.json`.
@@ -26,7 +26,7 @@ pub const TOKENS: &str = include_str!("../../../shared/theme.tokens.json");
 const HIGH_CONTRAST: &str = include_str!("../../../shared/themes/high-contrast.json");
 
 /// The colour keys, in the tokens' order.
-pub const KEYS: [&str; 15] = [
+pub const KEYS: [&str; 26] = [
     "bg",
     "side",
     "card",
@@ -36,11 +36,22 @@ pub const KEYS: [&str; 15] = [
     "ink",
     "muted",
     "faint",
-    "accent",
-    "accent_hover",
     "bad",
     "bad_soft",
     "code",
+    "away",
+    "track",
+    "model",
+    "tool",
+    "tool2",
+    "fail",
+    "bgtask",
+    "add_bar",
+    "del_bar",
+    "add_bg",
+    "del_bg",
+    "accent",
+    "accent_hover",
     "scrim",
 ];
 
