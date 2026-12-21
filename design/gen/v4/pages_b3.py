@@ -177,7 +177,7 @@ def tasks():
 <span class="muted small" style="padding-bottom:5px">+ 加一列判定</span><span class="muted small" style="padding-bottom:5px">导出 <span class="key">Ctrl+E</span></span></div>
 <div style="display:flex;gap:{56 if wide else 36}px;margin-top:22px">
 {P.big(f"{p / n * 100:.0f}%", "采样通过", f"{p} / {n} 条评测过的")}{P.big(len(TASKS), "道题", f"{sum(len(t['samples']) for t in TASKS)} 条采样 · 每题 4 条")}
-{P.big(f"{(avg_steps('pass') * 0 + sum(len(x['cells']) for t in TASKS for x in t['samples']) / sum(len(t['samples']) for t in TASKS)):.0f} 步", "平均每条", f"通过的 {avg_steps('pass'):.0f} 步 · 没通过的 {avg_steps('fail'):.0f} 步")}{P.big("2 列", "判定列", "改对文件了吗已跑完 · 另一列试跑过")}</div>
+{P.big(f"{(avg_steps('pass') * 0 + sum(len(x['cells']) for t in TASKS for x in t['samples']) / sum(len(t['samples']) for t in TASKS)):.0f} 步", "平均每条", f"通过的 {avg_steps('pass'):.0f} 步 · 没通过的 {avg_steps('fail'):.0f} 步")}{P.big("3 列", "判定列", "改对文件了吗跑完了，在表里 · 两列只试跑过")}</div>
 <div style="margin-top:26px">{kind_bar(lw - 48)}</div>'''
     colhead = f'''<div class="faint small" style="display:flex;gap:22px;padding:14px 0 6px;border-bottom:1px solid {C["line"]}">
 <span style="flex:1">题目</span><span style="width:{180 if wide else 150}px">4 条采样 · 长度是步数</span><span style="width:84px">通过</span>
@@ -314,7 +314,7 @@ PAGES.append(('b3-compare', compare))
 
 DATASETS = [
     dict(name='swe-mini', src='nebius/SWE-agent-trajectories 的格式 · 本机文件', tasks=117, k=4, rate=.41, when='12月3日',
-         kinds=None, extra='结果是对错，没有奖励 · 2 列判定'),
+         kinds=None, extra='结果是对错，没有奖励 · 3 列判定'),
     dict(name='code-contests-rl', src='HuggingFace · demo-org/code-contests-rl · 第 1–40 训练步', tasks=300, k=8, rate=.63, when='12月9日',
          kinds=dict(mixed=142, all=96, none=58, uneval=0, infra=4), extra='奖励 0–1，没有通过线：大于 0 算通过 · 有训练步'),
     dict(name='codescout-6', src='OpenHands/CodeScout_Training_Rollouts 的格式 · 取了 24 行', tasks=6, k=4, rate=.25, when='12月14日',
@@ -746,9 +746,9 @@ def board_dialogs():
 <div class="faint small" style="margin-top:14px">模型写的查询，放进统计页的查询框，你看过再按 Enter 运行：</div>
 <div class="mono" style="margin-top:8px;padding:12px 14px;border-radius:8px;background:{C["bg"]}">| where started_at &gt; -7d and n_tool_errors &gt; 3 | sort -cost_usd</div>''',
                  btn('放进查询框', 'Enter') + btn('再问一句', 'Tab', False) + btn('关掉', 'Esc', False), w=760)
-    exp = dialog('导出 · swe-mini 题目表', f'''<div style="display:flex;gap:10px">{"".join(f'<span style="padding:6px 14px;border-radius:8px;{"background:"+C["ink"]+";color:"+C["bg"] if i == 0 else "box-shadow:inset 0 0 0 1px "+C["line2"]}">{f}</span>' for i, f in enumerate(["Parquet", "CSV", "TSM", "STS"]))}</div>
-{kv([("导出什么", "有对有错 · 39 道题", "156 条采样，每条一行"), ("写到", "~/exports/swe-mini-mixed.parquet", ""), ("脱敏", "打开", "先数一遍：会换掉 12 处（key 3、邮箱 9）")], 90)}''',
-                 btn('导出', 'Enter') + btn('关掉', 'Esc', False) + '<span class="faint small"><span class="key">←</span> <span class="key">→</span> 换格式</span>', w=760)
+    exp = dialog('导出 · swe-mini 题目表', f'''<div style="display:flex;gap:10px">{"".join(f'<span style="padding:6px 14px;border-radius:8px;{"background:"+C["ink"]+";color:"+C["bg"] if i == 0 else "box-shadow:inset 0 0 0 1px "+C["line2"]}">{f}</span>' for i, f in enumerate(["TSM", "STS", "Parquet", "CSV"]))}</div>
+{kv([("导出什么", "有对有错 · 39 道题", "156 条采样，每条一行（有轨迹，默认 TSM）"), ("写到", "~/Downloads/trajscope-20261221-1932.jsonl", ""), ("脱敏", "打开", "先数一遍：会换掉 12 处（key 3、邮箱 9）")], 90)}''',
+                 btn('导出', 'Enter') + btn('关掉', 'Esc', False) + '<span class="faint small"><span class="key">Tab</span> 换格式</span>', w=760)
     drop = ''.join(f'''<div style="display:flex;gap:16px;align-items:center;min-height:56px;padding:0 18px;border-radius:10px;background:{C["card"]};box-shadow:0 6px 20px rgba(0,0,0,.10),0 0 0 1px {C["line"]};margin-bottom:12px;width:820px">
 <span style="font-weight:600;width:150px;flex:none">{a}</span><span class="muted small" style="flex:1">{b}</span><span class="small">{c}</span></div>'''
                    for a, b, c in [('一个会话', 'session-2026-12-01.jsonl · 认出来是 Claude Code', '已经打开 ›'),
