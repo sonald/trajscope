@@ -14,9 +14,11 @@ import html
 
 e = html.escape
 
+import look4
+
 CHART = dict(
-    light=dict(model='#2f6fd6', tool='#00917a', bad='#c8402a', bgtask='#7fb8ab'),
-    dark=dict(model='#4a90ee', tool='#1aa88c', bad='#f0705e', bgtask='#3f7f72'),
+    light=dict(model=look4.LIGHT['model'], tool=look4.LIGHT['tool'], bad=look4.LIGHT['fail'], bgtask=look4.LIGHT['bgtask']),
+    dark=dict(model=look4.DARK['model'], tool=look4.DARK['tool'], bad=look4.DARK['fail'], bgtask=look4.DARK['bgtask']),
 )
 
 

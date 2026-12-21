@@ -15,7 +15,7 @@ from data import HIGHLIGHTS, MODEL_TEXT, ROUND2_STEPS, TEST_OUT, TURNS, dur, hm
 
 COLS, ROWS = 213, 49
 TERM_BG = '#17181B'  # the dark theme's own background: deepin-terminal does not report its colour
-P = dict(model='#4a90ee', tool='#1aa88c', model_d='#2B3E5C', tool_d='#1E453D', ink='#E9E7E2', muted='#B0ACA4', faint='#8A857D', accent='#93B2F2', bad='#F0705E', sel='#2F3A52',
+P = dict(model='#4a90ee', tool='#1aa88c', model_d='#2B3E5C', tool_d='#1E453D', ink='#E9E7E2', muted='#B0ACA4', faint='#8A857D', bad='#F0705E', sel='#2E2F33',
          band='#2C313C', line='#3A3D45', code='#2E2E2E', bar='#6A655E')
 
 
@@ -219,7 +219,7 @@ def build():
                 g.put(r, cx + Cw - cw(d), d, 'faint', bg)
                 if sel:
                     g.fill_bg(r, cx + 8, cx + Cw, 'sel')
-                    g.put(r, cx + 8, '▌', 'accent', 'sel')
+                    g.put(r, cx + 8, '▌', 'ink', 'sel')
                 r += 1
             g.put(r, cx + 8, fit(MODEL_TEXT[(2, 2)], Cw - 8), 'muted')
             r += 2
@@ -253,7 +253,7 @@ def build():
     r += 1
     from data import DIFF_BEFORE
     for sign, n, text in DIFF_BEFORE:
-        col = {'-': 'faint', '+': 'accent', ' ': 'muted'}[sign]
+        col = {'-': 'faint', '+': 'ink', ' ': 'muted'}[sign]
         g.put(r, rx, ' ' + fit(f'{n:>3} {sign} {text}', R - 2) + ' ', col, 'code')
         r += 1
     r += 1

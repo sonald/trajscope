@@ -14,34 +14,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from data import (BG_TASKS, DIFF_BEFORE, HIGHLIGHTS, MODEL_TEXT, ROUND2_STEPS, SESSION, TEST_CMD, TEST_OUT, TURNS,
                   dur, hm)
 
-e = html.escape
-
-LIGHT = dict(bg='#FAF9F7', side='#F2F0EC', card='#FFFFFF', sel='#E9EEF8', line='#E6E2DB', line2='#D3CDC3',
-             ink='#1D1C1A', muted='#57534C', faint='#6F6A62', accent='#2D59B5', bad='#B23A25',
-             bad_soft='#FBECE8', code='#F3F1ED', model='#6F6A62', tool='#B8B0A3', away='#ECE8E1',
-             bar='#CFC8BC', add='#2D59B5')
-DARK = dict(bg='#17181B', side='#1C1D21', card='#1F2125', sel='#252E40', line='#2B2D33', line2='#3A3D45',
-            ink='#E9E7E2', muted='#B0ACA4', faint='#99948C', accent='#93B2F2', bad='#F2907B',
-            bad_soft='#352220', code='#24262B', model='#A29D95', tool='#5E5A54', away='#25272C',
-            bar='#4A4740', add='#93B2F2')
-C = dict(LIGHT)
-
-SANS = "'Source Han Sans SC', 'Noto Sans CJK SC', sans-serif"
-MONO = "'Source Han Mono SC', 'Noto Sans Mono CJK SC', monospace"
-
-
-def css():
-    return f'''
-*{{box-sizing:border-box}}
-body{{margin:0;background:{C["bg"]};color:{C["ink"]};font-family:{SANS};font-size:15px;line-height:1.6;
- -webkit-font-smoothing:antialiased}}
-.mono{{font-family:{MONO}}}
-.faint{{color:{C["faint"]}}} .muted{{color:{C["muted"]}}} .bad{{color:{C["bad"]}}}
-.small{{font-size:13px}}
-.key{{display:inline-block;min-width:18px;padding:0 5px;border:1px solid {C["line2"]};border-radius:4px;
- font-size:12px;line-height:18px;text-align:center;color:{C["faint"]}}}
-.ell{{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
-'''
+from look4 import C, DARK, LIGHT, MONO, SANS, css, e, hatch, is_dark, mix, page, set_theme  # noqa: F401
 
 
 # ---------------- top bar ----------------
@@ -64,7 +37,7 @@ def topbar(W, tab):
 
 def strip(W, focus_turn=2, turns=None, highlights=None):
     import strip as S
-    html_, h = S.strip(W, C, 'dark' if C is not None and C.get('bg') == DARK['bg'] else 'light', turns=turns or TURNS,
+    html_, h = S.strip(W, C, 'dark' if is_dark() else 'light', turns=turns or TURNS,
                        focus_turn=focus_turn, bg_tasks=BG_TASKS if turns is None else ())
     return html_
 
@@ -90,13 +63,12 @@ def left_pane(w, sel_turn=2):
     for t in TURNS:
         sel = t['n'] == sel_turn
         bw = (t['end'] - t['start']) / longest * (w - 190)
-        fails = ''.join(f'<span style="width:7px;height:7px;border-radius:50%;background:{C["bad"]};display:inline-block;margin-left:3px"></span>'
-                        for _ in range(t['fails']))
+        fails = f'<span class="bad small">✗ {t["fails"]}</span>' if t['fails'] else ''
         rows.append(f'''<div style="padding:10px 10px 12px;margin:0 -10px;border-radius:8px;{"background:"+C["sel"] if sel else ""}">
 <div style="display:flex;gap:10px"><span class="faint" style="width:14px">{t["n"]}</span>
 <span style="flex:1;{"font-weight:600" if sel else ""};display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">{e(t["prompt"])}</span></div>
 <div style="display:flex;align-items:center;gap:8px;margin:6px 0 0 24px">
-<span style="height:6px;width:{bw:.0f}px;background:{C["bar"]};border-radius:3px"></span>
+{mix(t["rounds"], max(int(bw), 8), height=6, radius=2)}
 <span class="faint small" style="white-space:nowrap">{dur(t["end"] - t["start"])}</span>{fails}</div></div>''')
     return (f'<div style="width:{w}px;flex:none;padding:0 24px;background:{C["side"]};overflow:hidden">'
             + ''.join(rows) + '</div>')
@@ -134,8 +106,7 @@ def center_pane(wf=220, show_text=True):
         out.append(f'''<div style="display:flex;align-items:center;min-height:48px;gap:0;{"" if (opened or i == 1) and show_text and i == 2 else "border-top:1px solid "+C["line"]}">
 <span class="faint" style="width:64px;flex:none">第 {i} 轮</span>
 <span class="ell" style="flex:1;{"font-weight:600" if opened else ""}">{e(summary)}{vtxt}</span>
-<span style="position:relative;width:{wf}px;height:14px;flex:none;background:{C["away"]};border-radius:3px">
-<span style="position:absolute;left:{L:.1f}px;width:{Wd:.1f}px;top:0;height:14px;border-radius:3px;background:{C["bad"] if bad else (C["ink"] if opened else C["bar"])}"></span></span>
+<span style="position:relative;width:{wf}px;height:12px;flex:none;background:{C["track"]};border-radius:3px">{mix([(rs, re_, summary, verify, steps)], wf, height=12, span=(t["start"], t["end"]), sel=0 if opened else None)}</span>
 <span class="faint small" style="width:76px;text-align:right;flex:none">{dur(re_ - rs)}</span></div>''')
         if opened:
             # steps on the round's own axis
@@ -144,12 +115,12 @@ def center_pane(wf=220, show_text=True):
                 sL, sW = bx(a, b, rs, re_)
                 dcol = C['bad'] if st == 'fail' else C['muted']
                 out.append(f'''<div style="display:flex;align-items:center;min-height:44px;margin-left:40px;padding-left:24px;
-{"background:"+C["sel"]+";border-radius:8px;box-shadow:inset 3px 0 0 "+C["accent"] if sel else ""}">
+{"background:"+C["sel"]+";border-radius:8px;box-shadow:inset 3px 0 0 "+C["ink"] if sel else ""}">
 <span class="faint small" style="width:30px;flex:none">{n}</span>
 <span class="muted" style="width:40px;flex:none;font-size:14px">{kind}</span>
 <span class="mono ell" style="flex:1;font-size:13.5px">{e(title)} <span style="color:{dcol};font-family:{SANS};font-size:13px">{e(detail)}</span></span>
 <span style="position:relative;width:{wf}px;height:8px;flex:none">
-<span style="position:absolute;left:{sL:.1f}px;width:{sW:.1f}px;top:0;height:8px;border-radius:2px;background:{C["bad"] if st == "fail" else C["tool"]}"></span></span>
+<span style="position:absolute;left:{sL:.1f}px;width:{sW:.1f}px;top:0;height:8px;border-radius:2px;background:{C["fail"] if st == "fail" else C["tool"]}"></span></span>
 <span class="faint small" style="width:76px;text-align:right;flex:none">{dur(b - a)}</span></div>''')
             out.append(f'<div class="muted" style="padding:8px 0 10px 64px">{e(MODEL_TEXT[(2, 2)])}</div>')
     out.append(f'''<div style="border-top:1px solid {C["line"]};padding-top:14px;margin-top:2px">
@@ -169,7 +140,7 @@ def inspector(w, out_lines=None):
         rows.append(f'<div style="padding:0 14px 0 30px;text-indent:-16px;white-space:pre-wrap;overflow-wrap:break-word;{"background:"+C["bad_soft"]+";color:"+C["bad"] if hot else ""}">{e(ln) or "&nbsp;"}</div>')
     diff = []
     for sign, n, text in DIFF_BEFORE:
-        bg = {'-': C['away'], '+': C['sel'], ' ': 'transparent'}[sign]
+        bg = {'-': C['del_bg'], '+': C['add_bg'], ' ': 'transparent'}[sign]
         diff.append(f'<div style="display:flex;background:{bg};padding:0 14px;white-space:pre">'
                     f'<span class="faint" style="width:34px">{n}</span><span class="faint" style="width:16px">{sign}</span>{e(text)}</div>')
     return f'''<div style="width:{w}px;flex:none;border-left:1px solid {C["line"]};background:{C["card"]};padding:20px 28px;overflow:hidden">
@@ -187,11 +158,6 @@ def inspector(w, out_lines=None):
 
 <div class="faint small" style="margin-top:16px">原文 · session.jsonl 第 214 行　<span class="key">o</span> 打开</div>
 </div>'''
-
-
-def page(W, H, body):
-    return f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>{css()}</style></head>
-<body style="width:{W}px;height:{H}px;overflow:hidden">{body}</body></html>'''
 
 
 def convo(W, H):
@@ -233,11 +199,7 @@ def overview(W, H):
     k = lane_w / longest
     trs = []
     for t in TURNS:
-        blocks = []
-        for (rs, re_, summary, verify, steps) in t['rounds']:
-            bad = verify and verify.startswith('✗')
-            blocks.append(f'<span title="{e(summary)}" style="height:18px;width:{max((re_ - rs) * k - 3, 4):.0f}px;margin-right:3px;border-radius:3px;'
-                          f'background:{C["bad"] if bad else C["bar"]};display:inline-block"></span>')
+        blocks = [mix(t['rounds'], max(int((t['end'] - t['start']) * k), 8), height=16, gap=3)]
         oc = e(t['outcome'])
         if t['fails']:
             oc = f'<span class="bad">测试失败 {t["fails"]} 次</span>，最后通过'
@@ -250,19 +212,19 @@ def overview(W, H):
 <span class="faint small" style="width:120px;text-align:right;flex:none">{dur(t["end"] - t["start"])} · {t["steps"]} 步</span></div>''')
     maxf = max(a + d for _, a, d in S['files'])
     frows = ''.join(f'''<div style="display:flex;align-items:center;gap:12px;min-height:44px"><span class="mono ell" style="flex:1;font-size:13.5px">{f}</span>
-<span style="width:150px;display:flex;justify-content:flex-start"><span style="height:8px;width:{a / maxf * 150:.0f}px;background:{C["add"]};border-radius:2px 0 0 2px"></span><span style="height:8px;width:{d / maxf * 150:.0f}px;background:{C["line2"]};border-radius:0 2px 2px 0"></span></span>
+<span style="width:150px;display:flex;justify-content:flex-start"><span style="height:8px;width:{a / maxf * 150:.0f}px;background:{C["add_bar"]};border-radius:2px 0 0 2px"></span><span style="height:8px;width:{d / maxf * 150:.0f}px;background:{C["del_bar"]};border-radius:0 2px 2px 0"></span></span>
 <span class="small" style="width:76px;text-align:right"><span>+{a}</span> <span class="faint">−{d}</span></span></div>''' for f, a, d in S['files'])
     # time split
     split = [x for x in S['time_split']]
     tot = sum(s for _, s in split)
-    cols = {'模型': C['model'], '跑命令': C['tool'], '读写文件': C['bar'], '子代理': C['line2'], '你离开': C['away']}
+    cols = {'模型': C['model'], '跑命令': C['tool'], '读写文件': C['tool2'], '子代理': hatch(), '你离开': C['away']}
     seg = ''.join(f'<span style="height:16px;width:{s / tot * 100:.2f}%;background:{cols[n]};display:inline-block"></span>' for n, s in split)
     srows = ''.join(f'<div style="display:flex;align-items:center;gap:10px;min-height:44px"><span style="width:10px;height:10px;border-radius:2px;background:{cols[n]};{"border:1px solid "+C["line2"] if n == "你离开" else ""}"></span>'
                     f'<span style="flex:1">{n}</span><span class="muted small">{dur(s)}</span><span class="faint small" style="width:40px;text-align:right">{s * 100 // tot}%</span></div>' for n, s in split)
     turns = f'''<div style="flex:1;min-width:0"><div style="display:flex;align-items:baseline;margin:22px 0 8px">
-<span style="font-weight:600">每个回合做了什么</span><span class="faint small" style="margin-left:12px">一格是一轮（看 → 改 → 验证），宽度是用时，红色是验证没过</span></div>
+<span style="font-weight:600">每个回合做了什么</span><span class="faint small" style="margin-left:12px">一段是一轮（看 → 改 → 验证），宽度是用时；蓝 = 模型，青 = 工具，红 = 没通过</span></div>
 {"".join(trs)}<div style="border-top:1px solid {C["line"]}"></div>
-<div style="font-weight:600;margin:26px 0 8px">改了哪些文件 <span class="faint small" style="font-weight:400">蓝色是加的行，灰色是删的行</span></div>
+<div style="font-weight:600;margin:26px 0 8px">改了哪些文件 <span class="faint small" style="font-weight:400">深色是加的行，浅色是删的行</span></div>
 <div style="columns:2;column-gap:64px">{frows}</div></div>'''
 
     hl = ''.join(f'''<div style="display:flex;gap:12px;align-items:center;min-height:44px"><span class="bad" style="flex:none">{k_}</span>
@@ -281,8 +243,7 @@ if __name__ == '__main__':
     for name, fn, W, H in [('convo-1920', convo, 1920, 1003), ('convo-1440', convo, 1440, 900),
                            ('overview-1920', overview, 1920, 1003)]:
         for dark in (False, True):
-            C.clear()
-            C.update(DARK if dark else LIGHT)
+            set_theme(dark)
             p = os.path.join(out, f'{name}{"-dark" if dark else ""}.html')
             with open(p, 'w', encoding='utf-8') as f:
                 f.write(fn(W, H))
