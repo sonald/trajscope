@@ -62,14 +62,25 @@ def topbar(W, tab):
 
 # ---------------- session strip ----------------
 
-def strip(W, focus_turn=2, left_pad=24):
-    """The whole session on one time axis. Idle gaps are cut and labelled; lanes are named."""
+def short_gap(s):
+    return f'{s // 3600}时' if s >= 3600 else f'{s // 60}分'
+
+
+def strip(W, focus_turn=2, left_pad=24, turns=None, highlights=None):
+    """The whole session on one time axis. Idle gaps are cut and labelled; lanes are named.
+
+    Long sessions: a turn label needs 90px (else only its number, from 18px; else nothing); a
+    clock time is written only where it does not touch the previous one; with more than four
+    long gaps each gap gets 44px and one line.
+    """
+    TURNS = turns or globals()['TURNS']
+    HL = HIGHLIGHTS if highlights is None else highlights
     label_w = 64
     x0 = left_pad + label_w
     x1 = W - 24
-    gap_px = 74
     gaps = sum(1 for a, b in zip(TURNS, TURNS[1:]) if b['start'] - a['end'] > 300)
-    small_gap = 10
+    gap_px = 74 if gaps <= 4 else 44
+    small_gap = 10 if len(TURNS) < 20 else 3
     active = sum(t['end'] - t['start'] for t in TURNS)
     n_small = len(TURNS) - 1 - gaps
     k = (x1 - x0 - gaps * gap_px - n_small * small_gap) / active
@@ -103,9 +114,9 @@ def strip(W, focus_turn=2, left_pad=24):
                          f'background:{C["sel"]};border-radius:8px"></div>')
         # turn label
         col = C['ink'] if focus else C['muted']
+        label = f'{t["n"]}&nbsp; {e(t["prompt"])}' if w >= 90 else (str(t['n']) if w >= 18 else '')
         parts.append(f'<div class="ell" style="position:absolute;left:{px}px;top:{y_turn}px;width:{max(w, 10)}px;'
-                     f'font-size:13px;color:{col};{"font-weight:600" if focus else ""}">'
-                     f'{t["n"]}&nbsp; {e(t["prompt"])}</div>')
+                     f'font-size:13px;color:{col};{"font-weight:600" if focus else ""}">{label}</div>')
         # you: prompt marker
         parts.append(f'<div style="position:absolute;left:{px}px;top:{y_you - 1}px;width:3px;height:16px;'
                      f'background:{C["ink"]};border-radius:2px"></div>')
@@ -123,28 +134,30 @@ def strip(W, focus_turn=2, left_pad=24):
                 parts.append(f'<div style="position:absolute;left:{b - 9}px;top:{y_tool - 3}px;width:8px;height:16px;'
                              f'background:{C["bad"]};border-radius:2px"></div>')
     # highlights on the "you" lane: failures as red ticks, corrections as a red ring
-    for kind, text, turn, step, t_abs in HIGHLIGHTS:
+    for kind, text, turn, step, t_abs in HL:
         x = tx(t_abs)
         if kind == '测试失败':
             pass
         else:
-            parts.append(f'<div style="position:absolute;left:{x + 6}px;top:{y_you - 4}px;font-size:12px;color:{C["bad"]}">你纠正</div>')
+            parts.append(f'<div style="position:absolute;left:{x + 6}px;top:{y_you - 4}px;font-size:13px;color:{C["bad"]}">你纠正</div>')
     # idle gaps
     for i, t in enumerate(TURNS[:-1]):
         nxt = TURNS[i + 1]
         if nxt['start'] - t['end'] > 300:
             gx = pos[i][0] + pos[i][1]
-            parts.append(f'<div style="position:absolute;left:{gx + 8}px;top:{y_model - 2}px;width:{gap_px - 16}px;'
-                         f'text-align:center;font-size:12px;color:{C["faint"]};line-height:1.25">'
-                         f'离开<br>{dur(nxt["start"] - t["end"])}</div>')
+            gtxt = f'离开<br>{dur(nxt["start"] - t["end"])}' if gap_px > 60 else short_gap(nxt["start"] - t["end"])
+            parts.append(f'<div style="position:absolute;left:{gx + 2}px;top:{y_model - 2}px;width:{gap_px - 4}px;'
+                         f'text-align:center;font-size:13px;color:{C["faint"]};line-height:1.25;white-space:nowrap">{gtxt}</div>')
             parts.append(f'<div style="position:absolute;left:{gx + 8}px;top:{y_tool + 12}px;width:{gap_px - 16}px;height:0;'
                          f'border-top:1px dashed {C["line2"]}"></div>')
     # time ticks under the lanes
+    last_tick = -999
     for t in TURNS:
         px, w = pos[TURNS.index(t)]
-        if w > 60:
-            parts.append(f'<div class="faint" style="position:absolute;left:{px}px;top:{y_tool + 13}px;font-size:12px">{hm(t["start"])}</div>')
-    parts.append(f'<div class="faint" style="position:absolute;right:24px;top:{y_tool + 13}px;font-size:12px">{hm(TURNS[-1]["end"])}</div>')
+        if px - last_tick > 64 and px < x1 - 80:
+            last_tick = px
+            parts.append(f'<div class="faint" style="position:absolute;left:{px}px;top:{y_tool + 13}px;font-size:13px">{hm(t["start"])}</div>')
+    parts.append(f'<div class="faint" style="position:absolute;right:24px;top:{y_tool + 13}px;font-size:13px">{hm(TURNS[-1]["end"])}</div>')
     return (f'<div style="position:relative;height:{H}px;border-bottom:1px solid {C["line"]};margin-top:10px">'
             + ''.join(parts) + '</div>')
 
@@ -156,7 +169,7 @@ def left_pane(w, sel_turn=2):
     rows.append(f'<div class="faint small" style="margin:18px 0 6px">值得看的地方 · {len(HIGHLIGHTS)}</div>')
     for i, (kind, text, turn, step, t_abs) in enumerate(HIGHLIGHTS):
         sel = i == 0
-        rows.append(f'<div style="display:flex;gap:10px;align-items:baseline;padding:8px 10px;margin:0 -10px;border-radius:8px;'
+        rows.append(f'<div style="display:flex;gap:10px;align-items:center;min-height:44px;padding:0 10px;margin:0 -10px;border-radius:8px;'
                     f'{"background:"+C["sel"] if sel else ""}">'
                     f'<span class="bad" style="flex:none;font-size:14px">{kind}</span>'
                     f'<span class="ell" style="flex:1;font-size:14px">{e(text.split(" · ")[-1])}</span>'
@@ -196,7 +209,7 @@ def center_pane(wf=220, show_text=True):
     # axis
     ticks = ''.join(f'<span style="position:absolute;left:{(m * 60 + t["start"] - t["start"] - (t["start"] % 300) + (300 if t["start"] % 300 else 0)) / span * wf:.0f}px"></span>' for m in [])
     out.append(f'''<div style="display:flex;margin-top:18px;height:22px;align-items:flex-end">
-<span style="flex:1"></span><span class="faint" style="width:{wf}px;display:flex;justify-content:space-between;font-size:12px">
+<span style="flex:1"></span><span class="faint" style="width:{wf}px;display:flex;justify-content:space-between;font-size:13px">
 <span>{hm(t["start"])}</span><span>18:10</span><span>18:15</span><span>{hm(t["end"])}</span></span><span style="width:76px"></span></div>''')
 
     for i, (rs, re_, summary, verify, steps) in enumerate(t['rounds'], 1):
@@ -220,7 +233,7 @@ def center_pane(wf=220, show_text=True):
                 sel = n == 12
                 sL, sW = bx(a, b, rs, re_)
                 dcol = C['bad'] if st == 'fail' else C['muted']
-                out.append(f'''<div style="display:flex;align-items:center;min-height:40px;margin-left:40px;padding-left:24px;
+                out.append(f'''<div style="display:flex;align-items:center;min-height:44px;margin-left:40px;padding-left:24px;
 {"background:"+C["sel"]+";border-radius:8px;box-shadow:inset 3px 0 0 "+C["accent"] if sel else ""}">
 <span class="faint small" style="width:30px;flex:none">{n}</span>
 <span class="muted" style="width:40px;flex:none;font-size:14px">{kind}</span>
@@ -246,7 +259,7 @@ def inspector(w, out_lines=None):
         rows.append(f'<div style="padding:0 14px 0 30px;text-indent:-16px;white-space:pre-wrap;overflow-wrap:break-word;{"background:"+C["bad_soft"]+";color:"+C["bad"] if hot else ""}">{e(ln) or "&nbsp;"}</div>')
     diff = []
     for sign, n, text in DIFF_BEFORE:
-        bg = {'-': C['bad_soft'], '+': C['sel'], ' ': 'transparent'}[sign]
+        bg = {'-': C['away'], '+': C['sel'], ' ': 'transparent'}[sign]
         diff.append(f'<div style="display:flex;background:{bg};padding:0 14px;white-space:pre">'
                     f'<span class="faint" style="width:34px">{n}</span><span class="faint" style="width:16px">{sign}</span>{e(text)}</div>')
     return f'''<div style="width:{w}px;flex:none;border-left:1px solid {C["line"]};background:{C["card"]};padding:20px 28px;overflow:hidden">
@@ -326,7 +339,7 @@ def overview(W, H):
 <div style="width:{lane_w}px;flex:none;display:flex;align-items:center">{"".join(blocks)}</div>
 <span class="faint small" style="width:120px;text-align:right;flex:none">{dur(t["end"] - t["start"])} · {t["steps"]} 步</span></div>''')
     maxf = max(a + d for _, a, d in S['files'])
-    frows = ''.join(f'''<div style="display:flex;align-items:center;gap:12px;min-height:36px"><span class="mono ell" style="flex:1;font-size:13.5px">{f}</span>
+    frows = ''.join(f'''<div style="display:flex;align-items:center;gap:12px;min-height:44px"><span class="mono ell" style="flex:1;font-size:13.5px">{f}</span>
 <span style="width:150px;display:flex;justify-content:flex-start"><span style="height:8px;width:{a / maxf * 150:.0f}px;background:{C["add"]};border-radius:2px 0 0 2px"></span><span style="height:8px;width:{d / maxf * 150:.0f}px;background:{C["line2"]};border-radius:0 2px 2px 0"></span></span>
 <span class="small" style="width:76px;text-align:right"><span>+{a}</span> <span class="faint">−{d}</span></span></div>''' for f, a, d in S['files'])
     # time split
@@ -334,7 +347,7 @@ def overview(W, H):
     tot = sum(s for _, s in split)
     cols = {'模型': C['model'], '跑命令': C['tool'], '读写文件': C['bar'], '子代理': C['line2'], '你离开': C['away']}
     seg = ''.join(f'<span style="height:16px;width:{s / tot * 100:.2f}%;background:{cols[n]};display:inline-block"></span>' for n, s in split)
-    srows = ''.join(f'<div style="display:flex;align-items:center;gap:10px;min-height:32px"><span style="width:10px;height:10px;border-radius:2px;background:{cols[n]};{"border:1px solid "+C["line2"] if n == "你离开" else ""}"></span>'
+    srows = ''.join(f'<div style="display:flex;align-items:center;gap:10px;min-height:44px"><span style="width:10px;height:10px;border-radius:2px;background:{cols[n]};{"border:1px solid "+C["line2"] if n == "你离开" else ""}"></span>'
                     f'<span style="flex:1">{n}</span><span class="muted small">{dur(s)}</span><span class="faint small" style="width:40px;text-align:right">{s * 100 // tot}%</span></div>' for n, s in split)
     turns = f'''<div style="flex:1;min-width:0"><div style="display:flex;align-items:baseline;margin:22px 0 8px">
 <span style="font-weight:600">每个回合做了什么</span><span class="faint small" style="margin-left:12px">一格是一轮（看 → 改 → 验证），宽度是用时，红色是验证没过</span></div>
@@ -342,7 +355,7 @@ def overview(W, H):
 <div style="font-weight:600;margin:26px 0 8px">改了哪些文件 <span class="faint small" style="font-weight:400">蓝色是加的行，灰色是删的行</span></div>
 <div style="columns:2;column-gap:64px">{frows}</div></div>'''
 
-    hl = ''.join(f'''<div style="display:flex;gap:12px;align-items:baseline;min-height:38px;padding-top:6px"><span class="bad" style="flex:none">{k_}</span>
+    hl = ''.join(f'''<div style="display:flex;gap:12px;align-items:center;min-height:44px"><span class="bad" style="flex:none">{k_}</span>
 <span class="ell" style="flex:1">{e(t_.split(" · ")[-1])}</span><span class="faint small">第 {tn} 回合{f" · 第 {st} 步" if st else ""}</span></div>''' for k_, t_, tn, st, _ in HIGHLIGHTS)
     right = f'''<div style="width:560px;flex:none">
 <div style="font-weight:600;margin:22px 0 10px">值得看的地方 <span class="faint small" style="font-weight:400">n / p 逐个跳</span></div>{hl}

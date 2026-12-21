@@ -1,7 +1,8 @@
-"""v4 terminal reader mock on the real cell grid (deepin-terminal maximized at 1920x1080: 214 x 49).
+"""v4 terminal reader mock on the real cell grid (deepin-terminal maximized at 1920x1080: 213 x 49, measured with tput).
 
-CJK takes two cells. The app paints its own foreground from the theme (dark set: the terminal is
-dark) and leaves the terminal's background, except selection and the focused turn in the strip.
+CJK takes two cells. Proposal: at true colour / 256 the app paints its own colours. deepin-terminal
+reports truecolor but does not answer the background query, so today the app falls back to the
+terminal's own colours (all green there). Mocked here: the dark set with its own background.
 python3 design/gen/v4/tui.py OUTDIR -> OUTDIR/tui-convo.html
 """
 import html
@@ -12,8 +13,8 @@ import unicodedata
 sys.path.insert(0, os.path.dirname(__file__))
 from data import HIGHLIGHTS, MODEL_TEXT, ROUND2_STEPS, TEST_OUT, TURNS, dur, hm
 
-COLS, ROWS = 214, 49
-TERM_BG = '#262626'
+COLS, ROWS = 213, 49
+TERM_BG = '#17181B'  # the dark theme's own background: deepin-terminal does not report its colour
 P = dict(ink='#E9E7E2', muted='#B0ACA4', faint='#8A857D', accent='#93B2F2', bad='#F2907B', sel='#2F3A52',
          band='#2C313C', model='#A29D95', tool='#6A655E', line='#3A3D45', code='#2E2E2E')
 
@@ -252,7 +253,7 @@ def build():
     r += 1
     from data import DIFF_BEFORE
     for sign, n, text in DIFF_BEFORE:
-        col = {'-': 'bad', '+': 'accent', ' ': 'muted'}[sign]
+        col = {'-': 'faint', '+': 'accent', ' ': 'muted'}[sign]
         g.put(r, rx, ' ' + fit(f'{n:>3} {sign} {text}', R - 2) + ' ', col, 'code')
         r += 1
     r += 1
@@ -272,7 +273,7 @@ if __name__ == '__main__':
     out = sys.argv[1] if len(sys.argv) > 1 else '/tmp/tsr/mock'
     g = build()
     doc = f'''<!doctype html><html><head><meta charset="utf-8"><style>
-body{{margin:0;background:{TERM_BG};width:1926px;height:1003px;overflow:hidden}}
+body{{margin:0;background:{TERM_BG};width:1920px;height:1003px;overflow:hidden}}
 .wrap{{padding:3px 0 0 3px}}
 .r{{display:flex;height:20px;line-height:20px;font-family:'Source Han Mono SC',monospace;font-size:16px;white-space:pre}}
 .r span{{display:inline-block;text-align:left;overflow:visible}}
