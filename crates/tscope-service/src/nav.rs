@@ -15,7 +15,7 @@ use crate::detail::{CopyItem, RawView, StepDetail, copy_items, raw_view, step_de
 use crate::dump::DumpOpts;
 use crate::reader::{Block, NoteKind, ReaderModel, ReaderOpts, StepStatus, StepVm, TurnVm, build, duration_text};
 
-pub const BUILTIN_KEYMAP: &str = include_str!("../../../shared/keymap.toml");
+pub const BUILTIN_KEYMAP: &str = crate::keymap::BUILTIN;
 
 /// How much of a note shows beside its step or in the header (a cut one ends in …).
 pub const NOTE_SHOWN: usize = 24;
@@ -95,14 +95,26 @@ impl Action {
     }
 }
 
-/// Key name → action, from `shared/keymap.toml`.
+/// Key name → action: the default keys of the reader's actions in `shared/keys.toml`.
 pub fn keymap(toml_text: &str) -> Result<HashMap<String, Action>, String> {
-    let v: toml::Value = toml::from_str(toml_text).map_err(|e| e.to_string())?;
-    let table = v.get("reader").and_then(|t| t.as_table()).ok_or("keymap: no [reader] table")?;
+    // The reader's part of the key table (`shared/keys.toml`): each default key of its actions.
+    // A key you changed reaches the reader as the action's first default (keymap::translate).
+    let km = crate::keymap::Keymap::parse(toml_text)?;
     let mut out = HashMap::new();
-    for (k, a) in table {
-        let name = a.as_str().ok_or_else(|| format!("keymap: {k} is not a string"))?;
-        out.insert(k.clone(), Action::parse(name).ok_or_else(|| format!("keymap: unknown action {name}"))?);
+    for scope in ["reader", "reader.timeline"] {
+        let s = km.scope(scope).ok_or_else(|| format!("keymap: no {scope} scope"))?;
+        for a in &s.actions {
+            let short = a.id.rsplit('.').next().unwrap_or_default();
+            if let Some(action) = Action::parse(short) {
+                for k in &a.defaults {
+                    out.insert(k.clone(), action);
+                }
+            }
+        }
+    }
+    // The terminal names the space bar " ".
+    if let Some(a) = out.get("space").copied() {
+        out.insert(" ".into(), a);
     }
     Ok(out)
 }
@@ -439,6 +451,30 @@ impl ReaderNav {
     }
 
     /// Whether a key is bound to going back.
+    /// Where the reader's keys go now, innermost first (`shared/keys.toml` scopes), in the
+    /// order [`ReaderNav::key`] tries them.
+    pub fn scopes(&self) -> Vec<&'static str> {
+        use crate::ask::Stage;
+        if self.note.is_some() {
+            return vec!["reader.note"];
+        }
+        if let Some(p) = &self.ask {
+            return vec![match p.stage {
+                Stage::Typing => "reader.ask",
+                Stage::Confirm => "reader.ask.confirm",
+                Stage::Waiting => "reader.ask.waiting",
+                Stage::Answer | Stage::Failed => "reader.ask.answer",
+            }];
+        }
+        if self.searching {
+            return vec!["reader.search"];
+        }
+        if self.copy_menu {
+            return vec!["reader.copy"];
+        }
+        vec![if self.page == Page::Timeline { "reader.timeline" } else { "reader" }]
+    }
+
     pub fn is_back_key(&self, key: &str) -> bool {
         self.keys.get(key) == Some(&Action::Back)
     }

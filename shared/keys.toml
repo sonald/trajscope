@@ -1,0 +1,331 @@
+# 所有快捷键（design/v4/IMPLEMENT.md 快捷键中心），两端共用。
+#
+# 一节一个作用域：一页、一页里的一种状态（输入框里、弹出的框），或几页共用的一层（换页、列表）。
+# parent 是外面一层：在这一节里没找到的键，再到外面一层找。
+# typing = true：光标在输入框里，打字只是打字；这里只能放 Enter、Esc、方向键这类不会打出字的键。
+# 每个动作：keys 是默认按键（第一个是"标准键"，代码里认的就是它），name 是设置里显示的说明。
+# over = true：这个动作故意盖住外面一层同一个键（比如回答出来以后 Enter 是"再问"，不是阅读器的 Enter）。
+#
+# 按键名两端一样：单个字符照原样（"G" "?" "," "["），其余小写：enter escape tab shift+tab backspace
+# delete up down left right home end pageup pagedown space f1…f12，Ctrl 加字母写 ctrl+e。
+# 你改过的按键存在配置目录的 keys.json（只存改过的），这里是默认的。
+
+# ---- 外壳 ----------------------------------------------------------------------------------
+
+[scope.global]
+name = "换页（页面上没有输入框时）"
+[scope.global.actions]
+home = { keys = ["h"], name = "主页" }
+sessions = { keys = ["s"], name = "会话" }
+datasets = { keys = ["d"], name = "数据集" }
+stats = { keys = ["t"], name = "统计" }
+judges = { keys = ["p"], name = "判定列" }
+review = { keys = ["r"], name = "审查" }
+settings = { keys = [","], name = "设置" }
+
+[scope.list]
+name = "列表"
+parent = "global"
+[scope.list.actions]
+down = { keys = ["j", "down"], name = "下一行" }
+up = { keys = ["k", "up"], name = "上一行" }
+open = { keys = ["enter"], name = "打开这一行" }
+
+[scope.first]
+name = "第一次打开"
+[scope.first.actions]
+go_home = { keys = ["enter"], name = "进入主页" }
+
+[scope.home]
+name = "主页"
+parent = "list"
+[scope.home.actions]
+search = { keys = ["/"], name = "搜索" }
+
+[scope.sessions]
+name = "会话（搜索框里）"
+typing = true
+[scope.sessions.actions]
+down = { keys = ["down"], name = "下一个" }
+up = { keys = ["up"], name = "上一个" }
+open = { keys = ["enter"], name = "打开" }
+clear = { keys = ["escape"], name = "清掉搜索；空的时候回主页" }
+export = { keys = ["ctrl+e"], name = "导出" }
+
+[scope.datasets]
+name = "数据集"
+parent = "list"
+[scope.datasets.actions]
+open_hub = { keys = ["o"], name = "打开 HuggingFace 数据集" }
+back = { keys = ["escape"], name = "回主页" }
+
+[scope.tasks]
+name = "题目表"
+parent = "list"
+[scope.tasks.actions]
+next_tab = { keys = ["tab", "right"], name = "下一类" }
+prev_tab = { keys = ["shift+tab", "left"], name = "上一类" }
+back = { keys = ["backspace", "escape"], name = "回数据集" }
+export = { keys = ["ctrl+e"], name = "导出" }
+
+[scope.group]
+name = "一道题的采样"
+parent = "list"
+[scope.group.actions]
+compare = { keys = ["c"], name = "两条对比" }
+back = { keys = ["backspace", "escape"], name = "回题目表" }
+
+[scope.compare]
+name = "两条对比"
+parent = "global"
+[scope.compare.actions]
+back = { keys = ["backspace", "escape"], name = "回这道题的采样" }
+
+[scope.stats]
+name = "统计"
+parent = "list"
+[scope.stats.actions]
+week = { keys = ["w"], name = "按周" }
+month = { keys = ["m"], name = "按月" }
+query = { keys = ["/"], name = "改查询" }
+ask = { keys = ["a"], name = "用一句话问" }
+back = { keys = ["escape"], name = "回主页" }
+
+[scope."stats.query"]
+name = "统计（查询框里）"
+typing = true
+[scope."stats.query".actions]
+run = { keys = ["enter"], name = "运行" }
+stop = { keys = ["escape"], name = "不改了" }
+
+[scope.settings]
+name = "设置"
+parent = "global"
+[scope.settings.actions]
+down = { keys = ["j", "down"], name = "下一项" }
+up = { keys = ["k", "up"], name = "上一项" }
+toggle = { keys = ["enter", "space"], name = "改这一项" }
+back = { keys = ["escape", "backspace"], name = "回主页" }
+
+[scope.review]
+name = "审查"
+parent = "list"
+[scope.review.actions]
+query = { keys = ["/"], name = "改查询" }
+ask = { keys = ["a"], name = "用一句话问" }
+back = { keys = ["escape", "backspace"], name = "回主页" }
+export = { keys = ["ctrl+e"], name = "导出" }
+
+[scope."review.query"]
+name = "审查（查询框里）"
+typing = true
+[scope."review.query".actions]
+run = { keys = ["enter"], name = "运行" }
+cancel = { keys = ["escape"], name = "不改了" }
+
+# ---- 判定列 --------------------------------------------------------------------------------
+
+[scope.judges]
+name = "判定列"
+parent = "global"
+[scope.judges.actions]
+new = { keys = ["n"], name = "加一列" }
+down = { keys = ["j", "down"], name = "下一列" }
+up = { keys = ["k", "up"], name = "上一列" }
+next_tab = { keys = ["tab", "right"], name = "下一页签" }
+prev_tab = { keys = ["shift+tab", "left"], name = "上一页签" }
+start = { keys = ["enter"], name = "下一步（试跑、对全部运行）" }
+back = { keys = ["escape", "backspace"], name = "回主页" }
+
+[scope."judges.confirm"]
+name = "判定列：发给模型之前"
+[scope."judges.confirm".actions]
+send = { keys = ["enter"], name = "发送" }
+cancel = { keys = ["escape", "backspace"], name = "不发" }
+
+[scope."judges.running"]
+name = "判定列：正在跑"
+[scope."judges.running".actions]
+stop = { keys = ["escape"], name = "停下" }
+
+[scope."judges.question"]
+name = "加一列：写问题"
+typing = true
+[scope."judges.question".actions]
+next = { keys = ["enter"], name = "下一步" }
+back = { keys = ["escape"], name = "上一步" }
+
+[scope."judges.pick"]
+name = "加一列：选标注"
+[scope."judges.pick".actions]
+down = { keys = ["j", "down"], name = "下一个" }
+up = { keys = ["k", "up"], name = "上一个" }
+pick = { keys = ["enter"], name = "选这个" }
+back = { keys = ["escape"], name = "上一步" }
+
+# ---- 弹出的框 ------------------------------------------------------------------------------
+
+[scope.export]
+name = "导出"
+[scope.export.actions]
+next_format = { keys = ["tab", "right", "l"], name = "下一种格式" }
+prev_format = { keys = ["shift+tab", "left", "h"], name = "上一种格式" }
+go = { keys = ["enter"], name = "导出" }
+close = { keys = ["escape", "backspace"], name = "关掉" }
+
+[scope."export.done"]
+name = "导出：写完了"
+[scope."export.done".actions]
+close = { keys = ["enter", "escape", "backspace"], name = "关掉" }
+
+[scope.hub]
+name = "打开 HuggingFace 数据集（名字框里）"
+typing = true
+[scope.hub.actions]
+look = { keys = ["enter"], name = "查看" }
+close = { keys = ["escape"], name = "关掉" }
+
+[scope."hub.busy"]
+name = "打开 HuggingFace 数据集：正在查看或下载"
+[scope."hub.busy".actions]
+close = { keys = ["escape"], name = "关掉" }
+
+[scope."hub.listed"]
+name = "打开 HuggingFace 数据集：看过了"
+[scope."hub.listed".actions]
+get = { keys = ["enter"], name = "下载并打开" }
+mapping = { keys = ["m"], name = "改映射" }
+rename = { keys = ["backspace"], name = "回去改名字" }
+close = { keys = ["escape"], name = "关掉" }
+
+[scope.mapping]
+name = "改映射"
+[scope.mapping.actions]
+down = { keys = ["j", "down"], name = "下一项" }
+up = { keys = ["k", "up"], name = "上一项" }
+edit = { keys = ["enter"], name = "改这一项" }
+save = { keys = ["w"], name = "存成我的映射" }
+back = { keys = ["escape"], name = "回去" }
+
+[scope."mapping.typing"]
+name = "改映射（输入框里）"
+typing = true
+[scope."mapping.typing".actions]
+done = { keys = ["enter"], name = "改好了" }
+cancel = { keys = ["escape"], name = "不改了" }
+
+[scope.tql]
+name = "用一句话问"
+typing = true
+[scope.tql.actions]
+ask = { keys = ["enter"], name = "问" }
+close = { keys = ["escape"], name = "关掉" }
+
+[scope."tql.confirm"]
+name = "用一句话问：发给模型之前"
+[scope."tql.confirm".actions]
+send = { keys = ["enter", "y"], name = "发送" }
+back = { keys = ["escape", "n"], name = "回去改" }
+never_again = { keys = ["space", "x"], name = "这里以后不用再问" }
+
+[scope."tql.waiting"]
+name = "用一句话问：等回答"
+[scope."tql.waiting".actions]
+close = { keys = ["escape"], name = "关掉" }
+
+[scope."tql.failed"]
+name = "用一句话问：没问成"
+[scope."tql.failed".actions]
+again = { keys = ["enter"], name = "再改改" }
+close = { keys = ["escape"], name = "关掉" }
+
+# ---- 阅读器 --------------------------------------------------------------------------------
+
+[scope.reader]
+name = "阅读器"
+[scope.reader.actions]
+down = { keys = ["j", "down"], name = "下一个" }
+up = { keys = ["k", "up"], name = "上一个" }
+enter = { keys = ["enter"], name = "展开、选中、进子代理" }
+close = { keys = ["escape"], name = "关掉（帮助、原文、详情、搜索）" }
+back = { keys = ["backspace"], name = "返回" }
+prev_turn = { keys = ["["], name = "上一回合" }
+next_turn = { keys = ["]"], name = "下一回合" }
+next_highlight = { keys = ["n"], name = "下一处（搜索结果或值得看的地方）" }
+prev_highlight = { keys = ["p"], name = "上一处" }
+open_raw = { keys = ["o"], name = "看原文" }
+toggle_flat = { keys = ["v"], name = "这一回合：分段 / 平铺" }
+help = { keys = ["?"], name = "帮助" }
+show_overview = { keys = ["1"], name = "概览" }
+show_convo = { keys = ["2"], name = "对话" }
+show_changes = { keys = ["3"], name = "改动" }
+show_timeline = { keys = ["4"], name = "时间线" }
+show_raw = { keys = ["5"], name = "原文" }
+copy_menu = { keys = ["c"], name = "复制" }
+search = { keys = ["/"], name = "搜索" }
+follow = { keys = ["end"], name = "跟到最新" }
+note = { keys = ["m"], name = "给这一步写笔记" }
+note_all = { keys = ["M"], name = "给整条写笔记" }
+ask = { keys = ["a"], name = "问这条会话" }
+summaries = { keys = ["s"], name = "让模型写回合摘要" }
+export = { keys = ["ctrl+e"], name = "导出这一条" }
+
+[scope."reader.timeline"]
+name = "阅读器：时间线"
+parent = "reader"
+[scope."reader.timeline".actions]
+replay = { keys = ["space"], name = "回放 / 暂停" }
+replay_faster = { keys = ["+", "="], name = "放快" }
+replay_slower = { keys = ["-"], name = "放慢" }
+
+[scope."reader.search"]
+name = "阅读器（搜索框里）"
+typing = true
+[scope."reader.search".actions]
+done = { keys = ["enter"], name = "到第一处" }
+clear = { keys = ["escape"], name = "清掉搜索" }
+
+[scope."reader.note"]
+name = "阅读器（笔记框里）"
+typing = true
+[scope."reader.note".actions]
+save = { keys = ["enter"], name = "记下" }
+cancel = { keys = ["escape"], name = "不改了" }
+
+[scope."reader.copy"]
+name = "阅读器：复制菜单"
+[scope."reader.copy".actions]
+close = { keys = ["escape", "c"], name = "关掉" }
+
+[scope."reader.ask"]
+name = "问这条会话（输入框里）"
+typing = true
+[scope."reader.ask".actions]
+ask = { keys = ["enter"], name = "问" }
+close = { keys = ["escape"], name = "关掉" }
+
+[scope."reader.ask.confirm"]
+name = "问这条会话：发给模型之前"
+[scope."reader.ask.confirm".actions]
+send = { keys = ["enter", "y"], name = "发送" }
+back = { keys = ["escape", "n"], name = "回去改" }
+never_again = { keys = ["space", "x"], name = "这个项目以后不用再问" }
+
+[scope."reader.ask.waiting"]
+name = "问这条会话：等回答"
+parent = "reader"
+[scope."reader.ask.waiting".actions]
+close = { keys = ["escape"], name = "关掉", over = true }
+
+[scope."reader.ask.answer"]
+name = "问这条会话：回答出来了"
+parent = "reader"
+[scope."reader.ask.answer".actions]
+again = { keys = ["enter"], name = "再问一句", over = true }
+close = { keys = ["escape"], name = "关掉", over = true }
+
+# 不能改的键：设置里列出来，标"固定"。
+[fixed]
+"ctrl+c" = "终端版：退出"
+"1–9" = "复制菜单、回答里的引用：选第几个"
+"打字" = "输入框里打出来的字、Backspace 删字"

@@ -19,9 +19,14 @@ export interface Ui {
   colors: ColorDepth
 }
 
-/** A key as the core names it: `j`, `G`, `enter`, `shift+tab`. */
+/** A key as the core names it: `j`, `G`, `enter`, `shift+tab`, `space`, `ctrl+e` — the same
+ *  names the desktop app gives (shared/keys.toml). Chords the desktop app leaves to the system
+ *  (Alt with anything, Ctrl with a key that is not a letter) are not keys here either. */
 export function keyName(key: Key): string | undefined {
+  if (key.alt) return undefined
   if (key.name === "char" && key.ctrl) return `ctrl+${key.base}`
+  if (key.ctrl) return undefined
+  if (key.name === "char" && key.text === " ") return "space"
   if (key.name === "char") return key.text
   if (key.name === "tab" && key.shift) return "shift+tab"
   return key.name

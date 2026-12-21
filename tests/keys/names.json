@@ -1,0 +1,21 @@
+[
+  {"gpui": "j", "bytes": "j", "name": "j"},
+  {"gpui": "G", "bytes": "G", "name": "G"},
+  {"gpui": "?", "bytes": "?", "name": "?"},
+  {"gpui": ",", "bytes": ",", "name": ","},
+  {"gpui": "[", "bytes": "[", "name": "["},
+  {"gpui": "enter", "bytes": "\r", "name": "enter"},
+  {"gpui": "escape", "bytes": "\u001b", "name": "escape"},
+  {"gpui": "tab", "bytes": "\t", "name": "tab"},
+  {"gpui": "shift-tab", "bytes": "\u001b[Z", "name": "shift+tab"},
+  {"gpui": "backspace", "bytes": "\u007f", "name": "backspace"},
+  {"gpui": "delete", "bytes": "\u001b[3~", "name": "delete"},
+  {"gpui": "space", "bytes": " ", "name": "space"},
+  {"gpui": "up", "bytes": "\u001b[A", "name": "up"},
+  {"gpui": "end", "bytes": "\u001b[F", "name": "end"},
+  {"gpui": "f1", "bytes": "\u001bOP", "name": "f1"},
+  {"gpui": "ctrl-e", "bytes": "\u0005", "name": "ctrl+e"},
+  {"gpui": "ctrl-r", "bytes": "\u0012", "name": "ctrl+r"},
+  {"gpui": "alt-x", "bytes": "\u001bx", "name": null},
+  {"gpui": "ctrl-left", "bytes": "\u001b[1;5D", "name": null}
+]

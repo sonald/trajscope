@@ -314,6 +314,18 @@ fn settle(app: &Entity<AppView>, cx: &mut VisualTestContext) {
     }
 }
 
+/// The keys a script changed (`"keymap": {action: [keys]}`), as the settings would save them;
+/// none: no keys.json.
+fn keys_json(config: &Path, keymap: Option<&Value>) {
+    let file = config.join(tscope_service::keymap::FILE);
+    match keymap {
+        Some(k) => fs::write(file, serde_json::json!({"version": 1, "keys": k}).to_string()).unwrap(),
+        None => {
+            let _ = fs::remove_file(file);
+        }
+    }
+}
+
 fn gpui_key(k: &str) -> String {
     match k {
         "shift+tab" => "shift-tab".into(),
@@ -344,6 +356,7 @@ fn the_desktop_app_and_the_core_agree(cx: &mut TestAppContext) {
     for script in &scripts {
         let name = script["name"].as_str().unwrap();
         llm_settings(&dir.join("config"), script["llm"].as_bool().unwrap_or(false));
+        keys_json(&dir.join("config"), script.get("keymap"));
         let _ = fs::remove_file(dir.join("index/llm-cache.ndjson"));
         // The desktop app.
         let o = AppOpts {
@@ -397,6 +410,7 @@ fn the_desktop_app_and_the_core_agree(cx: &mut TestAppContext) {
         llm_settings(&dir.join("config"), script["llm"].as_bool().unwrap_or(false));
         // The core.
         let mut sh = Shell::new(&dir.join("index"), 0);
+        sh.keymap = tscope_service::keymap::Keymap::load(Some(&dir.join("config"))).0;
         sh.filter = tscope_service::filter::Filter::everything();
         sh.export_dir = Some(exports.clone());
         sh.llm = Some(llm.clone());

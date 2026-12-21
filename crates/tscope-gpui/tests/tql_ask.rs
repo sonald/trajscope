@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use fixtures_gen::{Fixture, START, Session};
+use fixtures_gen::{Fixture, Session};
 use gpui::{Focusable, TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 use tscope_analysis::llm::Http;
@@ -59,7 +59,10 @@ fn open(
     let projects = home.join(".claude/projects/-work-demo");
     let files: Vec<_> = (0..3)
         .map(|i| {
-            let mut s = Session::new(&format!("s{i:02}"), "/w", START + i * 60_000);
+            // Within the stats page's 7 days whatever the date the test runs on.
+            let start = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64
+                - 3_600_000;
+            let mut s = Session::new(&format!("s{i:02}"), "/w", start + i * 60_000);
             s.prompt(&format!("SECRET_PROMPT {i}"));
             s.bash("./run.sh", "Run", "ok\n", 0);
             Fixture { path: format!("s{i:02}.jsonl").into(), body: s.finish() }

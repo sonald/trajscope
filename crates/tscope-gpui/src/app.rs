@@ -217,6 +217,8 @@ pub struct AppView {
     pub editing_map: bool,
     map_inputs: Vec<Entity<InputState>>,
     hub_endpoint: Option<String>,
+    /// Every key, with the ones you changed (shared/keys.toml, keys.json).
+    pub keymap: Rc<tscope_service::keymap::Keymap>,
 }
 
 const POLL: Duration = Duration::from_millis(100);
@@ -236,6 +238,7 @@ impl AppView {
             .unwrap_or(matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark));
         crate::theme::sync_components(&o.theme, dark, cx);
         let first = tscope_service::home::is_first_open(&o.data);
+        let (keymap, key_warning) = tscope_service::keymap::Keymap::load(o.config.as_deref());
         let list = match (&o.home, &o.config) {
             (Some(h), Some(c)) => sources::load(h, c),
             (Some(h), None) => sources::defaults(h),
@@ -374,6 +377,7 @@ impl AppView {
             editing_map: false,
             map_inputs: Vec::new(),
             hub_endpoint: None,
+            keymap: Rc::new(keymap),
             found_every: Vec::new(),
             cursor: 0,
             keyed: false,
@@ -381,7 +385,7 @@ impl AppView {
             _quit: None,
             reader: None,
             back_to: Screen::Home,
-            notice: None,
+            notice: key_warning,
             query,
             found: Vec::new(),
             found_total: 0,
@@ -994,8 +998,10 @@ impl AppView {
         let (theme, forced) = (self.o.theme.clone(), self.o.forced_dark);
         let llm = self.o.llm.clone().map(|env| (env, self.o.data.clone()));
         let shell = cx.entity().downgrade();
+        let keymap = self.keymap.clone();
         let reader = cx.new(|cx| {
             let mut r = ReaderView::new(nav, theme, forced, window, cx);
+            r.keymap = keymap;
             if let Some((env, data)) = llm {
                 r.set_llm(env, data, cx);
             }
@@ -1025,6 +1031,60 @@ impl AppView {
 
     pub fn reader(&self) -> Option<&Entity<ReaderView>> {
         self.reader.as_ref()
+    }
+
+    /// Where the keys go now, innermost first (`shared/keys.toml` scopes), in the order
+    /// [`AppView::press`] and the key listeners try them.
+    pub fn scopes(&self, window: &Window, cx: &App) -> Vec<&'static str> {
+        if let Some(a) = &self.tql_ask {
+            use tscope_service::tql_ask::Stage;
+            return vec![match a.stage {
+                Stage::Typing => "tql",
+                Stage::Confirm => "tql.confirm",
+                Stage::Waiting => "tql.waiting",
+                Stage::Failed => "tql.failed",
+            }];
+        }
+        if let Some(sheet) = &self.export {
+            use tscope_service::export::SheetStage;
+            return vec![match sheet.stage {
+                SheetStage::Done | SheetStage::Failed => "export.done",
+                _ => "export",
+            }];
+        }
+        if self.opening.is_some() {
+            return vec![if self.editing_map { "mapping.typing" } else { "hub" }];
+        }
+        let focused = |b: &Entity<InputState>| b.read(cx).focus_handle(cx).is_focused(window);
+        match self.screen {
+            Screen::Reader => match &self.reader {
+                Some(r) => r.read(cx).nav.scopes(),
+                None => vec!["reader"],
+            },
+            Screen::Judges => match &self.judges {
+                Some(p) => vec![p.scope()],
+                None => vec!["judges"],
+            },
+            Screen::First => vec!["first"],
+            Screen::Home if focused(&self.query) => vec!["sessions"],
+            Screen::Home => vec!["home"],
+            Screen::Sessions => vec!["sessions"],
+            Screen::Datasets => vec!["datasets"],
+            Screen::Tasks => vec!["tasks"],
+            Screen::Group => vec!["group"],
+            Screen::Compare => vec!["compare"],
+            Screen::Stats if focused(&self.stats_query) => vec!["stats.query"],
+            Screen::Stats => vec!["stats"],
+            Screen::Settings => vec!["settings"],
+            Screen::Review if focused(&self.review_query) => vec!["review.query"],
+            Screen::Review => vec!["review"],
+        }
+    }
+
+    /// The key pressed as the handlers know it: through the key table, for where the app is
+    /// now. None: a default key you moved elsewhere.
+    pub fn key_of(&self, k: &Keystroke, window: &Window, cx: &App) -> Option<String> {
+        self.keymap.translate(&self.scopes(window, cx), &key_name(k)?)
     }
 
     pub fn press(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -2648,7 +2708,7 @@ impl Render for AppView {
                 .size_full()
                 .relative()
                 .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                    let Some(k) = key_name(&ev.keystroke) else { return };
+                    let Some(k) = this.key_of(&ev.keystroke, window, cx) else { return };
                     if (this.export.is_some() || k == "ctrl+e") && this.press(&k, window, cx) {
                         cx.stop_propagation();
                     }
@@ -2690,7 +2750,7 @@ impl Render for AppView {
             .track_focus(&self.focus)
             // On the search page the box has the keys; these are the page's before it sees them.
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                let Some(k) = key_name(&ev.keystroke) else { return };
+                let Some(k) = this.key_of(&ev.keystroke, window, cx) else { return };
                 let page_key = this.screen == Screen::Sessions && matches!(k.as_str(), "up" | "down" | "escape");
                 let dialog_key = this.opening.is_some() && k == "escape" || this.export.is_some() || k == "ctrl+e";
                 if this.editing_map && matches!(k.as_str(), "tab" | "shift+tab") {
@@ -2721,14 +2781,14 @@ impl Render for AppView {
                 let in_box = [&this.query, &this.stats_query, &this.review_query]
                     .iter()
                     .any(|b| b.read(cx).focus_handle(cx).is_focused(window));
-                if in_box && key_name(&ev.keystroke).is_some_and(|k| k.chars().count() == 1) {
+                if in_box && this.key_of(&ev.keystroke, window, cx).is_some_and(|k| k.chars().count() == 1) {
                     return;
                 }
                 // Every key in the review queue's box is the box's (backspace, arrows), except Esc,
                 // which leaves it. Enter runs the query (its own handler) and gives the keys back
                 // to the page; it does not open a row.
                 if this.review_query_focused(window, cx) {
-                    match key_name(&ev.keystroke).as_deref() {
+                    match this.key_of(&ev.keystroke, window, cx).as_deref() {
                         Some("escape") => {}
                         Some("enter") => {
                             window.focus(&this.focus, cx);
@@ -2737,7 +2797,7 @@ impl Render for AppView {
                         _ => return,
                     }
                 }
-                if let Some(k) = key_name(&ev.keystroke)
+                if let Some(k) = this.key_of(&ev.keystroke, window, cx)
                     && this.press(&k, window, cx)
                 {
                     cx.stop_propagation();

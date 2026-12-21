@@ -1337,7 +1337,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 None => 0,
             };
             let mut shell = tscope_service::shell::Shell::new(&data, tz);
-            if let Some(config) = config.or_else(tscope_service::sources::config_root) {
+            let config = config.or_else(tscope_service::sources::config_root);
+            let (keymap, warning) = tscope_service::keymap::Keymap::load(config.as_deref());
+            shell.keymap = keymap;
+            if warning.is_some() {
+                shell.notice = warning;
+            }
+            if let Some(config) = config {
                 shell.llm = Some(tscope_service::shell::LlmEnv {
                     config,
                     keys: std::sync::Arc::new(tscope_service::llm::SystemKeys),

@@ -24,6 +24,8 @@ mod note;
 
 pub struct ReaderView {
     pub nav: ReaderNav,
+    /// Every key, with the ones you changed (shared/keys.toml, keys.json).
+    pub keymap: Rc<tscope_service::keymap::Keymap>,
     focus: FocusHandle,
     list: ListState,
     rows: Rc<Vec<Row>>,
@@ -148,13 +150,21 @@ pub fn key_name(k: &Keystroke) -> Option<String> {
         return Some("shift+tab".into());
     }
     if k.key.chars().count() == 1 {
-        Some(k.key_char.clone().unwrap_or_else(|| k.key.clone()))
+        // Without the typed character (a keystroke made up, not typed): Shift and a letter is
+        // the capital, as the terminal gets it.
+        Some(k.key_char.clone().unwrap_or_else(|| if m.shift { k.key.to_uppercase() } else { k.key.clone() }))
     } else {
         Some(k.key.clone())
     }
 }
 
 impl ReaderView {
+    /// The key pressed as the reader's handlers know it: through the key table, for where the
+    /// reader is now. None: a default key you moved elsewhere.
+    pub fn key_of(&self, k: &Keystroke) -> Option<String> {
+        self.keymap.translate(&self.nav.scopes(), &key_name(k)?)
+    }
+
     pub fn new(
         nav: ReaderNav,
         theme: Rc<Theme>,
@@ -211,6 +221,7 @@ impl ReaderView {
         .detach();
         let mut v = ReaderView {
             nav,
+            keymap: Rc::new(tscope_service::keymap::Keymap::builtin()),
             focus,
             list,
             rows,
@@ -1963,33 +1974,28 @@ impl ReaderView {
     }
 
     fn help(&self, p: Palette) -> Div {
-        let mut keys = [
-            ("j k / ↑ ↓", "上下移动"),
-            ("Enter", "展开段 / 看详情 / 进入子代理"),
-            ("Esc", "关闭详情"),
-            ("Backspace", "后退，也从子代理回来"),
-            ("[ ]", "上一回合 / 下一回合"),
-            ("n p", "下一个 / 上一个值得看的地方"),
-            ("o", "在原文里打开当前步骤"),
-            ("v", "当前回合在按段 / 逐条之间切换"),
-            ("1 2 3 4 5", "概览 / 对话 / 改动 / 时间线 / 原文"),
-            ("c", "复制菜单，再按数字选"),
-            (
-                "g b u i",
-                "标注 通过 / 失败 / 首个失败 / 环境问题；大写标整条（整条的通过、失败、环境问题会改判评测结果）",
-            ),
-            ("m", "给这一步写笔记；M 给整条写"),
-            ("/", "在这条会话里搜索；Enter 跳到第一处，Esc 清空"),
-            ("Ctrl+E", "导出这一条（HTML 网页、TSM、STS）"),
-            ("?", "帮助"),
-        ]
-        .to_vec();
-        if self.nav.llm_ready() {
-            keys.insert(keys.len() - 1, ("a", "问这条会话（发送前先给你看发什么）"));
-            keys.insert(keys.len() - 1, ("s", "让模型写回合摘要"));
+        // From the key table (shared/keys.toml with your keys.json): what each key does here.
+        let scope = if self.nav.page == tscope_service::nav::Page::Timeline { "reader.timeline" } else { "reader" };
+        let llm_only = ["reader.ask", "reader.summaries"];
+        let mut keys: Vec<(String, String)> = Vec::new();
+        for sid in [scope, "reader"].into_iter().take(if scope == "reader" { 1 } else { 2 }) {
+            let Some(s) = self.keymap.scope(sid) else { continue };
+            for a in &s.actions {
+                if llm_only.contains(&a.id.as_str()) && !self.nav.llm_ready() {
+                    continue;
+                }
+                let k = self.keymap.keys(&a.id).iter().map(|k| tscope_service::keymap::label(k)).collect::<Vec<_>>();
+                keys.push((k.join(" / "), a.name.clone()));
+            }
+        }
+        let codes = self.nav.codebook();
+        if !codes.is_empty() {
+            let k = codes.iter().map(|c| c.key.clone()).collect::<Vec<_>>().join(" ");
+            let names = codes.iter().map(|c| c.name.clone()).collect::<Vec<_>>().join(" / ");
+            keys.push((k, format!("标注 {names}；大写标整条（整条的通过、失败、环境问题会改判评测结果）")));
         }
         let mut card = div()
-            .w(px(440.))
+            .w(px(560.))
             .bg(p.card)
             .rounded(px(12.))
             .border_1()
@@ -2000,8 +2006,9 @@ impl ReaderView {
             .gap(px(10.))
             .child(div().text_size(px(17.)).font_weight(FontWeight::MEDIUM).child("快捷键"));
         for (k, what) in keys {
-            card =
-                card.child(div().flex().gap(px(16.)).child(div().w(px(120.)).text_color(p.muted).child(k)).child(what));
+            card = card.child(
+                div().flex().gap(px(16.)).child(div().w(px(120.)).flex_none().text_color(p.muted).child(k)).child(what),
+            );
         }
         div().absolute().inset_0().flex().items_center().justify_center().child(card)
     }
@@ -2239,17 +2246,17 @@ impl Render for ReaderView {
         .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
             // Whether the box has the keys is where focus is (a click can move it too).
             this.nav.searching = this.search.read(cx).focus_handle(cx).is_focused(window);
-            if this.nav.searching && key_name(&ev.keystroke).as_deref() == Some("escape") {
+            if this.nav.searching && this.key_of(&ev.keystroke).as_deref() == Some("escape") {
                 this.end_search("escape", window, cx);
                 cx.stop_propagation();
             }
             // The note box: Esc drops the edit.
-            if this.note_focused(window, cx) && key_name(&ev.keystroke).as_deref() == Some("escape") {
+            if this.note_focused(window, cx) && this.key_of(&ev.keystroke).as_deref() == Some("escape") {
                 this.end_note("escape", window, cx);
                 cx.stop_propagation();
             }
             // The ask box likewise: Esc closes the panel, the rest is typed.
-            if this.ask_focused(window, cx) && key_name(&ev.keystroke).as_deref() == Some("escape") {
+            if this.ask_focused(window, cx) && this.key_of(&ev.keystroke).as_deref() == Some("escape") {
                 this.close_ask(window, cx);
                 cx.stop_propagation();
             }
@@ -2258,7 +2265,7 @@ impl Render for ReaderView {
             if this.nav.searching || this.ask_focused(window, cx) || this.note_focused(window, cx) {
                 return;
             }
-            if let Some(k) = key_name(&ev.keystroke)
+            if let Some(k) = this.key_of(&ev.keystroke)
                 && this.nav.is_back_key(&k)
                 && !this.nav.can_go_back()
                 && this.nav.depth() == 0
@@ -2268,7 +2275,7 @@ impl Render for ReaderView {
                 back(window, cx);
                 return;
             }
-            if let Some(k) = key_name(&ev.keystroke)
+            if let Some(k) = this.key_of(&ev.keystroke)
                 && this.press(&k, cx)
             {
                 cx.stop_propagation();

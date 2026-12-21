@@ -114,6 +114,8 @@ pub struct Shell {
     hub_tx: std::sync::mpsc::Sender<crate::hub_open::HubDone>,
     hub_rx: std::sync::mpsc::Receiver<crate::hub_open::HubDone>,
     running: usize,
+    /// Every key, with the ones you changed (design/v4 快捷键中心).
+    pub keymap: crate::keymap::Keymap,
 }
 
 /// Where the LLM features get their settings, key and network.
@@ -196,6 +198,7 @@ impl Shell {
             hub_rx,
             dropped: None,
             running: 0,
+            keymap: crate::keymap::Keymap::builtin(),
         };
         s.enter_home();
         s
@@ -543,7 +546,9 @@ impl Shell {
 
     /// A key by name (`j`, `enter`, `backspace`, `escape`, `down`…). False when nothing used it.
     pub fn key(&mut self, k: &str) -> bool {
-        let used = self.key_inner(k);
+        // Your keys become the actions' standard keys; a default you moved does nothing.
+        let Some(k) = self.keymap.translate(&self.scopes(), k) else { return false };
+        let used = self.key_inner(&k);
         self.pump();
         used
     }
@@ -841,6 +846,54 @@ impl Shell {
             if !self.poll() {
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
+        }
+    }
+
+    /// Where the keys go now, innermost first (`shared/keys.toml` scopes), in the order
+    /// [`Shell::key_inner`] tries them.
+    pub fn scopes(&self) -> Vec<&'static str> {
+        if let Some(sheet) = &self.export {
+            return vec![match sheet.stage {
+                crate::export::SheetStage::Done | crate::export::SheetStage::Failed => "export.done",
+                _ => "export",
+            }];
+        }
+        if let Some(h) = &self.hub_open {
+            use crate::hub_open::Stage;
+            return vec![match h.stage {
+                Stage::Typing | Stage::Failed => "hub",
+                Stage::Listing | Stage::Getting => "hub.busy",
+                Stage::Listed => "hub.listed",
+                Stage::Mapping if h.typing.is_some() => "mapping.typing",
+                Stage::Mapping => "mapping",
+            }];
+        }
+        if let Some(a) = &self.tql_ask {
+            use crate::tql_ask::Stage;
+            return vec![match a.stage {
+                Stage::Typing => "tql",
+                Stage::Confirm => "tql.confirm",
+                Stage::Waiting => "tql.waiting",
+                Stage::Failed => "tql.failed",
+            }];
+        }
+        match self.screen {
+            Screen::Reader => self.reader.as_ref().map_or(vec!["reader"], ReaderNav::scopes),
+            Screen::Judges => match &self.judges {
+                Some(p) => vec![p.scope()],
+                None => vec!["judges"],
+            },
+            Screen::Stats if self.editing => vec!["stats.query"],
+            Screen::Review if self.editing => vec!["review.query"],
+            Screen::Home => vec!["home"],
+            Screen::Sessions => vec!["sessions"],
+            Screen::Datasets => vec!["datasets"],
+            Screen::Tasks => vec!["tasks"],
+            Screen::Group => vec!["group"],
+            Screen::Compare => vec!["compare"],
+            Screen::Stats => vec!["stats"],
+            Screen::Settings => vec!["settings"],
+            Screen::Review => vec!["review"],
         }
     }
 

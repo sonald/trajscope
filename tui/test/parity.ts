@@ -94,6 +94,9 @@ for (const script of scripts) {
       'enabled = true\nkey_set = true\n\n[provider]\nkind = "anthropic"\nbase_url = "http://127.0.0.1:9"\nmodel = "claude-opus-5-5"\ncontext_tokens = 1000000\nmax_output = 16000\nprice_in = 4.0\nprice_out = 20.0\n',
     )
   }
+  // The keys a script changed, as the settings would save them (the desktop side wrote the same).
+  rmSync(join(config, "keys.json"), { force: true })
+  if (script.keymap) writeFileSync(join(config, "keys.json"), JSON.stringify({ version: 1, keys: script.keymap }))
   const core = new Rpc(bin, ["--data", index, "--utc-offset", "+00:00", "--config", config], script.llm ? { ...process.env, TSCOPE_LLM_KEY: "parity-made-up" } : process.env)
   let t: ReturnType<typeof createTestApp>
   const made = createApp(core, () => {

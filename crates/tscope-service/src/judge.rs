@@ -744,6 +744,17 @@ impl JudgePage {
         })
     }
 
+    /// Where the page's keys go now (`shared/keys.toml` scope).
+    pub fn scope(&self) -> &'static str {
+        match self.stage {
+            Stage::Confirm => "judges.confirm",
+            Stage::Planning | Stage::Running => "judges.running",
+            Stage::New if self.new.as_ref().is_some_and(|n| n.step == NewStep::Question) => "judges.question",
+            Stage::New => "judges.pick",
+            Stage::Idle => "judges",
+        }
+    }
+
     pub fn busy(&self) -> bool {
         matches!(self.stage, Stage::Planning | Stage::Running)
     }
