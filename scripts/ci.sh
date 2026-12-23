@@ -3,6 +3,9 @@
 # Uses synthetic fixtures only; never reads ~/.claude or ~/.codex.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# No test talks to the real Hub: anything that forgets its stub fails here, on a closed local port.
+export HF_ENDPOINT=http://127.0.0.1:9
+unset HF_TOKEN
 step() { printf '\n== %s\n' "$*"; }
 
 step fmt
