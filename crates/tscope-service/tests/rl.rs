@@ -240,6 +240,16 @@ fn verl_dumps_with_and_without_uid() {
     jsonl(&uid, &[u, v]);
     import_with(&data, &[uid], None, Some("verl-uid"), &[]).unwrap();
     let q = index(&data);
+    // A 0–1 reward with no pass line: the 通过 column is the average reward and the head says
+    // what counts as passed; one answer per sample, so no steps.
+    let (p, _) =
+        tscope_service::task_view::page(&data, "verl-old", tscope_service::tasks::Verdict::All, None, 0, 0).unwrap();
+    assert_eq!(p.passed_head, "平均奖励");
+    assert!(p.meta.contains("奖励大于 0 算通过"), "{}", p.meta);
+    assert!(!p.stepped);
+    let rows: Vec<(&str, usize, &str)> =
+        p.rows.iter().map(|r| (r.passed.as_str(), r.failed, r.steps.as_str())).collect();
+    assert_eq!(rows, [("0.75", 0, "—"), ("0.50", 0, "—")]);
     let old = groups(&q, "verl-old");
     let mut got: Vec<(i64, f64, bool)> = old.values().map(|v| (v.0, v.1, v.3)).collect();
     got.sort_by(|a, b| a.1.total_cmp(&b.1));

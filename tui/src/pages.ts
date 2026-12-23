@@ -1520,7 +1520,7 @@ function tasks(frame: Frame, r: Rect, vm: Json, st: Styles) {
   put(frame, x + 2, y++, p.meta, L.x + LW - x - 2, st.muted)
   const f: Json[] = p.figures ?? []
   x = put2(frame, L.x, y, `${f[0]?.big ?? ""} ${f[0]?.label ?? ""}`, st.bold)
-  const more = [f[0]?.sub, `${f[1]?.big} ${f[1]?.label}`, f[1]?.sub, f[2]?.big === "—" ? f[2]?.sub : `平均 ${f[2]?.big}（${f[2]?.sub}）`, `${f[3]?.big}${f[3]?.label}`]
+  const more = [f[0]?.sub, `${f[1]?.big} ${f[1]?.label}`, f[1]?.sub, f[2]?.big === "—" ? f[2]?.sub : `平均 ${f[2]?.big}（${f[2]?.sub}）`, String(f[3]?.big ?? "").startsWith("0") ? `还没有${f[3]?.label}` : `${f[3]?.label} ${f[3]?.big}`]
   put(frame, x + 2, y++, more.filter(Boolean).join(" · "), L.x + LW - x - 2, st.muted)
   y++
   kindBar(frame, L.x, y++, LW, p.kinds ?? [], st)
