@@ -232,18 +232,56 @@ fn steps(m: &ReaderModel, t: &Trajectory) -> Strip {
 
 // ---- laid out at a width --------------------------------------------------------------------
 
-/// Between two turns without an absence: a small space.
-const SPACE_PX: f64 = 6.0;
-const SPACE_PX_MANY: f64 = 3.0;
-/// An absence cut out.
-const GAP_PX: f64 = 84.0;
-const GAP_PX_MANY: f64 = 46.0;
-/// Room for a turn's number, its 你纠正, its title.
-const NUMBER_PX: f64 = 18.0;
-const TAG_PX: f64 = 80.0;
-const TITLE_PX: f64 = 90.0;
-/// Clock times under the track at least this far apart.
-const TICK_PX: f64 = 64.0;
+/// The sizes a layout works in: pixels on the desktop ([`PX`]), cells in a terminal ([`CELLS`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Metrics {
+    /// Between two turns without an absence: a small space; less with many turns.
+    pub space: f64,
+    pub space_many: f64,
+    /// An absence cut out; narrower with many of them.
+    pub gap: f64,
+    pub gap_many: f64,
+    /// Wider than this, an absence says "离开 35 分", else "35 分".
+    pub gap_words: f64,
+    /// Room for a turn's number, its 你纠正, its title.
+    pub number: f64,
+    pub tag: f64,
+    pub title: f64,
+    /// Clock times under the track at least this far apart.
+    pub tick: f64,
+    /// Rounds narrower than this are drawn as one; parts narrower than `join` join the last.
+    pub merge: f64,
+    pub join: f64,
+}
+
+pub const PX: Metrics = Metrics {
+    space: 6.0,
+    space_many: 3.0,
+    gap: 84.0,
+    gap_many: 46.0,
+    gap_words: 60.0,
+    number: 18.0,
+    tag: 80.0,
+    title: 90.0,
+    tick: 64.0,
+    merge: 3.0,
+    join: 1.0,
+};
+
+/// A terminal cell: "离开 35 分" is 10 cells, a clock time 5.
+pub const CELLS: Metrics = Metrics {
+    space: 1.0,
+    space_many: 0.0,
+    gap: 11.0,
+    gap_many: 6.0,
+    gap_words: 10.0,
+    number: 2.0,
+    tag: 9.0,
+    title: 10.0,
+    tick: 7.0,
+    merge: 1.0,
+    join: 0.5,
+};
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct TurnBox {
@@ -290,8 +328,9 @@ pub struct Layout {
     pub ticks: Vec<(f64, String)>,
     /// The end's clock time.
     pub end: String,
+    /// (from, to, width, an absence).
     #[serde(skip)]
-    cuts: Vec<(Millis, Millis, f64)>,
+    cuts: Vec<(Millis, Millis, f64, bool)>,
     #[serde(skip)]
     k: f64,
     #[serde(skip)]
@@ -303,7 +342,7 @@ impl Layout {
     pub fn x(&self, t: Millis) -> f64 {
         let mut x = 0.0;
         let mut at = self.start;
-        for &(a, b, px) in &self.cuts {
+        for &(a, b, px, _) in &self.cuts {
             if t <= a {
                 break;
             }
@@ -314,7 +353,7 @@ impl Layout {
             x += px;
             at = b;
         }
-        x + (t - at).max(0) as f64 * self.k
+        (x + (t - at).max(0) as f64 * self.k).min(self.width)
     }
 }
 
@@ -336,6 +375,11 @@ impl Strip {
 
     /// The strip on a track `width` pixels wide; `tz_offset_min` for the clock times.
     pub fn layout(&self, width: f64, tz_offset_min: i32) -> Layout {
+        self.layout_in(width, tz_offset_min, &PX)
+    }
+
+    /// The strip on a track `width` units wide, in `m`'s units.
+    pub fn layout_in(&self, width: f64, tz_offset_min: i32, m: &Metrics) -> Layout {
         let empty = Layout {
             width,
             turns: Vec::new(),
@@ -349,22 +393,32 @@ impl Strip {
         };
         let (Some(start), Some(end)) = (self.start(), self.end()) else { return empty };
         // What is cut out: absences, and the time between turns (a small space).
-        let n_gaps = self.gaps.iter().filter(|g| g.0 >= start && g.1 <= end).count();
-        let gap_px = if n_gaps <= 4 { GAP_PX } else { GAP_PX_MANY };
-        let space = if self.turns.len() < 20 { SPACE_PX } else { SPACE_PX_MANY };
-        let mut cuts: Vec<(Millis, Millis, f64)> = Vec::new();
+        let mut cuts: Vec<(Millis, Millis, bool)> = Vec::new();
         for w in self.turns.windows(2) {
             let (a, b) = (w[0].b, w[1].a);
             let absent = self.gaps.iter().any(|g| g.0 < b && g.1 > a);
-            cuts.push((a, b.max(a), if absent { gap_px } else { space }));
+            cuts.push((a, b.max(a), absent));
         }
         for &(a, b) in &self.gaps {
             // Absences inside a turn.
             if a >= start && b <= end && !cuts.iter().any(|c| c.0 <= a && b <= c.1) {
-                cuts.push((a, b, gap_px));
+                cuts.push((a, b, true));
             }
         }
         cuts.sort_by_key(|c| c.0);
+        // The spaces and absences take at most half the track: with many turns or absences
+        // they narrow, then go.
+        let n_gaps = cuts.iter().filter(|c| c.2).count() as f64;
+        let n_spaces = cuts.len() as f64 - n_gaps;
+        let space0 = if self.turns.len() < 20 { m.space } else { m.space_many };
+        let gap0 = if n_gaps <= 4.0 { m.gap } else { m.gap_many };
+        let (space, gap) =
+            [(space0, gap0), (m.space_many, gap0), (m.space_many, m.gap_many), (0.0, m.gap_many), (0.0, 0.0)]
+                .into_iter()
+                .find(|(s, g)| s * n_spaces + g * n_gaps <= width / 2.0)
+                .unwrap_or((0.0, 0.0));
+        let cuts: Vec<(Millis, Millis, f64, bool)> =
+            cuts.into_iter().map(|(a, b, absent)| (a, b, if absent { gap } else { space }, absent)).collect();
         let fixed: f64 = cuts.iter().map(|c| c.2).sum();
         let cut_ms: i64 = cuts.iter().map(|c| c.1 - c.0).sum();
         let k = (width - fixed).max(1.0) / ((end - start - cut_ms).max(1) as f64);
@@ -378,9 +432,9 @@ impl Strip {
                 n: i + 1,
                 x0,
                 x1,
-                number: room >= NUMBER_PX,
-                tag: t.corrected && room >= TAG_PX,
-                title: (room >= TITLE_PX).then(|| t.title.clone()),
+                number: room >= m.number,
+                tag: t.corrected && room >= m.tag,
+                title: (room >= m.title).then(|| t.title.clone()),
             });
             for r in &t.rounds {
                 let (rx0, rx1) = (l.x(r.a), l.x(r.b));
@@ -388,7 +442,7 @@ impl Strip {
                 for p in &r.parts {
                     let (a, b) = (l.x(p.a), l.x(p.b));
                     match parts.last_mut() {
-                        Some(last) if last.0 == p.kind || b - a < 1.0 => {
+                        Some(last) if last.0 == p.kind || b - a < m.join => {
                             last.2 = b;
                             if p.kind == Kind::Fail {
                                 last.0 = Kind::Fail;
@@ -400,7 +454,7 @@ impl Strip {
                 let fail_x = r.parts.iter().rev().find(|p| p.kind == Kind::Fail).map(|p| (l.x(p.a) + l.x(p.b)) / 2.0);
                 match l.rounds.last_mut() {
                     // Rounds too narrow to draw apart become one.
-                    Some(last) if last.turn == t.index && (rx1 - rx0 < 3.0 || last.x1 - last.x0 < 3.0) => {
+                    Some(last) if last.turn == t.index && (rx1 - rx0 < m.merge || last.x1 - last.x0 < m.merge) => {
                         last.x1 = rx1;
                         last.parts.extend(parts);
                         last.fail_x = fail_x.or(last.fail_x);
@@ -413,17 +467,17 @@ impl Strip {
             }
         }
         for c in &l.cuts {
-            if c.2 >= GAP_PX_MANY {
+            if c.3 && c.2 > 0.0 {
                 // How long you were away: the absences in it, as the overview counts them.
                 let ms: i64 = self.gaps.iter().map(|g| (g.1.min(c.1) - g.0.max(c.0)).max(0)).sum();
                 let x = l.x(c.0);
-                l.gaps.push(GapBox { x, w: c.2, ms, text: away(ms, c.2 > 60.0) });
+                l.gaps.push(GapBox { x, w: c.2, ms, text: away(ms, c.2 >= m.gap_words) });
             }
         }
         let mut last = f64::NEG_INFINITY;
         for (i, t) in self.turns.iter().enumerate() {
             let x = l.turns[i].x0;
-            if x - last > TICK_PX && x < width - TICK_PX {
+            if x - last > m.tick && x < width - m.tick {
                 last = x;
                 let text = if self.timed {
                     crate::reader::clock(t.a, tz_offset_min)
@@ -435,5 +489,133 @@ impl Strip {
         }
         l.end = if self.timed { crate::reader::clock(end, tz_offset_min) } else { format!("第 {} 步", end / STEP) };
         l
+    }
+}
+
+// ---- in whole cells, for a terminal -----------------------------------------------------------
+
+/// Cells `x0..x1` of the track, one kind, one turn. `kind` None: the turn's track with nothing
+/// recorded on it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Run {
+    pub x0: usize,
+    pub x1: usize,
+    pub kind: Option<Kind>,
+    pub turn: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TurnCells {
+    pub index: usize,
+    pub n: usize,
+    pub x0: usize,
+    pub x1: usize,
+    pub number: bool,
+    pub tag: bool,
+    pub title: Option<String>,
+}
+
+/// The strip in whole cells (a layout made with [`CELLS`]).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Cells {
+    pub width: usize,
+    pub runs: Vec<Run>,
+    /// Where a ✗ goes; the cell is always a [`Kind::Fail`] one.
+    pub fails: Vec<usize>,
+    pub turns: Vec<TurnCells>,
+    /// (x, width, text).
+    pub gaps: Vec<(usize, usize, String)>,
+    pub ticks: Vec<(usize, String)>,
+    pub end: String,
+}
+
+fn slot(k: Kind) -> usize {
+    match k {
+        Kind::Model => 0,
+        Kind::Tool => 1,
+        Kind::Subagent => 2,
+        Kind::Fail => 3,
+    }
+}
+
+const KINDS: [Kind; 4] = [Kind::Model, Kind::Tool, Kind::Subagent, Kind::Fail];
+
+/// Each cell `a..b` covers, with how much of it.
+fn each_cell(a: f64, b: f64, n: usize, mut f: impl FnMut(usize, f64)) {
+    if n == 0 {
+        return;
+    }
+    // Something with no width still takes the cell it is in.
+    let a = a.clamp(0.0, n as f64 - 0.01);
+    let b = b.max(a + 0.01).min(n as f64);
+    let mut c = a.floor() as usize;
+    while c < n && (c as f64) < b {
+        f(c, (b.min(c as f64 + 1.0) - a.max(c as f64)).max(0.0));
+        c += 1;
+    }
+}
+
+impl Layout {
+    /// The layout in whole cells: each cell takes the kind that covers most of it, but a
+    /// failure anywhere in a cell makes it a failed one (a ✗ is never under another colour).
+    pub fn cells(&self) -> Cells {
+        let n = self.width.floor().max(0.0) as usize;
+        let mut weight = vec![[0f64; 4]; n];
+        let mut owner: Vec<Option<(usize, f64)>> = vec![None; n];
+        for r in &self.rounds {
+            each_cell(r.x0, r.x1, n, |c, o| {
+                if owner[c].is_none_or(|(_, x)| x < o) {
+                    owner[c] = Some((r.turn, o));
+                }
+            });
+            for &(k, a, b) in &r.parts {
+                each_cell(a, b, n, |c, o| weight[c][slot(k)] += o.max(0.001));
+            }
+        }
+        let mut runs: Vec<Run> = Vec::new();
+        for c in 0..n {
+            let Some((turn, _)) = owner[c] else { continue };
+            let w = weight[c];
+            let kind = if w[3] > 0.0 {
+                Some(Kind::Fail)
+            } else {
+                (0..3).filter(|&i| w[i] > 0.0).max_by(|&i, &j| w[i].total_cmp(&w[j])).map(|i| KINDS[i])
+            };
+            match runs.last_mut() {
+                Some(r) if r.x1 == c && r.kind == kind && r.turn == turn => r.x1 = c + 1,
+                _ => runs.push(Run { x0: c, x1: c + 1, kind, turn }),
+            }
+        }
+        let mut fails: Vec<usize> = Vec::new();
+        for r in &self.rounds {
+            if let Some(x) = r.fail_x {
+                let c = (x.max(0.0).floor() as usize).min(n.saturating_sub(1));
+                if n > 0 && !fails.contains(&c) {
+                    fails.push(c);
+                }
+            }
+        }
+        let cell = |x: f64| (x.max(0.0).round() as usize).min(n);
+        Cells {
+            width: n,
+            runs,
+            fails,
+            turns: self
+                .turns
+                .iter()
+                .map(|t| TurnCells {
+                    index: t.index,
+                    n: t.n,
+                    x0: cell(t.x0),
+                    x1: cell(t.x1),
+                    number: t.number,
+                    tag: t.tag,
+                    title: t.title.clone(),
+                })
+                .collect(),
+            gaps: self.gaps.iter().map(|g| (cell(g.x), cell(g.x + g.w) - cell(g.x), g.text.clone())).collect(),
+            ticks: self.ticks.iter().map(|(x, s)| (cell(*x), s.clone())).collect(),
+            end: self.end.clone(),
+        }
     }
 }

@@ -14,6 +14,10 @@ export interface Ui {
   total: number
   /** Rows the reader's body had when last drawn. */
   height: number
+  /** The reader's session strip, laid out for `stripCols` columns; the width last drawn. */
+  strip?: Json
+  stripCols?: number
+  columns?: number
   error?: string
   /** How many colours the terminal shows: a theme is used at 256 and true colour only. */
   colors: ColorDepth
@@ -83,6 +87,18 @@ export function createApp(core: Backend, redraw: () => void = () => {}, colors: 
     ui.total = r.total
   }
 
+  // The session strip at the terminal's width (design/v4): asked for again when it changes.
+  const fetchStrip = async () => {
+    if (ui.vm?.screen !== "reader") {
+      ui.strip = undefined
+      return
+    }
+    const columns = ui.columns ?? 120
+    ui.strip = await core.call("strip", { columns: Math.max(10, columns - 2) })
+    ui.stripCols = columns
+  }
+  let stripAsked = false
+
   // While a model request runs in the core, ask for the state now and then until it is done.
   let polling: ReturnType<typeof setTimeout> | undefined
   // A playing 回放 is moved on by the core between these asks too.
@@ -102,6 +118,7 @@ export function createApp(core: Backend, redraw: () => void = () => {}, colors: 
       ui.offset = 0
     }
     await fetchRows()
+    await fetchStrip()
     poll(vm)
   }
 
@@ -109,6 +126,14 @@ export function createApp(core: Backend, redraw: () => void = () => {}, colors: 
 
   const app: AppOptions = {
     view(frame: Frame) {
+      ui.columns = frame.rect.columns
+      if (ui.vm?.screen === "reader" && ui.stripCols !== ui.columns && !stripAsked) {
+        stripAsked = true
+        run(async () => {
+          await fetchStrip()
+          stripAsked = false
+        })
+      }
       draw(frame, ui)
     },
     keys(key: Key) {

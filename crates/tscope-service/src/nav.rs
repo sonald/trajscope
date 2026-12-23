@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::mem;
 use std::path::Path;
+use std::sync::Arc;
 
 use serde::Serialize;
 use tscope_model::{Trajectory, TurnOrigin};
@@ -14,6 +15,7 @@ use crate::activity::Rules;
 use crate::detail::{CopyItem, RawView, StepDetail, copy_items, raw_view, step_detail};
 use crate::dump::DumpOpts;
 use crate::reader::{Block, NoteKind, ReaderModel, ReaderOpts, StepStatus, StepVm, TurnVm, build, duration_text};
+use crate::strip::{Kind, Strip};
 
 pub const BUILTIN_KEYMAP: &str = crate::keymap::BUILTIN;
 
@@ -194,6 +196,16 @@ pub struct Row {
     pub seq: Option<u32>,
     /// Labels on it, by name (05 M5-4).
     pub marks: Vec<String>,
+    /// Where a round or a step is in its turn (design/v4), when the session has clock times.
+    pub track: Option<Track>,
+}
+
+/// A stretch of a turn as fractions of the turn's time: where it is, and what it was.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Track {
+    pub a: f32,
+    pub b: f32,
+    pub parts: Vec<(Kind, f32, f32)>,
 }
 
 /// One entry of the back history (04 C6): a place in this reader, or the reader one level up,
@@ -287,7 +299,13 @@ pub struct ReaderNav {
     /// its request ran) is dropped, not shown here.
     awaited: Option<u64>,
     looking: Option<u64>,
+    /// The session strip and the 改动, kept while the session is the same: (file, events,
+    /// subagent depth) they were made from.
+    strip_cache: std::cell::RefCell<Option<(CacheKey, Arc<Strip>)>>,
+    changes_cache: std::cell::RefCell<Option<(CacheKey, Arc<crate::changes::Changes>)>>,
 }
+
+type CacheKey = (String, usize, usize);
 
 impl ReaderNav {
     pub fn new(traj: Trajectory, subagent: bool, tz_offset_min: i32) -> Self {
@@ -337,6 +355,8 @@ impl ReaderNav {
             work: None,
             awaited: None,
             looking: None,
+            strip_cache: Default::default(),
+            changes_cache: Default::default(),
         };
         if nav.traj.harness == tscope_model::Harness::Dataset {
             nav.siblings = crate::sample::siblings(Path::new(&nav.traj.path));
@@ -1837,7 +1857,87 @@ impl ReaderNav {
                 }
             }
         }
+        self.add_tracks(t, &mut out);
         out
+    }
+
+    /// Each round's and step's place in the turn, and a round's time on its right.
+    fn add_tracks(&self, t: &TurnVm, out: &mut [Row]) {
+        let strip = self.strip();
+        if !strip.timed {
+            return;
+        }
+        let Some(st) = strip.turns.iter().find(|x| x.index == t.index) else { return };
+        let span = (st.b - st.a).max(1) as f32;
+        let f = |ms: tscope_model::Millis| ((ms - st.a) as f32 / span).clamp(0.0, 1.0);
+        let steps: HashMap<u32, &StepVm> = crate::reader::steps_in(t).into_iter().map(|s| (s.seq, s)).collect();
+        // A step's stretch: from its call to its result.
+        let stretch = |s: &StepVm| {
+            let at = self.traj.events.get(s.seq as usize).and_then(|e| e.ts)?;
+            Some((at, at + s.duration_ms.unwrap_or(0)))
+        };
+        let kind_of = |s: &StepVm| {
+            if s.status == StepStatus::Failed {
+                Kind::Fail
+            } else if s.subagent.is_some() {
+                Kind::Subagent
+            } else {
+                Kind::Tool
+            }
+        };
+        let mut segments: HashMap<&str, Vec<&StepVm>> = HashMap::new();
+        fn walk<'a>(b: &'a Block, out: &mut HashMap<&'a str, Vec<&'a StepVm>>) {
+            match b {
+                Block::Segment(sg) => {
+                    let mut v = Vec::new();
+                    fn steps<'a>(b: &'a Block, v: &mut Vec<&'a StepVm>) {
+                        match b {
+                            Block::Step(s) => v.push(s),
+                            Block::Reads { steps: ss, .. } => v.extend(ss),
+                            Block::Segment(x) => x.items.iter().for_each(|b| steps(b, v)),
+                            Block::Round(x) => x.blocks.iter().for_each(|b| steps(b, v)),
+                            _ => {}
+                        }
+                    }
+                    sg.items.iter().for_each(|b| steps(b, &mut v));
+                    out.insert(sg.id.as_str(), v);
+                }
+                Block::Round(r) => r.blocks.iter().for_each(|b| walk(b, out)),
+                _ => {}
+            }
+        }
+        t.blocks.iter().for_each(|b| walk(b, &mut segments));
+        for r in out.iter_mut() {
+            match r.kind {
+                RowKind::Segment => {
+                    let Some(ss) = segments.get(r.key.as_str()) else { continue };
+                    let parts: Vec<(Kind, f32, f32)> =
+                        ss.iter().filter_map(|s| stretch(s).map(|(a, b)| (kind_of(s), f(a), f(b)))).collect();
+                    let (Some(a), Some(b)) = (
+                        ss.iter().filter_map(|s| stretch(s)).map(|x| x.0).min(),
+                        ss.iter().filter_map(|s| stretch(s)).map(|x| x.1).max(),
+                    ) else {
+                        continue;
+                    };
+                    r.track = Some(Track { a: f(a), b: f(b), parts });
+                    r.right = duration_text(b - a);
+                }
+                RowKind::Round => {
+                    let n = r.key.rsplit_once(".r").and_then(|(_, n)| n.parse::<usize>().ok());
+                    if let Some(rd) = n.and_then(|n| st.rounds.iter().find(|x| x.index + 1 == n)) {
+                        let parts = rd.parts.iter().map(|p| (p.kind, f(p.a), f(p.b))).collect();
+                        r.track = Some(Track { a: f(rd.a), b: f(rd.b), parts });
+                        r.right = duration_text(rd.b - rd.a);
+                    }
+                }
+                RowKind::Step => {
+                    let Some(s) = r.seq.and_then(|q| steps.get(&q)) else { continue };
+                    let Some((at, end)) = stretch(s) else { continue };
+                    r.track = Some(Track { a: f(at), b: f(end), parts: vec![(kind_of(s), f(at), f(end))] });
+                }
+                _ => {}
+            }
+        }
     }
 }
 
@@ -2050,6 +2150,7 @@ fn row(kind: RowKind, depth: u8, key: String, lead: &str, title: String) -> Row 
         hit: false,
         seq: None,
         marks: Vec::new(),
+        track: None,
     }
 }
 
@@ -2192,5 +2293,328 @@ fn push_block_rows(out: &mut Vec<Row>, turn: usize, b: &Block, depth: u8, hits: 
                 }
             }
         }
+    }
+}
+
+// ---- design/v4: what both front ends draw around the conversation ---------------------------
+
+/// One line of 值得看的地方: what it is, what happened there, where.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Moment {
+    pub label: &'static str,
+    /// The step's result ("✗ 2 项失败"), or what you wrote (你纠正).
+    pub text: String,
+    /// "第 12 步", "第 3 回合".
+    pub at: String,
+    pub seq: u32,
+    pub turn: usize,
+    /// The step the detail pane shows.
+    pub on: bool,
+}
+
+/// The last change before a step that failed (失败前最后一次改这里).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct LastEdit {
+    pub step: usize,
+    pub seq: u32,
+    pub path: String,
+    pub added: u32,
+    pub removed: u32,
+    /// (mark, line number, text): a few lines around the change.
+    pub lines: Vec<(crate::changes::Mark, Option<u32>, String)>,
+}
+
+/// The step the detail pane shows, with what is said above its output.
+#[derive(Debug)]
+pub struct Pane {
+    /// The turn's index.
+    pub turn: usize,
+    pub step: StepVm,
+    /// Nothing is picked: the turn's first highlighted step, else its first.
+    pub preview: bool,
+    /// "第 2 回合 · 第 2 轮 · 第 12 步".
+    pub head: String,
+    pub tag: String,
+    /// The command, else the step's title.
+    pub title: String,
+    /// "✗ 1 项失败", "退出码 101", "14 秒", "18:08:50"; true: said in red.
+    pub facts: Vec<(String, bool)>,
+    pub detail: io::Result<StepDetail>,
+    /// Lines of output, and which of `output_head`'s lines report the failure.
+    pub lines: usize,
+    pub bad: Vec<usize>,
+    pub last_edit: Option<LastEdit>,
+    /// The steps before and after it in the turn (上一步 / 下一步).
+    pub prev: Option<usize>,
+    pub next: Option<usize>,
+}
+
+/// "18:08:50".
+pub fn clock_secs(ts: tscope_model::Millis, tz_offset_min: i32) -> String {
+    let secs = ts.div_euclid(1000) + tz_offset_min as i64 * 60;
+    let day = secs.rem_euclid(86_400);
+    format!("{:02}:{:02}:{:02}", day / 3600, (day % 3600) / 60, day % 60)
+}
+
+/// Which lines of a failed run's output say what failed: the failing test, the panic and its
+/// assertion with the lines indented under them, the summary.
+pub fn failing_lines(text: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut inside = false;
+    for (i, l) in text.lines().enumerate() {
+        let t = l.trim_start();
+        let lead = |p: &str| t.starts_with(p);
+        let bad = t.contains("FAILED")
+            || t.contains("panicked at")
+            || lead("error")
+            || lead("Error")
+            || lead("assertion")
+            || lead("FAIL")
+            || lead("✗")
+            || lead("E   ");
+        let more =
+            inside && !t.is_empty() && (l.starts_with(' ') || l.starts_with('\t') || lead("left") || lead("right"));
+        if bad || more {
+            out.push(i);
+        }
+        inside = (bad || more) && !lead("test result");
+    }
+    out
+}
+
+impl ReaderNav {
+    fn cache_key(&self) -> CacheKey {
+        (self.traj.path.clone(), self.traj.events.len(), self.depth())
+    }
+
+    /// The session strip (design/v4 §v4.1), made once per session state.
+    pub fn strip(&self) -> Arc<Strip> {
+        let key = self.cache_key();
+        let mut c = self.strip_cache.borrow_mut();
+        match &*c {
+            Some((k, s)) if *k == key => s.clone(),
+            _ => {
+                let s = Arc::new(crate::strip::build(&self.model, &self.traj));
+                *c = Some((key, s.clone()));
+                s
+            }
+        }
+    }
+
+    /// The 改动 page's changes, read once per session state.
+    pub fn changes_shared(&self) -> Arc<crate::changes::Changes> {
+        let key = self.cache_key();
+        let mut c = self.changes_cache.borrow_mut();
+        match &*c {
+            Some((k, s)) if *k == key => s.clone(),
+            _ => {
+                let s = Arc::new(self.changes());
+                *c = Some((key, s.clone()));
+                s
+            }
+        }
+    }
+
+    /// Clock times over the current turn's rounds: (fraction of the turn, "18:05"), its start,
+    /// round minutes inside, its end.
+    pub fn axis(&self) -> Vec<(f32, String)> {
+        let strip = self.strip();
+        let Some(t) = self.current() else { return Vec::new() };
+        let Some(st) = strip.turns.iter().find(|x| x.index == t.index) else { return Vec::new() };
+        let span = st.b - st.a;
+        if !strip.timed || span < 60_000 {
+            return Vec::new();
+        }
+        let tz = self.opts.tz_offset_min;
+        let minutes = span / 60_000;
+        let every = [1, 2, 5, 10, 15, 30, 60, 120, 240].into_iter().find(|m| minutes / m <= 3).unwrap_or(480) * 60_000;
+        let shift = tz as i64 * 60_000;
+        let (first, last) = (crate::reader::clock(st.a, tz), crate::reader::clock(st.b, tz));
+        let mut out = vec![(0.0, first.clone())];
+        let mut at = (st.a + shift).div_euclid(every) * every + every - shift;
+        while at < st.b {
+            let f = (at - st.a) as f32 / span as f32;
+            let text = crate::reader::clock(at, tz);
+            if (0.12..=0.88).contains(&f) && text != first && text != last {
+                out.push((f, text));
+            }
+            at += every;
+        }
+        if last != first {
+            out.push((1.0, last));
+        }
+        out
+    }
+
+    /// 值得看的地方, each with what happened there.
+    pub fn moments(&self) -> Vec<Moment> {
+        let shown = self.pane_step();
+        self.model
+            .highlights
+            .iter()
+            .map(|h| {
+                let turn = self.model.turns.iter().find(|t| t.index == h.turn);
+                let step =
+                    h.step.and_then(|n| turn.and_then(|t| crate::reader::steps_in(t).into_iter().find(|s| s.n == n)));
+                let text = match h.kind {
+                    crate::reader::HighlightKind::Corrected => turn.map(|t| t.headline.clone()),
+                    _ => step.and_then(|s| s.outcome.clone()),
+                }
+                .unwrap_or_else(|| h.evidence.lines().next().unwrap_or_default().to_string());
+                Moment {
+                    label: h.kind.label(),
+                    text,
+                    at: match h.step {
+                        Some(n) => format!("第 {n} 步"),
+                        None => format!("第 {} 回合", h.turn),
+                    },
+                    seq: h.seq,
+                    turn: h.turn,
+                    on: h.step.is_some() && shown == h.step.map(|n| (h.turn, n)),
+                }
+            })
+            .collect()
+    }
+
+    /// (turn, step) the detail pane shows: the picked step, else on the conversation the
+    /// turn's preview.
+    fn pane_step(&self) -> Option<(usize, usize)> {
+        self.selected().or_else(|| {
+            if self.page != Page::Convo {
+                return None;
+            }
+            let t = self.current()?;
+            let steps = crate::reader::steps_in(t);
+            let flagged = self.model.highlights.iter().filter(|h| h.turn == t.index).find_map(|h| h.step);
+            flagged.or(steps.first().map(|s| s.n)).map(|n| (t.index, n))
+        })
+    }
+
+    /// The turn's header: "第 2 回合 · 你 · 18:05", and what it did: (text, said in red).
+    pub fn header(&self) -> Option<(String, Vec<(String, bool)>)> {
+        let turn = self.current()?;
+        let who = match turn.prompt_seq {
+            None => "开场",
+            _ if self.model.subagent => "主代理",
+            _ if turn.origin == TurnOrigin::System => "系统",
+            _ => "你",
+        };
+        let mut facts = vec![format!("第 {} 回合 · {who}", turn.index)];
+        if let Some(c) = &turn.clock {
+            facts.push(c.clone());
+        }
+        let mut sub = Vec::new();
+        if let Some(d) = turn.duration_ms {
+            sub.push((format!("做了 {}", duration_text(d)), false));
+        }
+        if turn.rounds_shown {
+            sub.push((format!("{} 轮", turn.n_rounds), false));
+        }
+        sub.push((format!("{} 步", turn.n_steps), false));
+        sub.extend(turn.tags.iter().map(|g| (g.clone(), g.contains("失败") || g.contains("中断"))));
+        if turn.flat {
+            sub.push(("逐条（按 v 切回）".into(), false));
+        }
+        Some((facts.join(" · "), sub))
+    }
+
+    /// The step the detail pane shows (design/v4: on the conversation it is always open).
+    pub fn pane(&self) -> Option<Pane> {
+        let (ti, n) = self.pane_step()?;
+        let preview = self.selected().is_none();
+        let turn = self.model.turns.iter().find(|t| t.index == ti)?;
+        let steps = crate::reader::steps_in(turn);
+        let at = steps.iter().position(|s| s.n == n)?;
+        let step = steps[at].clone();
+        let more = if !preview && self.output_more.0 == self.opts.selected { self.output_more.1 } else { 0 };
+        let detail = step_detail(&self.traj, step.seq, more);
+        let round = turn.calls.iter().find(|c| c.seq == step.seq).map(|c| c.round + 1);
+        let mut head = vec![format!("第 {ti} 回合")];
+        if let (Some(r), true) = (round, turn.n_rounds > 1) {
+            head.push(format!("第 {r} 轮"));
+        }
+        head.push(format!("第 {n} 步"));
+        let failed = step.status == StepStatus::Failed;
+        let mut facts = Vec::new();
+        if let Some(o) = &step.outcome {
+            facts.push((o.clone(), failed));
+        }
+        if let Ok(d) = &detail
+            && let Some(code) = d.exit_code
+            && code != 0
+            && !step.outcome.as_deref().unwrap_or_default().contains("退出码")
+        {
+            facts.push((format!("退出码 {code}"), failed));
+        }
+        if let Some(d) = step.duration_ms {
+            facts.push((duration_text(d), false));
+        }
+        if let Some(ts) = self.traj.events.get(step.seq as usize).and_then(|e| e.ts) {
+            facts.push((clock_secs(ts, self.opts.tz_offset_min), false));
+        }
+        let (lines, bad) = match &detail {
+            Ok(d) => (d.output_text.lines().count(), if failed { failing_lines(&d.output_head) } else { Vec::new() }),
+            Err(_) => (0, Vec::new()),
+        };
+        let title =
+            step.detail.as_deref().and_then(|c| c.lines().next()).map(str::to_string).unwrap_or_else(|| {
+                step.title.strip_prefix(&format!("{} ", step.tag)).unwrap_or(&step.title).to_string()
+            });
+        Some(Pane {
+            turn: ti,
+            preview,
+            head: head.join(" · "),
+            tag: step.tag.to_string(),
+            title,
+            facts,
+            lines,
+            bad,
+            last_edit: if failed { self.last_edit(ti, step.seq) } else { None },
+            prev: at.checked_sub(1).map(|i| steps[i].n),
+            next: steps.get(at + 1).map(|s| s.n),
+            detail,
+            step,
+        })
+    }
+
+    /// The change made last in turn `ti` before event `seq`, with a few lines of it.
+    fn last_edit(&self, ti: usize, seq: u32) -> Option<LastEdit> {
+        use crate::changes::Mark;
+        let changes = self.changes_shared();
+        let cv = changes
+            .files
+            .iter()
+            .flat_map(|f| &f.changes)
+            .filter(|c| c.change.turn == ti && c.change.seq < seq && c.change.by.is_none())
+            .max_by_key(|c| (c.change.seq, c.change.nth))?;
+        let mut lines = Vec::new();
+        for h in &cv.hunks {
+            let (mut old, mut new) = (h.old_start, h.new_start);
+            for (mark, text) in &h.lines {
+                let n = match mark {
+                    Mark::Removed => old,
+                    _ => new,
+                };
+                lines.push((*mark, n, text.clone()));
+                if *mark != Mark::Added {
+                    old = old.map(|x| x + 1);
+                }
+                if *mark != Mark::Removed {
+                    new = new.map(|x| x + 1);
+                }
+            }
+        }
+        // From the line before the first change, at most a dozen lines.
+        let first = lines.iter().position(|l| l.0 != Mark::Same).unwrap_or(0);
+        let from = first.saturating_sub(1);
+        let lines: Vec<_> = lines.into_iter().skip(from).take(12).collect();
+        Some(LastEdit {
+            step: cv.change.step,
+            seq: cv.change.seq,
+            path: cv.change.path.clone(),
+            added: cv.change.added,
+            removed: cv.change.removed,
+            lines,
+        })
     }
 }

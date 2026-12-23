@@ -86,6 +86,7 @@ pub fn handle(shell: &mut Shell, req: &Value) -> Value {
             }
             json!({"state": shell.vm()})
         }
+        "strip" => shell.strip(n("columns", 200)),
         "rows" => {
             // Shrink the window until the answer fits.
             let (from, mut count) = (n("from", 0), n("count", 100).min(100));

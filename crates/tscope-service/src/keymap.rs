@@ -245,6 +245,34 @@ impl Keymap {
         self.keys(action).first().map(|k| label(k)).unwrap_or_default()
     }
 
+    /// A hint line's keys, each as the table has it now: `"reader.down/reader.up"` → `j/k`,
+    /// `"reader.prev_turn reader.next_turn"` → `[ ]`, `"reader.show_overview–reader.show_raw"`
+    /// → `1–4`. Returns `[keys, what]` pairs.
+    pub fn hints(&self, items: &[(&str, &str)]) -> Vec<(String, String)> {
+        items
+            .iter()
+            .map(|(actions, what)| {
+                let mut keys = String::new();
+                let mut word = String::new();
+                for c in actions.chars().chain(std::iter::once('\0')) {
+                    if matches!(c, '/' | ' ' | '–' | '\0') {
+                        if !word.is_empty() {
+                            let k = self.hint(&word);
+                            keys.push_str(if k == "Space" { "空格" } else { &k });
+                            word.clear();
+                        }
+                        if c != '\0' {
+                            keys.push(c);
+                        }
+                    } else {
+                        word.push(c);
+                    }
+                }
+                (keys, what.to_string())
+            })
+            .collect()
+    }
+
     pub fn changed(&self) -> &BTreeMap<String, Vec<String>> {
         &self.user
     }

@@ -195,7 +195,8 @@ pub fn by_file(changes: &[FileChange]) -> Vec<FileSum> {
 }
 
 /// A hunk's line: kept, added or removed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Mark {
     Same,
     Added,

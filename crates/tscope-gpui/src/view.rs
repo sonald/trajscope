@@ -7,12 +7,11 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use tscope_model::TurnOrigin;
 use tscope_service::detail::CopyItem;
-use tscope_service::detail::{OUTPUT_MORE_LINES, RawView, StepDetail};
+use tscope_service::detail::{OUTPUT_MORE_LINES, RawView};
 use tscope_service::follow::{Follower, Poll};
 use tscope_service::nav::{Mode, OutlineItem, OutlineKind, Page, ReaderNav, Row, RowKind};
-use tscope_service::reader::{StepVm, duration_text};
+use tscope_service::reader::duration_text;
 
 use gpui_kit::base::input::InputEvent;
 use gpui_kit::component::input::{Input, InputState};
@@ -34,8 +33,12 @@ pub struct ReaderView {
     forced_dark: Option<bool>,
     measure: Option<Measure>,
     /// Worked out when the state changes, not on every frame.
-    header: Option<(String, String)>,
-    detail: Option<(usize, StepVm, Result<StepDetail, String>)>,
+    header: Option<(String, Vec<(String, bool)>)>,
+    /// The step on the right (design/v4: always open on the conversation).
+    detail: Option<Rc<tscope_service::nav::Pane>>,
+    /// Clock times over the turn's rounds, and 值得看的地方 with what happened there.
+    axis: Rc<Vec<(f32, String)>>,
+    moments: Rc<Vec<tscope_service::nav::Moment>>,
     raw: Option<Result<RawView, String>>,
     overview: Option<Rc<tscope_service::overview::Overview>>,
     /// The detector rules' hits, worked out with the 概览 (05 M5-2).
@@ -43,8 +46,8 @@ pub struct ReaderView {
     /// The 改动 page, read back from the files: kept while the same session (and the same
     /// number of events) is shown.
     changes: Option<(String, usize, Rc<tscope_service::changes::Changes>)>,
-    /// The session strip, by (file, events, subagent depth) it was built from.
-    strip: Option<(String, usize, usize, Rc<tscope_service::strip::Strip>)>,
+    /// The session strip (the reader keeps it while the session is the same).
+    strip: Option<std::sync::Arc<tscope_service::strip::Strip>>,
     /// A dataset sample's card (05 M3-5).
     card: Option<tscope_service::sample::Card>,
     outline: Rc<Vec<OutlineItem>>,
@@ -233,6 +236,8 @@ impl ReaderView {
             measure: None,
             header: None,
             detail: None,
+            axis: Rc::new(Vec::new()),
+            moments: Rc::new(Vec::new()),
             raw: None,
             overview: None,
             flags: Rc::new(Vec::new()),
@@ -570,42 +575,10 @@ impl ReaderView {
 
     /// The turn header, the open step's detail and the raw page, read once per change.
     fn cache(&mut self) {
-        self.header = self.nav.current().map(|turn| {
-            let who = match turn.prompt_seq {
-                None => "开场",
-                _ if self.nav.model.subagent => "主代理",
-                _ if turn.origin == TurnOrigin::System => "系统",
-                _ => "你",
-            };
-            let mut facts = vec![format!("第 {} 回合 · {who}", turn.index)];
-            if let Some(c) = &turn.clock {
-                facts.push(c.clone());
-            }
-            let mut sub = Vec::new();
-            if let Some(d) = turn.duration_ms {
-                sub.push(format!("做了 {}", duration_text(d)));
-            }
-            if turn.rounds_shown {
-                sub.push(format!("分 {} 轮", turn.n_rounds));
-            }
-            sub.push(format!("{} 步", turn.n_steps));
-            sub.extend(turn.tags.iter().cloned());
-            if turn.flat {
-                sub.push("逐条（按 v 切回）".into());
-            }
-            (facts.join(" · "), sub.join("，"))
-        });
-        self.detail = match (self.nav.selected(), self.nav.selected_step()) {
-            (Some((turn_index, _)), Some(step)) => {
-                let d = self.nav.detail().map(|r| r.map_err(|e| e.to_string())).unwrap_or(Err(String::new()));
-                Some((turn_index, step.clone(), d))
-            }
-            // Nothing open: the turn's first highlighted step (design/v4: the pane stays open).
-            _ if self.nav.page == Page::Convo => {
-                self.nav.preview().map(|(ti, s, d)| (ti, s, d.map_err(|e| e.to_string())))
-            }
-            _ => None,
-        };
+        self.header = self.nav.header();
+        self.detail = self.nav.pane().map(Rc::new);
+        self.axis = Rc::new(self.nav.axis());
+        self.moments = Rc::new(if self.nav.page == Page::Convo { self.nav.moments() } else { Vec::new() });
         self.outline = Rc::new(self.nav.outline());
         self.copy_items = if self.nav.copy_menu { self.nav.copy_items() } else { Vec::new() };
         self.raw = match self.nav.page {
@@ -617,10 +590,7 @@ impl ReaderView {
             self.flags = Rc::new(tscope_service::flags::flags(&self.nav.model, &self.nav.traj));
         }
         self.card = self.nav.card();
-        let key = (self.nav.traj.path.clone(), self.nav.traj.events.len(), self.nav.depth());
-        if self.strip.as_ref().is_none_or(|(p, n, d, _)| (p, *n, *d) != (&key.0, key.1, key.2)) {
-            self.strip = Some((key.0, key.1, key.2, Rc::new(crate::strip::build(&self.nav))));
-        }
+        self.strip = Some(self.nav.strip());
         if self.nav.page == Page::Changes {
             let key = (self.nav.traj.path.clone(), self.nav.traj.events.len());
             if self.changes.as_ref().is_none_or(|(p, n, _)| (p, *n) != (&key.0, key.1)) {
@@ -880,7 +850,7 @@ impl ReaderView {
 
     /// The session strip under the title bar (design/v4): every page has it.
     fn strip_row(&self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let strip = self.strip.as_ref()?.3.clone();
+        let strip = self.strip.clone()?;
         if strip.turns.is_empty() {
             return None;
         }
@@ -957,18 +927,15 @@ impl ReaderView {
     fn outline(&self, p: Palette, cx: &mut Context<Self>) -> Div {
         let t = &self.theme;
         let m = &self.nav.model;
-        let strip = self.strip.as_ref().map(|s| s.3.clone());
+        let strip = self.strip.clone();
         let mut col = div().flex_none().w(px(t.outline)).h_full().bg(p.side).flex().flex_col().overflow_hidden();
         let head =
             |text: String| div().px(px(24.)).pt(px(18.)).pb(px(6.)).text_size(px(13.)).text_color(p.faint).child(text);
-        if !m.highlights.is_empty() {
-            col = col.child(head(format!("值得看的地方 · {}", m.highlights.len())));
-            let current = self.nav.selected();
+        if !self.moments.is_empty() {
+            col = col.child(head(format!("值得看的地方 · {}", self.moments.len())));
             let mut list = div().id("outline-flags").flex_none().max_h(px(240.)).overflow_y_scroll().flex().flex_col();
-            for (i, h) in m.highlights.iter().enumerate() {
+            for (i, h) in self.moments.iter().enumerate() {
                 let seq = h.seq;
-                let on = h.step.is_some() && current == h.step.map(|n| (h.turn, n));
-                let detail = h.evidence.lines().next().unwrap_or_default().to_string();
                 list = list.child(
                     div()
                         .id(("flag", i))
@@ -981,15 +948,12 @@ impl ReaderView {
                         .items_center()
                         .gap(px(10.))
                         .cursor_pointer()
-                        .when(on, |d| d.bg(p.sel))
+                        .when(h.on, |d| d.bg(p.sel))
                         .hover(|s| s.bg(p.sel))
                         .on_click(cx.listener(move |this, _, _, cx| this.go_seq(seq, cx)))
-                        .child(div().flex_none().text_color(p.fail).child(h.kind.label()))
-                        .child(div().flex_1().min_w_0().truncate().text_size(px(14.)).child(detail))
-                        .child(div().flex_none().text_size(px(12.5)).text_color(p.faint).child(match h.step {
-                            Some(n) => format!("第 {n} 步"),
-                            None => format!("第 {} 回合", h.turn),
-                        })),
+                        .child(div().flex_none().text_color(p.fail).child(h.label))
+                        .child(div().flex_1().min_w_0().truncate().text_size(px(14.)).child(h.text.clone()))
+                        .child(div().flex_none().text_size(px(12.5)).text_color(p.faint).child(h.at.clone())),
                 );
             }
             col = col.child(list);
@@ -1099,10 +1063,10 @@ impl ReaderView {
         let rows = self.rows.clone();
         let view = cx.entity().downgrade();
         let header = self.header.clone();
-        let strip = self.strip.as_ref().map(|s| s.3.clone());
+        let axis = self.axis.clone();
         let list = list(self.list.clone(), move |ix, _window, _cx| {
             let r = &rows[ix];
-            row_element(r, ix, &t, p, header.clone(), view.clone(), strip.as_deref()).into_any_element()
+            row_element(r, ix, &t, p, header.clone(), view.clone(), &axis).into_any_element()
         })
         .size_full();
         div().flex_1().min_w_0().h_full().flex().justify_center().child(
@@ -1120,10 +1084,10 @@ impl ReaderView {
     }
 
     fn detail(&self, p: Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let (turn_index, step, detail) = self.detail.as_ref()?;
-        let turn_index = *turn_index;
+        let pane = self.detail.clone()?;
         let t = &self.theme;
         let mono = t.mono.clone();
+        let keys = &self.keymap;
         let mut col = div()
             .id("detail")
             .flex_none()
@@ -1136,39 +1100,49 @@ impl ReaderView {
             .py(px(24.))
             .flex()
             .flex_col()
-            .gap(px(18.))
+            .gap(px(14.))
             .overflow_y_scroll();
+        // 第 2 回合 · 第 2 轮 · 第 12 步, then 上一步 / 下一步, and Esc where a step was picked.
+        let link = |id: &'static str, label: &'static str, n: Option<usize>, cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .text_color(if n.is_some() { p.muted } else { p.line2 })
+                .when_some(n, |d, n| {
+                    d.cursor_pointer()
+                        .hover(|d| d.text_color(p.ink))
+                        .on_click(cx.listener(move |this, _, _, cx| this.select_step(n, cx)))
+                })
+                .child(label)
+        };
         col = col.child(
             div()
                 .flex()
                 .items_center()
+                .gap(px(14.))
+                .text_size(px(t.small))
+                .child(div().flex_1().text_color(p.faint).child(pane.head.clone()))
+                .child(link("prev-step", "‹ 上一步", pane.prev, cx))
+                .child(link("next-step", "下一步 ›", pane.next, cx))
+                .when(!pane.preview, |d| d.child(kbd(&keys.hint("reader.close"), p))),
+        );
+        col = col.child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap(px(10.))
+                .child(div().flex_none().text_size(px(15.)).text_color(p.muted).child(pane.tag.clone()))
                 .child(
                     div()
-                        .flex_1()
-                        .text_size(px(t.small))
-                        .text_color(p.faint)
-                        .child(format!("第 {turn_index} 回合 · 第 {} 步", step.n)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .text_size(px(12.))
-                        .text_color(p.faint)
-                        .child(kbd("Esc", p))
-                        .child("关闭"),
+                        .min_w_0()
+                        .truncate()
+                        .font_family(mono.clone())
+                        .text_size(px(17.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(pane.title.clone()),
                 ),
         );
-        col = col.child(div().text_size(px(17.)).font_weight(FontWeight::MEDIUM).child(step.title.clone()));
-        let mut facts = vec![step.tag.to_string()];
-        if let Some(o) = &step.outcome {
-            facts.push(o.clone());
-        }
-        if let Some(d) = step.duration_ms {
-            facts.push(duration_text(d));
-        }
-        col = col.child(failure_text(&facts.join(" · "), p).text_size(px(t.small)).text_color(p.muted));
+        col = col.child(said(&pane.facts, p).text_size(px(t.small)).text_color(p.muted));
+        let detail = pane.detail.as_ref().map_err(|e| e.to_string());
         // 渲染 / 源文本 / 原始写法 (and 解析后 where a string holds JSON) and 复制 ▾ (03 §2.4
         // item 2, §8 C1 C2).
         let mode = self.nav.mode;
@@ -1213,7 +1187,7 @@ impl ReaderView {
                     .text_color(p.muted)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_copy_menu(cx)))
                     .child("复制 ▾")
-                    .child(kbd("c", p)),
+                    .child(kbd(&keys.hint("reader.copy_menu"), p)),
             );
         if self.nav.copy_menu {
             let mut menu = div()
@@ -1250,7 +1224,17 @@ impl ReaderView {
             // Drawn after everything else, so the code blocks below do not cover it.
             bar = bar.child(deferred(menu).with_priority(1));
         }
-        col = col.child(bar);
+        col = col.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .text_size(px(t.small))
+                .text_color(p.faint)
+                .child(format!("输出 · {} 行", pane.lines))
+                .child(div().flex_1())
+                .child(bar),
+        );
         if let Some(c) = &self.copied {
             col = col.child(div().text_size(px(12.)).text_color(p.faint).child(c.clone()));
         }
@@ -1278,57 +1262,71 @@ impl ReaderView {
                     }
                     format!("{}…\n（后面还有 {} 字节，用复制拿全部）", &s[..end], s.len() - end)
                 };
-                match mode {
-                    Mode::Rendered => {
-                        if let Some(cmd) = &d.command {
-                            col = col.child(code(cmd.clone()));
-                        } else if !d.input.is_empty() {
-                            col = col.child(code(d.input.lines().take(30).collect::<Vec<_>>().join("\n")));
+                // The command is the title already; other inputs show here.
+                if mode != Mode::Rendered || d.command.is_none() {
+                    match mode {
+                        Mode::Rendered => {
+                            if !d.input.is_empty() {
+                                col = col.child(code(d.input.lines().take(30).collect::<Vec<_>>().join("\n")));
+                            }
                         }
-                    }
-                    Mode::Source => {
-                        if !d.input.is_empty() {
-                            col = col.child(code(d.input.lines().take(200).collect::<Vec<_>>().join("\n")));
+                        Mode::Source => {
+                            if !d.input.is_empty() {
+                                col = col.child(code(d.input.lines().take(200).collect::<Vec<_>>().join("\n")));
+                            }
                         }
-                    }
-                    Mode::Literal => {
-                        col = col.child(code(cut(&d.input_literal)));
-                        if !d.output_literal.is_empty() {
-                            col = col.child(code(cut(&d.output_literal)));
+                        Mode::Literal => {
+                            col = col.child(code(cut(&d.input_literal)));
+                            if !d.output_literal.is_empty() {
+                                col = col.child(code(cut(&d.output_literal)));
+                            }
                         }
-                    }
-                    Mode::Parsed => {
-                        if !nested {
-                            col = col.child(
-                                div().text_size(px(t.small)).text_color(p.faint).child("这一步没有写成字符串的 JSON"),
-                            );
-                        }
-                        let input = d.input_parsed.clone().unwrap_or_else(|| d.input.clone());
-                        if !input.is_empty() {
-                            col = col.child(code(cut(&input)));
-                        }
-                        if let Some(o) = &d.output_parsed {
-                            col = col.child(code(cut(o)));
+                        Mode::Parsed => {
+                            if !nested {
+                                col = col.child(
+                                    div()
+                                        .text_size(px(t.small))
+                                        .text_color(p.faint)
+                                        .child("这一步没有写成字符串的 JSON"),
+                                );
+                            }
+                            let input = d.input_parsed.clone().unwrap_or_else(|| d.input.clone());
+                            if !input.is_empty() {
+                                col = col.child(code(cut(&input)));
+                            }
+                            if let Some(o) = &d.output_parsed {
+                                col = col.child(code(cut(o)));
+                            }
                         }
                     }
                 }
                 let output_shown = mode == Mode::Parsed && d.output_parsed.is_some();
                 if mode != Mode::Literal && !output_shown && !d.output_head.is_empty() {
+                    // Line by line: the ones that say what failed in red.
                     let mut out = div()
                         .bg(p.code)
                         .rounded(px(10.))
-                        .px(px(16.))
-                        .py(px(14.))
+                        .py(px(12.))
                         .font_family(mono.clone())
                         .text_size(px(13.))
                         .flex()
-                        .flex_col()
-                        .child(d.output_head.clone());
+                        .flex_col();
+                    for (i, l) in d.output_head.lines().take(400).enumerate() {
+                        let bad = pane.bad.contains(&i);
+                        out = out.child(
+                            div()
+                                .px(px(16.))
+                                .min_h(px(19.))
+                                .when(bad, |d| d.bg(p.bad_soft).text_color(p.bad))
+                                .child(l.to_string()),
+                        );
+                    }
                     if d.output_hidden_lines > 0 {
                         out = out
                             .child(
                                 div()
                                     .id("more-output")
+                                    .mx(px(16.))
                                     .my(px(6.))
                                     .font_family(t.sans.clone())
                                     .text_color(p.accent)
@@ -1343,9 +1341,74 @@ impl ReaderView {
                                         format!("中间 {} 行已折叠 · 展开", d.output_hidden_lines)
                                     }),
                             )
-                            .child(d.output_tail.clone());
+                            .child(div().px(px(16.)).child(d.output_tail.clone()));
                     }
                     col = col.child(out);
+                }
+                // 失败前最后一次改这里.
+                if let Some(e) = &pane.last_edit {
+                    let path = e.path.clone();
+                    col = col.child(
+                        div()
+                            .mt(px(6.))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .text_size(px(t.small))
+                            .text_color(p.faint)
+                            .child(format!("失败前最后一次改这里 · 第 {} 步 ·", e.step))
+                            .child(div().font_family(mono.clone()).text_color(p.muted).child(e.path.clone()))
+                            .child(format!("+{} −{}", e.added, e.removed))
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .id("to-changes")
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .cursor_pointer()
+                                    .hover(|d| d.text_color(p.ink))
+                                    .on_click(cx.listener(move |this, _, _, cx| this.show_file(&path, cx)))
+                                    .child("去改动页")
+                                    .child(kbd(&keys.hint("reader.show_changes"), p)),
+                            ),
+                    );
+                    let mut diff = div()
+                        .bg(p.code)
+                        .rounded(px(10.))
+                        .py(px(10.))
+                        .font_family(mono.clone())
+                        .text_size(px(13.))
+                        .flex()
+                        .flex_col();
+                    for (mark, n, text) in &e.lines {
+                        use tscope_service::changes::Mark;
+                        let (sign, bg) = match mark {
+                            Mark::Added => ("+", Some(p.add_bg)),
+                            Mark::Removed => ("−", Some(p.del_bg)),
+                            Mark::Same => (" ", None),
+                        };
+                        diff = diff.child(
+                            div()
+                                .flex()
+                                .gap(px(10.))
+                                .px(px(16.))
+                                .when_some(bg, |d, bg| d.bg(bg))
+                                .when(*mark == Mark::Removed, |d| d.text_color(p.faint))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .w(px(30.))
+                                        .flex()
+                                        .justify_end()
+                                        .text_color(p.faint)
+                                        .child(n.map(|n| n.to_string()).unwrap_or_default()),
+                                )
+                                .child(div().flex_none().w(px(12.)).text_color(p.faint).child(sign))
+                                .child(div().min_w_0().truncate().child(text.clone())),
+                        );
+                    }
+                    col = col.child(diff);
                 }
                 let file = std::path::Path::new(&self.nav.traj.path)
                     .file_name()
@@ -1353,52 +1416,20 @@ impl ReaderView {
                     .unwrap_or_default();
                 col = col.child(
                     div()
+                        .mt(px(6.))
                         .flex()
-                        .flex_col()
-                        .gap(px(4.))
+                        .items_center()
+                        .gap(px(8.))
                         .text_size(px(t.small))
-                        .text_color(p.muted)
-                        .child(format!(
-                            "{file} · 第 {} 行 · 字节 {}–{}",
-                            d.call.line,
-                            d.call.offset,
-                            d.call.offset + d.call.len as u64
-                        ))
-                        .child(div().flex().items_center().gap(px(6.)).child("在原文里打开").child(kbd("o", p))),
+                        .text_color(p.faint)
+                        .child(format!("原文 · {file} 第 {} 行", d.call.line))
+                        .child(kbd(&keys.hint("reader.open_raw"), p))
+                        .child("打开"),
                 );
             }
             Err(e) if e.is_empty() => {}
             Err(e) => col = col.child(div().text_color(p.bad).child(format!("读不了这一步：{e}"))),
         }
-        // 上一步 / 下一步, with title and result (03 §2.4 item 6).
-        let (prev, next) = self.nav.neighbours();
-        let side = |s: Option<&StepVm>, label: &'static str, cx: &mut Context<Self>| {
-            let mut d = div().id(label).flex_1().min_w_0().flex().flex_col().gap(px(2.));
-            if let Some(s) = s {
-                let n = s.n;
-                let mut what = s.title.clone();
-                if let Some(o) = &s.outcome {
-                    what = format!("{what} · {o}");
-                }
-                d = d
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.select_step(n, cx)))
-                    .child(div().text_size(px(12.)).text_color(p.faint).child(format!("{label} · 第 {n} 步")))
-                    .child(failure_text(&what, p).text_size(px(13.)).text_color(p.muted));
-            }
-            d
-        };
-        col = col.child(
-            div()
-                .mt(px(8.))
-                .pt(px(14.))
-                .border_t_1()
-                .border_color(p.line)
-                .flex()
-                .gap(px(16.))
-                .child(side(prev, "上一步", cx))
-                .child(side(next, "下一步", cx)),
-        );
         Some(col)
     }
 
@@ -1615,7 +1646,7 @@ impl ReaderView {
         let t = &self.theme;
         let main = div().id("overview").flex_1().min_w_0().h_full().overflow_y_scroll();
         let Some(o) = self.overview.clone() else { return main };
-        let strip = self.strip.as_ref().map(|s| s.3.clone());
+        let strip = self.strip.clone();
         let head = |title: &'static str, note: String| {
             div()
                 .flex()
@@ -2039,9 +2070,9 @@ fn row_element(
     ix: usize,
     t: &Theme,
     p: Palette,
-    header: Option<(String, String)>,
+    header: Option<(String, Vec<(String, bool)>)>,
     view: WeakEntity<ReaderView>,
-    strip: Option<&tscope_service::strip::Strip>,
+    axis: &[(f32, String)],
 ) -> Stateful<Div> {
     // 20 px of gutter on the left of every row hold the search mark; the list clips anything
     // drawn outside it.
@@ -2076,7 +2107,35 @@ fn row_element(
                         .font_weight(FontWeight::MEDIUM)
                         .child(r.title.lines().take(12).collect::<Vec<_>>().join("\n")),
                 )
-                .child(div().text_color(p.muted).child(sub))
+                .child(said(&sub, p).text_color(p.muted))
+                // Clock times over the rounds' tracks.
+                .when(axis.len() > 1, |d| {
+                    let mut scale = div().flex_none().w(px(TRACK_W)).h(px(18.)).relative();
+                    for (f, text) in axis {
+                        let x = f * TRACK_W;
+                        scale = scale.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left(px(x - 20.))
+                                .w(px(40.))
+                                .flex()
+                                .justify_center()
+                                .text_size(px(12.5))
+                                .text_color(p.faint)
+                                .child(text.clone()),
+                        );
+                    }
+                    d.child(
+                        div()
+                            .mt(px(10.))
+                            .flex()
+                            .justify_end()
+                            .gap(px(14.))
+                            .child(scale)
+                            .child(div().flex_none().w(px(RIGHT_W))),
+                    )
+                })
         }
         RowKind::Round => base
             .h(px(52.))
@@ -2087,11 +2146,11 @@ fn row_element(
             .gap(px(14.))
             .child(div().flex_none().w(px(52.)).text_size(px(14.)).text_color(p.faint).child(r.lead.clone()))
             .child(failure_text(&r.title, p).flex_1().when(r.open == Some(true), |d| d.font_weight(FontWeight::MEDIUM)))
-            .children(strip.and_then(|s| round_track(s, &r.key, p)))
+            .children(r.track.as_ref().map(|tr| row_track(tr, true, p)))
             .child(
                 div()
                     .flex_none()
-                    .w(px(84.))
+                    .w(px(RIGHT_W))
                     .flex()
                     .justify_end()
                     .text_size(px(13.))
@@ -2114,7 +2173,17 @@ fn row_element(
                     .child(div().flex_none().child(r.title.clone()))
                     .child(failure_text(&r.fact, p).text_color(if r.failed { p.bad } else { p.muted })),
             )
-            .child(div().flex_none().text_size(px(13.)).text_color(p.faint).child(r.right.clone())),
+            .children(r.track.as_ref().map(|tr| row_track(tr, false, p)))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(RIGHT_W))
+                    .flex()
+                    .justify_end()
+                    .text_size(px(13.))
+                    .text_color(p.faint)
+                    .child(r.right.clone()),
+            ),
         // The selection background and focus bar start at the indent, inside the row.
         RowKind::Step | RowKind::Reads => base.child(
             div()
@@ -2158,7 +2227,17 @@ fn row_element(
                         .text_color(if r.failed { p.bad } else { p.muted })
                         .child(r.fact.clone()),
                 )
-                .child(div().flex_none().w(px(48.)).text_size(px(13.)).text_color(p.faint).child(r.right.clone())),
+                .children(r.track.as_ref().map(|tr| row_track(tr, false, p)))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(RIGHT_W - 8.))
+                        .flex()
+                        .justify_end()
+                        .text_size(px(13.))
+                        .text_color(p.faint)
+                        .child(r.right.clone()),
+                ),
         ),
         RowKind::Text => base
             .py(px(6.))
@@ -2457,19 +2536,58 @@ fn time_bg(label: &str, p: Palette) -> Background {
     }
 }
 
-/// Where a round is in its turn, and how long (design/v4): the turn's whole time as a grey
-/// track, the round in its colours on it. `key` is the round row's (`t3.r2`).
-fn round_track(s: &tscope_service::strip::Strip, key: &str, p: Palette) -> Option<Div> {
-    let (turn, round) = key.strip_prefix('t')?.split_once(".r")?;
-    let (turn, round): (usize, usize) = (turn.parse().ok()?, round.parse().ok()?);
-    let t = s.turns.iter().find(|t| t.index == turn)?;
-    let r = t.rounds.iter().find(|r| r.index + 1 == round)?.clone();
-    let span = (t.b - t.a).max(1) as f32;
-    let w = 200.0;
-    let (x0, x1) =
-        ((r.a - t.a) as f32 / span * w, ((r.b - t.a) as f32 / span * w).max((r.a - t.a) as f32 / span * w + 4.0));
-    let one = tscope_service::strip::Turn { a: r.a, b: r.b, rounds: vec![r.clone()], ..t.clone() };
-    Some(div().flex_none().w(px(w)).h(px(8.)).relative().rounded(px(4.)).bg(p.track).child(
-        div().absolute().top_0().left(px(x0)).w(px(x1 - x0)).h_full().child(mini_strip(one, (r.b - r.a).max(1), p)),
-    ))
+/// How wide a round's track is, and the time on its right.
+const TRACK_W: f32 = 200.0;
+const RIGHT_W: f32 = 84.0;
+
+/// Where a round or a step is in its turn (design/v4): for a round, the turn's whole time as a
+/// grey track with the round in its colours on it; for a step, its mark alone.
+fn row_track(tr: &tscope_service::nav::Track, round: bool, p: Palette) -> Div {
+    use tscope_service::strip::Kind;
+    let parts = tr.parts.clone();
+    let (a, b) = (tr.a, tr.b);
+    div().flex_none().w(px(TRACK_W)).h(px(8.)).relative().when(round, |d| d.rounded(px(4.)).bg(p.track)).child(
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                let (x0, y0, h) = (bounds.origin.x.as_f32(), bounds.origin.y.as_f32(), bounds.size.height.as_f32());
+                let w = bounds.size.width.as_f32();
+                // A step is at least a dot; a round at least a few pixels.
+                let (ra, rb) = (a * w, (b * w).max(a * w + 6.0).min(w));
+                for (i, &(kind, pa, pb)) in parts.iter().enumerate() {
+                    let (l, z) = ((pa * w).max(ra), if i + 1 == parts.len() { rb } else { (pb * w).min(rb) });
+                    // Something with no time still shows as a dot.
+                    let z = z.max(l + 4.0).min(w);
+                    if z <= l {
+                        continue;
+                    }
+                    let bg: Background = match kind {
+                        Kind::Model => p.model.into(),
+                        Kind::Tool => p.tool.into(),
+                        Kind::Subagent => pattern_slash(p.tool, 1.5, 3.0),
+                        Kind::Fail => p.fail.into(),
+                    };
+                    let mut q = fill(Bounds::new(point(px(x0 + l), px(y0)), size(px(z - l), px(h))), bg);
+                    let left = if i == 0 { px(4.) } else { px(0.) };
+                    let right = if i + 1 == parts.len() { px(4.) } else { px(0.) };
+                    q.corner_radii =
+                        Corners { top_left: left, bottom_left: left, top_right: right, bottom_right: right };
+                    window.paint_quad(q);
+                }
+            },
+        )
+        .size_full(),
+    )
+}
+
+/// Text in parts, " · " between, the ones marked true in red.
+fn said(parts: &[(String, bool)], p: Palette) -> Div {
+    let mut d = div().flex().flex_wrap();
+    for (i, (text, bad)) in parts.iter().enumerate() {
+        if i > 0 {
+            d = d.child(div().px(px(6.)).child("·"));
+        }
+        d = d.child(div().when(*bad, |d| d.text_color(p.bad)).child(text.clone()));
+    }
+    d
 }

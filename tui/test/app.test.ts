@@ -104,7 +104,8 @@ test("home, search, the reader at the hit, and back", async () => {
   await a.press("enter")
   assert.equal(a.ui.vm.screen, "reader")
   assert.equal(a.ui.vm.page.page, "convo")
-  assert.match(a.screen(), /\[对话\]/)
+  assert.equal(a.ui.vm.page.page, "convo")
+  assert.match(a.screen(), / 对话 /)
   assert.match(a.screen(), /\/ parse_line/)
   await a.press("escape", "escape", "backspace")
   assert.equal(a.ui.vm.screen, "sessions")
@@ -150,7 +151,7 @@ test("the reader: overview, conversation, a step's detail", async () => {
   await a.press("j", "j", "enter")
   assert.equal(a.ui.vm.screen, "reader")
   assert.equal(a.ui.vm.page.page, "overview")
-  assert.match(a.screen(), /你问了什么/)
+  assert.match(a.screen(), /每个回合做了什么/)
   // No model set up: nothing of 问这条会话 shows, and a and s do nothing.
   assert.equal(a.ui.vm.page.llm, false)
   assert.doesNotMatch(a.screen(), /问这条会话|模型写的|回合摘要/)
@@ -160,8 +161,8 @@ test("the reader: overview, conversation, a step's detail", async () => {
   assert.equal(a.ui.vm.page.page, "convo")
   assert.ok(a.ui.rows.length > 0)
   // Into the first turn's steps, open one: its detail is drawn on the right.
-  for (let i = 0; i < 8 && !a.ui.vm.page.detail; i++) await a.press("j", "enter")
-  assert.ok(a.ui.vm.page.detail, a.screen())
+  for (let i = 0; i < 8 && (!a.ui.vm.page.pane || a.ui.vm.page.pane.preview); i++) await a.press("j", "enter")
+  assert.ok(a.ui.vm.page.pane && !a.ui.vm.page.pane.preview, a.screen())
   await a.press("escape", "1")
   assert.equal(a.ui.vm.page.page, "overview")
   await a.press("backspace")
@@ -215,11 +216,12 @@ test("labels: a codebook key marks the focused row, the list shows it", async ()
   await a.press("b")
   assert.equal(a.ui.vm.page.marked, "标了 失败")
   assert.match(a.screen(), /标了 失败/)
-  assert.match(a.screen(), /\[失败\]/)
+  // On the turn's message: said under its header.
+  assert.match(a.screen(), /标了：失败/)
   // The same key again takes it off.
   await a.press("b")
   assert.equal(a.ui.vm.page.marked, "去掉 失败")
-  assert.doesNotMatch(a.screen(), /\[失败\]/)
+  assert.doesNotMatch(a.screen(), /标了：失败/)
 })
 
 test("notes and the review queue: a note on a step, a label from the queue drops it off", async () => {
@@ -546,7 +548,7 @@ test("回放 (on the session strip): space plays at the recorded pace, the core 
   assert.match(a.screen(), /空格 回放/)
   await a.press(" ")
   assert.match(a.screen(), /▶ 回放 1× · \d\d:\d\d:\d\d · /)
-  assert.match(a.screen(), /空格 暂停或接着 · \+ − 快慢/)
+  assert.match(a.screen(), /空格 暂停或接着   \+ - 快慢/)
   assert.equal(a.ui.vm.page.replay.playing, true)
   assert.equal(a.ui.vm.page.page, "convo")
   // Faster, and the core moves it on while the app asks again (every 250 ms).

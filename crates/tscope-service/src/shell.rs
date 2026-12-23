@@ -1258,7 +1258,11 @@ impl Shell {
                 }),
                 None => json!({"query": self.stats_query}),
             },
-            Screen::Reader => self.reader.as_ref().map_or(Value::Null, reader_vm),
+            Screen::Reader => self.reader.as_ref().map_or(Value::Null, |r| {
+                let mut v = reader_vm(r);
+                v["keys"] = json!(self.reader_keys(r));
+                v
+            }),
             Screen::Compare => {
                 self.compare.as_ref().map_or(Value::Null, |c| serde_json::to_value(c).unwrap_or(Value::Null))
             }
@@ -1282,6 +1286,40 @@ impl Shell {
             "hub_open": self.hub_open.as_ref().map(crate::hub_open::HubOpen::vm), "theme": self.theme_vm(), "nav": self.nav_vm()})
     }
 
+    /// The reader's hint line and the detail pane's keys, from the key table.
+    fn reader_keys(&self, r: &ReaderNav) -> Value {
+        let k = &self.keymap;
+        let foot: Vec<(&str, &str)> = if r.replay.is_some() {
+            vec![
+                ("reader.replay", "暂停或接着"),
+                ("reader.replay.replay_faster reader.replay.replay_slower", "快慢"),
+                ("reader.replay.here", "停在这一步"),
+                ("reader.replay.stop", "停下回原处"),
+            ]
+        } else {
+            let mut v = vec![
+                ("reader.down/reader.up", "移动"),
+                ("reader.enter", "展开"),
+                ("reader.prev_turn reader.next_turn", "回合"),
+                ("reader.next_highlight/reader.prev_highlight", "值得看的地方"),
+                ("reader.show_overview–reader.show_raw", "换页"),
+                ("reader.search", "搜索"),
+                ("reader.replay", "回放"),
+                ("reader.open_raw", "原文"),
+            ];
+            if r.llm_ready() {
+                v.push(("reader.ask", "问这条会话"));
+            }
+            v.push(("reader.help", "全部快捷键"));
+            v
+        };
+        json!({
+            "foot": k.hints(&foot),
+            "close": k.hint("reader.close"), "copy": k.hint("reader.copy_menu"),
+            "changes": k.hint("reader.show_changes"), "raw": k.hint("reader.open_raw"),
+        })
+    }
+
     /// The top line's pages, each `[screen, name, key]`, the key from the key table.
     fn nav_vm(&self) -> Value {
         let pages = ["home", "sessions", "datasets", "stats", "judges", "review", "settings"];
@@ -1295,6 +1333,24 @@ impl Shell {
                 })
                 .collect(),
         )
+    }
+
+    /// The reader's session strip in `columns` cells (design/v4 §v4.1, a terminal's track):
+    /// the cells, the turn on screen, where a replay is.
+    pub fn strip(&self, columns: usize) -> Value {
+        let Some(r) = &self.reader else { return Value::Null };
+        let strip = r.strip();
+        if strip.turns.is_empty() {
+            return Value::Null;
+        }
+        let l = strip.layout_in(columns.clamp(10, 2000) as f64, r.model.tz_offset_min, &crate::strip::CELLS);
+        let playhead = r.replay_moment(1.0).map(|m| (l.x(m.at).floor() as usize).min(columns.saturating_sub(1)));
+        json!({
+            "cells": l.cells(), "playhead": playhead,
+            // The 概览 is the whole session: no turn stands out there.
+            "on": r.current().map(|t| t.index).filter(|_| r.page != Page::Overview),
+            "dim": r.page == Page::Convo,
+        })
     }
 
     /// Rows `from..from + count` of the reader's conversation (at most 100, 02 §7.2).
@@ -1317,17 +1373,44 @@ fn reader_vm(r: &ReaderNav) -> Value {
         Page::Raw => "raw",
     };
     let rows = r.rows();
+    let strip = r.strip();
     let focus = r.focus_key().and_then(|k| rows.iter().position(|x| x.key == k));
     let flag = |o: &crate::nav::OutlineItem| o.flagged;
-    let detail = r.detail().and_then(|d| d.ok()).map(|d| {
+    // The step on the right: what a terminal draws of it, not megabytes of output.
+    let pane = r.pane().map(|p| {
+        let d = p.detail.as_ref().ok();
         json!({
-            "name": d.name, "command": d.command, "input": cut(&d.input, 256 * 1024),
-            "output_head": cut(&d.output_head, 256 * 1024), "output_tail": cut(&d.output_tail, 64 * 1024),
-            "hidden_lines": d.output_hidden_lines, "is_error": d.is_error, "exit_code": d.exit_code,
+            "preview": p.preview, "turn": p.turn, "n": p.step.n, "head": p.head, "tag": p.tag, "title": p.title,
+            "facts": p.facts, "lines": p.lines, "bad": p.bad, "prev": p.prev, "next": p.next,
+            "last_edit": p.last_edit,
+            "name": d.map(|d| d.name.clone()), "command": d.and_then(|d| d.command.clone()),
+            "output_head": d.map(|d| head_lines(&d.output_head, 400, 64 * 1024)),
+            "output_tail": d.map(|d| head_lines(&d.output_tail, 100, 16 * 1024)),
+            "hidden_lines": d.map(|d| d.output_hidden_lines), "is_error": d.map(|d| d.is_error), "exit_code": d.and_then(|d| d.exit_code),
+            "error": p.detail.as_ref().err().map(|e| e.to_string()),
+            "raw_line": d.map(|d| d.call.line),
+            "file": std::path::Path::new(&r.traj.path).file_name().map(|f| f.to_string_lossy().to_string()),
         })
     });
     let content = match r.page {
-        Page::Overview => serde_json::to_value(r.overview()).unwrap_or(Value::Null),
+        Page::Overview => {
+            let mut v = serde_json::to_value(r.overview()).unwrap_or(Value::Null);
+            // Each turn's rounds at one scale, the longest turn's (每个回合做了什么).
+            let longest = strip.turns.iter().map(|t| t.b - t.a).max().unwrap_or(1).max(1) as f64;
+            let tracks: serde_json::Map<String, Value> = strip
+                .turns
+                .iter()
+                .map(|t| {
+                    let f = |ms: i64| (ms - t.a) as f64 / longest;
+                    let parts: Vec<Value> =
+                        t.rounds.iter().flat_map(|r| &r.parts).map(|p| json!([p.kind, f(p.a), f(p.b)])).collect();
+                    (t.index.to_string(), Value::Array(parts))
+                })
+                .collect();
+            v["tracks"] = Value::Object(tracks);
+            v["source"] = crate::overview::SOURCE_NOTE.into();
+            v
+        }
         Page::Changes => crate::changes::dump(&r.changes()).into(),
         Page::Raw => r.raw().and_then(|x| x.ok()).map_or(Value::Null, |v| {
             json!({"status": v.status, "rows": v.rows.iter().map(|x| json!({"depth": x.depth, "label": x.label, "kind": x.kind, "preview": x.preview})).collect::<Vec<_>>()})
@@ -1338,9 +1421,17 @@ fn reader_vm(r: &ReaderNav) -> Value {
     json!({
         "title": m.title, "harness": if m.harness == "other" { "未识别" } else { m.harness }, "project": m.project, "page": page, "trail": r.trail(),
         "turn": r.current().map(|t| t.index), "turns": m.turns.iter().filter(|t| t.prompt_seq.is_some()).count(),
-        "outline": r.outline().iter().map(|o| json!({"lead": o.lead, "title": o.title, "sub": o.sub, "tag": o.tag, "flagged": flag(o), "on": o.on, "row": o.row})).collect::<Vec<_>>(),
+        "outline": r.outline().iter().map(|o| {
+            // A turn's time and its failed rounds, for its bar.
+            let t = m.turns.get(o.turn);
+            let st = t.and_then(|t| strip.turns.iter().find(|x| x.index == t.index));
+            json!({"kind": o.kind, "lead": o.lead, "title": o.title, "sub": o.sub, "tag": o.tag, "flagged": flag(o), "on": o.on, "row": o.row,
+                "ms": t.and_then(|t| t.duration_ms), "fails": st.map_or(0, |s| s.rounds.iter().filter(|r| r.failed()).count())})
+        }).collect::<Vec<_>>(),
         "rows": rows.len(), "focus": focus, "focus_key": r.focus_key(), "selected": r.selected(),
-        "detail": detail, "content": content,
+        "pane": pane, "content": content,
+        "meta": reader_meta(r), "header": r.header().map(|(facts, sub)| json!({"facts": facts, "sub": sub})),
+        "moments": if r.page == Page::Convo { r.moments() } else { Vec::new() }, "axis": r.axis(),
         "replay": r.replay.as_ref().map(|x| json!({"speed": x.speed, "playing": x.playing, "line": r.replay_line()})),
         "card": r.card().map(|c| json!({"head": c.head, "verdict": c.verdict, "passed": c.passed, "detail": c.detail})),
         "flags": if r.page == Page::Overview {
@@ -1354,6 +1445,19 @@ fn reader_vm(r: &ReaderNav) -> Value {
         "summaries": r.summaries_vm().map(|(by, claims)| json!({"by": by, "claims": claims})),
         "codebook": r.codebook().iter().map(|c| json!({"key": c.key, "name": c.name})).collect::<Vec<_>>(),
     })
+}
+
+/// "Claude Code · 12月12日 18:02–19:01".
+fn reader_meta(r: &ReaderNav) -> String {
+    let mut out = vec![crate::sources::label(r.traj.harness).to_string()];
+    out.extend(crate::overview::when(&r.traj, r.opts.tz_offset_min));
+    out.join(" · ")
+}
+
+/// The first `lines` lines of `s`, at most `max` bytes.
+fn head_lines(s: &str, lines: usize, max: usize) -> String {
+    let end = s.match_indices('\n').nth(lines.saturating_sub(1)).map_or(s.len(), |(i, _)| i);
+    cut(&s[..end], max)
 }
 
 fn cut(s: &str, max: usize) -> String {

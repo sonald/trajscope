@@ -19,6 +19,21 @@ interface Styles {
   sel: any
   bad: any
   accent: any
+  /** The session strip's colours (design/v4): what the model did, a tool, a subagent, a
+   *  failure, the empty track; each also faint, for the turns not on screen. */
+  kind: Record<string, any>
+  faint: Record<string, any>
+  /** A panel's background (the step's output), and a change's added and removed lines. */
+  panel: any
+  added: any
+  removed: any
+  /** Bold on the selection. */
+  selBold: any
+  /** In a panel: a line that says what failed, faint text. */
+  panelBad: any
+  panelMuted: any
+  /** The palette's colours, when the app knows them (for marks drawn on the selection). */
+  pal?: Json
 }
 
 /** What text with no style of its own is drawn in, this frame. */
@@ -61,6 +76,56 @@ function contrast(a: string, b: string, depth: string): number {
  *    it reads there (else the terminal's own);
  *  - otherwise, and always at 16 colours: the terminal's own colours, which follow its light or
  *    dark. */
+/** `a` mixed with `b`: `k` of the way to `b`. */
+function mix(a: string, b: string, k: number): `#${string}` {
+  const [x, y] = [hex(a), hex(b)]
+  const ch = [16, 8, 0].map((s) => Math.round(((x >> s) & 0xff) * (1 - k) + ((y >> s) & 0xff) * k))
+  return `#${ch.map((v) => v.toString(16).padStart(2, "0")).join("")}`
+}
+
+/** The strip's colours from a palette on background `bg` (or the terminal's own). */
+function kinds(frame: Frame, c: Json, bg: string | undefined, o: object = {}) {
+  const st = (fg: string) => frame.styles.style({ fg: fg as `#${string}`, ...o })
+  const away = (fg: string) => (bg ? st(mix(fg, bg, 0.6)) : frame.styles.style({ fg: fg as `#${string}`, dim: true, ...o }))
+  const kind = {
+    model: st(c.model),
+    tool: st(c.tool),
+    subagent: st(c.tool),
+    fail: st(c.fail),
+    track: st(c.line2),
+    tool2: st(c.tool2),
+    bgtask: st(c.bgtask),
+    wait: st(c.line2),
+    away: st(c.away),
+    ink: st(c.add_bar),
+    light: st(c.del_bar),
+  }
+  const faint = { model: away(c.model), tool: away(c.tool), subagent: away(c.tool), fail: away(c.fail), track: st(c.line) }
+  return { kind, faint }
+}
+
+/** At 16 colours, or on a background the app does not know: the terminal's own blue, cyan and
+ *  red, and dim for the turns not on screen. */
+function ownKinds(frame: Frame) {
+  const st = (fg: number, dim = false) => frame.styles.style({ fg, dim })
+  return {
+    kind: {
+      model: st(4),
+      tool: st(6),
+      subagent: st(6),
+      fail: st(1),
+      track: frame.theme.muted,
+      tool2: st(6, true),
+      bgtask: st(2, true),
+      wait: frame.theme.muted,
+      away: st(8, true),
+      ink: frame.styles.style({}),
+      light: frame.theme.muted,
+    },
+    faint: { model: st(4, true), tool: st(6, true), subagent: st(6, true), fail: st(1, true), track: frame.theme.muted },
+  }
+}
+
 function styles(frame: Frame, ui: Ui): Styles {
   const t = ui.vm?.theme
   const deep = ui.colors === "truecolor" || ui.colors === "256"
@@ -75,6 +140,14 @@ function styles(frame: Frame, ui: Ui): Styles {
       sel: frame.styles.style({ fg: c.ink, bg: c.sel }),
       bad: on({ fg: c.bad }),
       accent: on({ fg: c.accent }),
+      ...kinds(frame, c, c.bg, { bg: c.bg }),
+      panel: frame.styles.style({ fg: c.ink, bg: c.code }),
+      added: frame.styles.style({ fg: c.ink, bg: c.add_bg }),
+      removed: frame.styles.style({ fg: c.muted, bg: c.del_bg }),
+      selBold: frame.styles.style({ fg: c.ink, bg: c.sel, bold: true }),
+      panelBad: frame.styles.style({ fg: c.bad, bg: c.code }),
+      panelMuted: frame.styles.style({ fg: c.muted, bg: c.code }),
+      pal: c,
     }
   }
   const own: Styles = {
@@ -84,6 +157,13 @@ function styles(frame: Frame, ui: Ui): Styles {
     sel: frame.styles.style({ inverse: true }),
     bad: frame.styles.style({ fg: 1 }),
     accent: frame.styles.style({ fg: 4 }),
+    ...ownKinds(frame),
+    panel: undefined,
+    added: undefined,
+    removed: frame.theme.muted,
+    selBold: frame.styles.style({ inverse: true, bold: true }),
+    panelBad: frame.styles.style({ fg: 1 }),
+    panelMuted: frame.theme.muted,
   }
   const bg = frame.background
   base = undefined
@@ -101,6 +181,14 @@ function styles(frame: Frame, ui: Ui): Styles {
     sel: selOk ? frame.styles.style({ fg: c.ink, bg: c.sel }) : own.sel,
     bad: fg("bad", {}, own.bad),
     accent: fg("accent", {}, own.accent),
+    ...kinds(frame, c, bg),
+    panel: ink ? frame.styles.style({ fg: c.ink, bg: c.code }) : undefined,
+    added: ink ? frame.styles.style({ fg: c.ink, bg: c.add_bg }) : undefined,
+    removed: fg("muted", {}, own.muted),
+    selBold: selOk ? frame.styles.style({ fg: c.ink, bg: c.sel, bold: true }) : own.selBold,
+    panelBad: ink && reads(c.bad, c.code) ? frame.styles.style({ fg: c.bad, bg: c.code }) : own.bad,
+    panelMuted: ink && reads(c.muted, c.code) ? frame.styles.style({ fg: c.muted, bg: c.code }) : own.muted,
+    pal: selOk ? c : undefined,
   }
 }
 
@@ -230,6 +318,8 @@ function hints(vm: Json): string {
       const a = vm.page?.ask
       if (a) return ASK_HINTS[a.stage] ?? ""
       const ask = vm.page?.llm ? " · a 问这条会话" : ""
+      const foot: [string, string][] | undefined = vm.page?.keys?.foot
+      if (foot) return foot.map(([k, what]) => `${k} ${what}`).join("   ")
       if (vm.page?.replay) return "空格 暂停或接着 · + − 快慢 · Enter 停在这一步 · Esc 停下回原处"
       return `j/k 移动 · Enter 展开 · [ ] 回合 · n/p 值得看的地方 · 1–4 换页 · 空格 回放 · g/b/u/i 标注 · m 笔记${ask}`
     }
@@ -767,18 +857,51 @@ const TABS: [string, string][] = [
   ["raw", "原文"],
 ]
 
+/** Text in parts with " · " between, the ones marked true in red; returns the width drawn. */
+function said(frame: Frame, x: number, y: number, parts: [string, boolean][], width: number, st: Styles, style?: any): number {
+  let at = 0
+  parts.forEach(([t, bad], i) => {
+    const piece = (i > 0 ? " · " : "") + t
+    if (at >= width) return
+    put(frame, x + at, y, piece, width - at, bad ? st.bad : (style ?? st.muted))
+    at += widthOf(piece)
+  })
+  return Math.min(at, width)
+}
+
+/** Right-aligned text ending at `x + width`. */
+function right(frame: Frame, x: number, y: number, s: string, width: number, style?: any) {
+  const w = Math.min(widthOf(s), width)
+  put(frame, x + width - w, y, s, w, style)
+}
+
 function reader(frame: Frame, area: Rect, ui: Ui, st: Styles) {
   const p = ui.vm.page
   if (!p) return
-  // Header: where, the title, the tabs.
-  const tabs = TABS.map(([id, name]) => (p.page === id ? `[${name}]` : ` ${name} `)).join(" ")
-  const where = [p.harness, p.project].filter(Boolean).join(" · ")
+  // The top line: project, the title, harness and date; the pages on the right.
+  let x = area.x + 1
+  const tabsW = TABS.reduce((w, [, name]) => w + widthOf(name) + 4, 0)
+  const room = area.columns - tabsW - 2
   const head = p.trail?.length ? `${p.trail.join(" › ")} › ${p.title}` : p.title
-  put(frame, area.x + 1, area.y, where, 24, st.muted)
-  put(frame, area.x + 2 + Math.min(24, widthOf(where)), area.y, head, area.columns - widthOf(tabs) - 30, st.bold)
-  put(frame, area.x + area.columns - widthOf(tabs) - 1, area.y, tabs, widthOf(tabs))
+  for (const [s, style] of [[p.project ?? "", st.muted], [head, st.bold], [p.meta ?? "", st.muted]] as [string, any][]) {
+    if (!s || x >= area.x + room) continue
+    const w = Math.min(widthOf(s), area.x + room - x)
+    put(frame, x, area.y, s, w, style)
+    x += w + 3
+  }
+  let tx = area.x + area.columns - tabsW
+  for (const [id, name] of TABS) {
+    const on = p.page === id
+    put(frame, tx, area.y, ` ${name} `, widthOf(name) + 2, on ? st.selBold : st.muted)
+    tx += widthOf(name) + 4
+  }
   let y = area.y + 2
-  const body: Rect = { x: area.x + 2, y, columns: area.columns - 4, rows: area.rows - 3 }
+  // The session strip: three lines.
+  if (ui.strip?.cells) {
+    strip(frame, { x: area.x + 1, y, columns: area.columns - 2, rows: 3 }, ui.strip, st)
+    y += 4
+  }
+  const body: Rect = { x: area.x + 2, y, columns: area.columns - 4, rows: area.y + area.rows - 1 - y }
   if (p.card) {
     put(frame, body.x, y++, p.card.head, body.columns, st.muted)
     put(frame, body.x, y, `${p.card.verdict}：`, 14, p.card.passed === false ? st.bad : st.bold)
@@ -792,20 +915,85 @@ function reader(frame: Frame, area: Rect, ui: Ui, st: Styles) {
   }
   if (p.note) put(frame, body.x, y++, `笔记 · ${p.note.what}：${p.note.draft}▏`, body.columns, st.accent)
   if (p.replay?.line) put(frame, body.x, y++, p.replay.line, body.columns, st.accent)
+  if (y > body.y) y++
   // The ask panel on the right, but for the confirm box, which goes over the page.
   const a = p.ask
   const side = a && a.stage !== "confirm" ? Math.max(30, Math.floor(body.columns * 0.4)) : 0
   const rest: Rect = { ...body, y, columns: body.columns - (side ? side + 3 : 0), rows: area.y + area.rows - 1 - y }
-  page(frame, rest, ui, st)
-  if (side) askPanel(frame, { x: rest.x + rest.columns + 3, y: body.y, columns: side, rows: area.y + area.rows - 1 - body.y }, a, st)
+  page(frame, rest, ui, st, !!side)
+  if (side) askPanel(frame, { x: rest.x + rest.columns + 3, y, columns: side, rows: rest.rows }, a, st)
   if (a?.stage === "confirm") confirmBox(frame, area, a, st)
 }
 
-function page(frame: Frame, rest: Rect, ui: Ui, st: Styles) {
+const LEGEND: [string, string, string][] = [
+  ["model", "▆", "模型在想"],
+  ["tool", "▆", "跑工具"],
+  ["subagent", "▚", "子代理"],
+  ["fail", "▆", "没通过"],
+]
+
+/** The session strip (design/v4 §v4.1) in three lines: each turn's number and title, the track
+ *  in colour with the absences cut out and written, then ✗ under what failed, clock times and
+ *  what the colours mean. */
+function strip(frame: Frame, r: Rect, s: Json, st: Styles) {
+  const c = s.cells
+  const on: number | null = s.on ?? null
+  const dim = !!s.dim && on != null
+  // 1: the turns.
+  for (const t of c.turns) {
+    if (!t.number) continue
+    const w = t.x1 - t.x0
+    const mine = t.index === on
+    let x = r.x + t.x0
+    const n = String(t.n)
+    put(frame, x, r.y, n, w, mine ? st.bold : st.muted)
+    x += widthOf(n) + 1
+    if (t.tag && x < r.x + t.x1) {
+      put(frame, x, r.y, "你纠正", r.x + t.x1 - x, st.bad)
+      x += 7
+    }
+    if (t.title && x < r.x + t.x1 - 2) put(frame, x, r.y, t.title, r.x + t.x1 - x - 1, mine ? st.bold : st.muted)
+  }
+  // 2: the track.
+  for (const run of c.runs) {
+    const set = dim && run.turn !== on ? st.faint : st.kind
+    const k = run.kind ?? "track"
+    const glyph = k === "subagent" ? "▚" : k === "track" ? "▁" : "▆"
+    text(frame, r.x + run.x0, r.y + 1, glyph.repeat(run.x1 - run.x0), set[k] ?? set.track)
+  }
+  for (const [x, w, t] of c.gaps as [number, number, string][]) {
+    const tw = widthOf(t)
+    if (tw <= w) put(frame, r.x + x + Math.floor((w - tw) / 2), r.y + 1, t, tw, st.muted)
+  }
+  if (s.playhead != null) text(frame, r.x + s.playhead, r.y + 1, "▆", st.sel)
+  // 3: ✗, clock times, the legend.
+  const legend = LEGEND.reduce((w, [, , name]) => w + widthOf(name) + 4, 0)
+  const legendX = r.x + r.columns - legend
+  const taken: [number, number][] = []
+  for (const x of c.fails as number[]) {
+    text(frame, r.x + x, r.y + 2, "✗", st.bad)
+    taken.push([x, x + 1])
+  }
+  const ticks = [...(c.ticks as [number, string][])]
+  for (const [x, t] of ticks) {
+    const w = widthOf(t)
+    if (r.x + x + w >= legendX - 1 || taken.some(([a, b]) => x < b + 1 && a < x + w + 1)) continue
+    put(frame, r.x + x, r.y + 2, t, w, st.muted)
+    taken.push([x, x + w])
+  }
+  let lx = legendX
+  for (const [k, glyph, name] of LEGEND) {
+    text(frame, lx, r.y + 2, glyph, st.kind[k])
+    put(frame, lx + 1, r.y + 2, name, widthOf(name), st.muted)
+    lx += widthOf(name) + 4
+  }
+}
+
+function page(frame: Frame, rest: Rect, ui: Ui, st: Styles, asking = false) {
   const p = ui.vm.page
   switch (p.page) {
     case "convo":
-      convo(frame, rest, ui, st)
+      convo(frame, rest, ui, st, asking)
       break
     case "overview":
       overview(frame, rest, p.content, st, p.flags ?? [], p)
@@ -820,39 +1008,264 @@ function page(frame: Frame, rest: Rect, ui: Ui, st: Styles) {
   }
 }
 
-function convo(frame: Frame, r: Rect, ui: Ui, st: Styles) {
+/** 对话 in three columns where there is room: what is worth a look and the turns; the turn's
+ *  rounds with their place in it; the step on the right. */
+function convo(frame: Frame, r: Rect, ui: Ui, st: Styles, asking: boolean) {
   const p = ui.vm.page
-  // The detail, when a step is open, on the right.
-  const d = p.detail
-  const listW = d ? Math.floor(r.columns * 0.55) : r.columns
-  ui.height = r.rows
-  ui.rows.forEach((row: Json, i: number) => {
-    if (i >= r.rows) return
-    const index = ui.offset + i
-    const on = index === p.focus
-    const indent = "  ".repeat(row.depth ?? 0)
-    const fold = row.open === true ? "▾ " : row.open === false ? "▸ " : ""
-    const lead = row.lead ? `${row.lead}  ` : ""
-    const marks = row.marks?.length ? `  [${row.marks.join(" · ")}]` : ""
-    const left = `${indent}${fold}${lead}${row.title}${row.fact ? `  ${row.fact}` : ""}${marks}`
-    const style = on ? st.sel : row.failed ? st.bad : row.kind === "prompt" ? st.bold : undefined
-    line(frame, { ...r, columns: listW }, r.y + i, left, row.right ?? "", st, style, on ? st.sel : st.muted)
-  })
-  if (!d) return
-  const x = r.x + listW + 2
-  const w = r.columns - listW - 2
+  const wide = r.columns >= 180
+  const leftW = wide ? 38 : 0
+  const paneW = asking || !p.pane ? 0 : r.columns >= 140 ? Math.floor(r.columns * 0.33) : r.columns >= 90 ? Math.floor(r.columns * 0.42) : 0
+  const midX = r.x + (leftW ? leftW + 3 : 0)
+  const midW = r.columns - (leftW ? leftW + 3 : 0) - (paneW ? paneW + 3 : 0)
+  if (leftW) outlineCol(frame, { x: r.x, y: r.y, columns: leftW, rows: r.rows }, p, st)
+  rowsCol(frame, { x: midX, y: r.y, columns: midW, rows: r.rows }, ui, st)
+  if (paneW) paneCol(frame, { x: midX + midW + 3, y: r.y, columns: paneW, rows: r.rows }, p, ui.vm.page.keys ?? {}, st)
+}
+
+/** 值得看的地方, then the turns, each with a bar as long as it took. */
+function outlineCol(frame: Frame, r: Rect, p: Json, st: Styles) {
   let y = r.y
-  put(frame, x, y++, d.name, w, st.bold)
-  if (d.command) put(frame, x, y++, d.command, w)
-  const status = d.is_error ? `出错${d.exit_code != null ? `（退出码 ${d.exit_code}）` : ""}` : d.exit_code != null ? `退出码 ${d.exit_code}` : ""
-  if (status) put(frame, x, y++, status, w, d.is_error ? st.bad : st.muted)
-  y++
-  const out = String(d.output_head ?? "").split("\n")
-  for (const l of out) {
-    if (y >= r.y + r.rows) break
-    put(frame, x, y++, l, w, st.muted)
+  const end = r.y + r.rows
+  const moments: Json[] = p.moments ?? []
+  if (moments.length) {
+    put(frame, r.x + 1, y++, `值得看的地方  ${moments.length}`, r.columns, st.muted)
+    for (const m of moments) {
+      if (y >= end - 4) break
+      if (m.on) paint(frame, { x: r.x, y, columns: r.columns, rows: 1 }, st.sel)
+      const lw = widthOf(m.label) + 2
+      const at = m.at ?? ""
+      put(frame, r.x + 1, y, m.label, lw, m.on ? st.sel : st.bad)
+      put(frame, r.x + 1 + lw, y, m.text, r.columns - lw - widthOf(at) - 3, m.on ? st.sel : undefined)
+      right(frame, r.x, y, at, r.columns - 1, m.on ? st.sel : st.muted)
+      y++
+    }
+    y++
   }
-  if (d.hidden_lines && y < r.y + r.rows) put(frame, x, y++, `… 中间还有 ${d.hidden_lines} 行`, w, st.muted)
+  if (y >= end) return
+  put(frame, r.x + 1, y++, "回合", r.columns, st.muted)
+  y++
+  const turns: Json[] = (p.outline ?? []).filter((o: Json) => o.kind === "turn")
+  const longest = Math.max(1, ...turns.map((t) => t.ms ?? 0))
+  for (const t of turns) {
+    if (y + 1 >= end) break
+    if (t.on) paint(frame, { x: r.x, y, columns: r.columns, rows: 2 }, st.sel)
+    const lead = String(t.lead).padEnd(3)
+    put(frame, r.x + 1, y, lead, 3, t.on ? st.sel : st.muted)
+    put(frame, r.x + 4, y, t.title, r.columns - 5, t.on ? st.selBold : undefined)
+    // ━━━━ 14 分钟 ✗✗✗
+    const bar = t.ms ? Math.max(1, Math.round((16 * t.ms) / longest)) : 0
+    let x = r.x + 4
+    if (bar) {
+      put(frame, x, y + 1, (t.on ? "━" : "─").repeat(bar), bar, t.on ? st.selBold : st.muted)
+      x += bar + 1
+    }
+    const dur = String(t.sub ?? "").split(" · ").find((s: string) => /分|秒|时/.test(s)) ?? ""
+    if (dur) {
+      put(frame, x, y + 1, dur, widthOf(dur), t.on ? st.sel : st.muted)
+      x += widthOf(dur) + 1
+    }
+    if (t.fails) put(frame, x, y + 1, "✗".repeat(Math.min(t.fails, 6)), 6, st.bad)
+    y += 3
+  }
+}
+
+/** The lines a row takes, and how to draw them. */
+function rowLines(row: Json, i: number): number {
+  switch (row.kind) {
+    case "prompt":
+      return 5
+    case "reply":
+      return 3
+    case "round":
+      return i > 0 ? 2 : 1
+    default:
+      return 1
+  }
+}
+
+/** The turn's rows: one line each, with a blank line before each round; the prompt as the
+ *  turn's header with its clock times over the rounds' tracks. */
+function rowsCol(frame: Frame, r: Rect, ui: Ui, st: Styles) {
+  const p = ui.vm.page
+  const trackW = r.columns >= 90 ? Math.max(10, Math.min(30, Math.floor(r.columns * 0.2))) : 0
+  const rightW = 10
+  const textW = r.columns - trackW - rightW - 3
+  const trackX = r.x + textW + 2
+  // From the first row fetched, but the focus always on screen.
+  let start = 0
+  const focus = p.focus != null ? p.focus - ui.offset : -1
+  const height = (from: number, to: number) => ui.rows.slice(from, to).reduce((h: number, row: Json, k: number) => h + rowLines(row, from + k + ui.offset), 0)
+  while (focus >= start && height(start, focus + 1) > r.rows && start < focus) start++
+  let y = r.y
+  let drawn = 0
+  for (let i = start; i < ui.rows.length; i++) {
+    const row = ui.rows[i]
+    const index = ui.offset + i
+    const h = rowLines(row, index)
+    if (y + h > r.y + r.rows) break
+    drawn++
+    const on = index === p.focus
+    if (row.kind === "round" && index > 0) y++
+    if (row.kind === "prompt") {
+      const hd = p.header
+      put(frame, r.x, y, hd?.facts ?? row.lead, r.columns, st.muted)
+      put(frame, r.x, y + 1, row.title.split("\n")[0], r.columns, on ? st.selBold : st.bold)
+      said(frame, r.x, y + 2, hd?.sub ?? [], r.columns, st)
+      if (row.marks?.length) put(frame, r.x, y + 3, `标了：${row.marks.join(" · ")}`, textW, st.accent)
+      const axis: [number, string][] = p.axis ?? []
+      if (axis.length > 1 && trackW) {
+        const [first, last] = [axis[0], axis[axis.length - 1]]
+        put(frame, trackX, y + 4, first[1], widthOf(first[1]), st.muted)
+        right(frame, trackX, y + 4, last[1], trackW, st.muted)
+      }
+      y += 5
+      continue
+    }
+    if (row.kind === "reply") {
+      y++
+      put(frame, r.x, y++, "回复", r.columns, st.muted)
+      put(frame, r.x, y++, row.title.split("\n")[0], r.columns)
+      continue
+    }
+    if (on || row.selected) paint(frame, { x: r.x, y, columns: r.columns, rows: 1 }, st.sel)
+    const base = on || row.selected ? st.sel : undefined
+    if (on) text(frame, r.x, y, "▌", st.selBold)
+    const indent = r.x + 1 + 2 * (row.depth ?? 0)
+    let x = indent
+    const w = textW - (x - r.x)
+    const piece = (s: string, style: any) => {
+      const max = w - (x - indent)
+      if (!s || max <= 0) return
+      const n = Math.min(widthOf(s), max)
+      put(frame, x, y, s, n, style)
+      x += n + 2
+    }
+    const fold = row.open === true ? "▾ " : row.open === false ? "▸ " : ""
+    // Labels first: on a narrow terminal the title gives way, not what you marked.
+    const marks = row.marks?.length ? `[${row.marks.join(" · ")}]` : ""
+    switch (row.kind) {
+      case "round": {
+        piece(row.lead, base ?? st.muted)
+        piece(marks, st.accent)
+        const [title, fail] = splitFail(row.title)
+        piece(fold + title, on ? st.selBold : base)
+        if (fail) piece(fail, st.bad)
+        break
+      }
+      case "step":
+      case "reads":
+        piece(String(row.lead).padStart(3), base ?? st.muted)
+        piece(row.tag, base ?? st.muted)
+        piece(marks, st.accent)
+        piece(row.title, base)
+        if (row.detail) piece(row.detail, base ?? st.muted)
+        if (row.fact) piece(row.fact, row.failed ? st.bad : (base ?? st.muted))
+        break
+      case "segment":
+        piece(fold + row.tag, base ?? st.muted)
+        piece(marks, st.accent)
+        piece(row.title, base)
+        if (row.fact) piece(row.fact, row.failed ? st.bad : (base ?? st.muted))
+        break
+      default:
+        piece(marks, st.accent)
+        piece(String(row.title ?? "").split("\n")[0], base ?? st.muted)
+    }
+    if (row.track && trackW) track(frame, trackX, y, trackW, row, st, on || row.selected)
+    right(frame, r.x + r.columns - rightW, y, row.right ?? "", rightW, base ?? st.muted)
+    y++
+  }
+  // Fetch as many rows as there are lines: each takes at least one.
+  ui.height = Math.max(1, r.rows)
+  void drawn
+}
+
+/** "… → 运行测试 ✗ 1 项失败" as its two parts. */
+function splitFail(s: string): [string, string] {
+  const i = s.indexOf("✗")
+  return i < 0 ? [s, ""] : [s.slice(0, i).trimEnd(), s.slice(i)]
+}
+
+/** Where a round or a step is in its turn: the turn as a faint line, the round in colour on
+ *  it; a step as its mark alone. */
+function track(frame: Frame, x: number, y: number, w: number, row: Json, st: Styles, onSel = false) {
+  const t = row.track
+  const round = row.kind === "round"
+  // On the selection, the marks keep its background.
+  const pal = onSel ? st.pal : undefined
+  const style = (k: string, faint = false) =>
+    pal ? frame.styles.style({ fg: pal[k === "subagent" ? "tool" : k === "track" ? "line2" : k], bg: pal.sel }) : (faint ? st.faint : st.kind)[k]
+  if (round) text(frame, x, y, "─".repeat(w), style("track", true))
+  const cells: string[] = Array(w).fill("")
+  for (const [k, a, b] of t.parts as [string, number, number][]) {
+    const c0 = Math.min(w - 1, Math.floor(a * w))
+    const c1 = Math.max(c0 + 1, Math.min(w, Math.ceil(b * w)))
+    for (let c = c0; c < c1; c++) if (cells[c] !== "fail") cells[c] = k
+  }
+  cells.forEach((k, c) => {
+    if (!k) return
+    const glyph = round ? (k === "subagent" ? "▚" : "━") : "•"
+    text(frame, x + c, y, glyph, style(k))
+  })
+}
+
+/** The step on the right: where it is, what ran, how it ended, its output with what failed
+ *  in red, the change made last before it failed, and where it is in the file. */
+function paneCol(frame: Frame, r: Rect, p: Json, keys: Json, st: Styles) {
+  const d = p.pane
+  let y = r.y
+  const end = r.y + r.rows
+  const nav = `${d.prev != null ? "‹ 上一步" : ""}${d.next != null ? "   下一步 ›" : ""}`
+  put(frame, r.x, y, d.head, r.columns - widthOf(nav) - 2, st.muted)
+  right(frame, r.x, y, nav, r.columns, st.muted)
+  y++
+  const tw = widthOf(d.tag) + 2
+  put(frame, r.x, y, d.tag, tw, st.muted)
+  put(frame, r.x + tw, y++, d.title, r.columns - tw, st.bold)
+  said(frame, r.x, y++, d.facts ?? [], r.columns, st)
+  y++
+  if (d.error) {
+    put(frame, r.x, y++, `读不了这一步：${d.error}`, r.columns, st.bad)
+    return
+  }
+  const copy = keys.copy ? `${keys.copy} 复制` : ""
+  put(frame, r.x, y, `输出 · ${d.lines} 行`, r.columns - widthOf(copy) - 2, st.muted)
+  right(frame, r.x, y++, copy, r.columns, st.muted)
+  // Room for the change and the 原文 line under the output.
+  const edit = d.last_edit
+  const below = 2 + (edit ? 2 + Math.min(edit.lines.length, 9) : 0)
+  const out = String(d.output_head ?? "").split("\n")
+  if (out.length && out[out.length - 1] === "") out.pop()
+  const bad = new Set<number>(d.bad ?? [])
+  const room = Math.max(3, end - y - below)
+  const shown = out.slice(0, room)
+  if (st.panel) paint(frame, { x: r.x, y, columns: r.columns, rows: shown.length + (d.hidden_lines ? 1 : 0) }, st.panel)
+  shown.forEach((l, i) => put(frame, r.x + 1, y + i, l, r.columns - 2, bad.has(i) ? st.panelBad : st.panel))
+  y += shown.length
+  if (out.length > shown.length || d.hidden_lines) {
+    const more = out.length - shown.length + (d.hidden_lines ?? 0)
+    put(frame, r.x + 1, y++, `… 还有 ${more} 行`, r.columns - 2, st.panelMuted)
+  }
+  if (edit && y + 3 < end) {
+    y++
+    const go = keys.changes ? `${keys.changes} 去改动页` : ""
+    put(frame, r.x, y, `失败前最后一次改这里 · 第 ${edit.step} 步 · ${edit.path} +${edit.added} −${edit.removed}`, r.columns - widthOf(go) - 2, st.muted)
+    right(frame, r.x, y++, go, r.columns, st.muted)
+    const lines = (edit.lines as [string, number | null, string][]).slice(0, Math.max(0, end - y - 2))
+    if (st.panel) paint(frame, { x: r.x, y, columns: r.columns, rows: lines.length }, st.panel)
+    for (const [mark, n, t] of lines) {
+      const style = mark === "added" ? (st.added ?? st.panel) : mark === "removed" ? (st.removed ?? st.panelMuted) : st.panel
+      if (style && mark !== "same") paint(frame, { x: r.x, y, columns: r.columns, rows: 1 }, style)
+      const sign = mark === "added" ? "+" : mark === "removed" ? "−" : " "
+      put(frame, r.x + 1, y, `${String(n ?? "").padStart(4)} ${sign} ${t}`, r.columns - 2, style)
+      y++
+    }
+  }
+  if (y + 1 < end) {
+    y++
+    const open = keys.raw ? `${keys.raw} 打开` : ""
+    put(frame, r.x, y, `原文 · ${d.file ?? ""} 第 ${d.raw_line ?? "-"} 行   ${open}`, r.columns, st.muted)
+  }
 }
 
 /** Where a claim's grounds are, or that it has none. */
@@ -930,53 +1343,168 @@ function confirmBox(frame: Frame, area: Rect, a: Json, st: Styles) {
   body.slice(0, h - 4).forEach(([l, style], i) => put(frame, x + 2, y0 + 3 + i, l, inner, style))
 }
 
+/** How long, as the core writes it. */
+function dur(ms: number): string {
+  const s = Math.floor(ms / 1000)
+  if (s < 60) return `${s} 秒`
+  if (s < 3600) return `${Math.floor((s + 30) / 60)} 分钟`
+  return `${Math.floor(s / 3600)} 小时 ${Math.floor((s % 3600) / 60)} 分`
+}
+
+/** (+added, −removed) of "+96 −21" / "新文件 +22". */
+function fileLines(change: string): [number, number] {
+  const num = (sign: string) => Number(change.split(/\s+/).find((w) => w.startsWith(sign))?.slice(1) ?? 0) || 0
+  return [num("+"), num("−")]
+}
+
+const TIME_KIND: Record<string, [string, string]> = {
+  模型: ["model", "▆"],
+  跑命令: ["tool", "▆"],
+  读写文件: ["tool2", "▆"],
+  子代理: ["subagent", "▚"],
+  等后台任务: ["bgtask", "▆"],
+  等你: ["wait", "▆"],
+  你离开: ["away", "▆"],
+}
+
+/** 概览 (design/v4): what came of it in one sentence and four numbers; each turn on a strip at
+ *  one scale and the files changed; on the right what is worth a look and where the time went. */
 function overview(frame: Frame, r: Rect, o: Json, st: Styles, flags: Json[], p: Json) {
   if (!o) return
-  let y = r.y
-  put(frame, r.x, y++, o.result, r.columns, st.bold)
-  put(frame, r.x, y++, o.facts.map((f: [string, string]) => `${f[0]} ${f[1]}`).join("   "), r.columns, st.muted)
-  y++
-  put(frame, r.x, y++, "你问了什么", r.columns, st.muted)
-  for (const a of o.asks) {
-    if (y >= r.y + r.rows - 6) break
-    line(frame, r, y++, `${a.turn}  ${a.text}`, a.outcome, st)
+  const end = r.y + r.rows
+  const nums: Json[] = o.numbers ?? []
+  const numW = 21
+  const numsW = r.columns >= 120 ? nums.length * numW : 0
+  put(frame, r.x, r.y, o.result, r.columns - numsW - 2, st.bold)
+  put(frame, r.x, r.y + 1, o.source ?? "", r.columns - numsW - 2, st.muted)
+  if (numsW) {
+    nums.forEach((n, i) => {
+      const x = r.x + r.columns - numsW + i * numW
+      put(frame, x, r.y, n.value, numW, st.bold)
+      if (n.light) put(frame, x + widthOf(n.value), r.y, n.light, numW - widthOf(n.value), st.muted)
+      put(frame, x, r.y + 1, n.sub, numW - 2, st.muted)
+    })
   }
+  const top = r.y + 3
+  const rightW = r.columns >= 150 ? Math.floor(r.columns * 0.34) : 0
+  const L: Rect = { x: r.x, y: top, columns: r.columns - (rightW ? rightW + 5 : 0), rows: end - top }
+  let y = top
+  // 每个回合做了什么.
+  put(frame, L.x, y++, "每个回合做了什么", L.columns, st.muted)
   y++
-  // What a model wrote about the turns, marked as such, each claim with its grounds.
-  const sum = p.summaries
-  if (sum?.claims?.length) {
-    line(frame, r, y++, "模型写的摘要", sum.by, st, st.muted)
-    for (const c of sum.claims) {
-      if (y >= r.y + r.rows - 4) break
-      line(frame, r, y++, c.text, cites(c), st, undefined, c.cites?.length ? st.accent : st.muted)
+  const sizeW = 16
+  const trackW = Math.max(10, Math.min(48, Math.floor(L.columns * 0.34)))
+  const titleW = L.columns - trackW - sizeW - 7
+  for (const t of o.turns ?? []) {
+    if (y + 2 > end - 3) break
+    put(frame, L.x, y, String(t.turn).padEnd(3), 3, st.muted)
+    put(frame, L.x + 4, y, t.title, titleW, undefined)
+    const parts: [string, number, number][] = o.tracks?.[String(t.turn)] ?? []
+    const tx = L.x + 4 + titleW + 2
+    const cells: string[] = Array(trackW).fill("")
+    for (const [k, a, b] of parts) {
+      const c0 = Math.min(trackW - 1, Math.floor(a * trackW))
+      const c1 = Math.max(c0 + 1, Math.min(trackW, Math.ceil(b * trackW)))
+      for (let c = c0; c < c1; c++) if (cells[c] !== "fail") cells[c] = k
     }
-    y++
-  } else if (p.llm && y < r.y + r.rows - 4) {
-    put(frame, r.x, y++, "s 让模型写回合摘要（先给你看发什么、多少钱）", r.columns, st.muted)
-    y++
+    cells.forEach((k, c) => k && text(frame, tx + c, y, k === "subagent" ? "▚" : "▆", st.kind[k]))
+    right(frame, L.x + L.columns - sizeW, y, t.size, sizeW, st.muted)
+    let x = L.x + 4
+    if (t.tag) {
+      put(frame, x, y + 1, t.tag, titleW, st.bad)
+      x += widthOf(t.tag) + 2
+    }
+    put(frame, x, y + 1, t.outcome, titleW - (x - L.x - 4), st.muted)
+    y += 3
   }
-  if (o.moments.length) {
-    put(frame, r.x, y++, "值得看的地方  n/p", r.columns, st.muted)
+  // 改了哪些文件.
+  if (o.files?.length && y + 2 < end) {
+    put(frame, L.x, y++, `改了哪些文件 · +${o.lines_added} −${o.lines_removed}`, L.columns, st.muted)
+    y++
+    const two = L.columns >= 100
+    const colW = two ? Math.floor((L.columns - 4) / 2) : L.columns
+    const most = Math.max(1, ...o.files.map((f: Json) => fileLines(f.change).reduce((a, b) => a + b, 0)))
+    const barW = 14
+    const per = two ? Math.ceil(o.files.length / 2) : o.files.length
+    o.files.forEach((f: Json, i: number) => {
+      const col = two ? Math.floor(i / per) : 0
+      const fy = y + (i % per)
+      if (fy >= end) return
+      const x = L.x + col * (colW + 4)
+      const [add, del] = fileLines(f.change)
+      const na = Math.round((barW * add) / most)
+      const nd = Math.round((barW * del) / most)
+      put(frame, x, fy, f.path, colW - barW - 14, undefined)
+      const bx = x + colW - barW - 12
+      if (na) text(frame, bx, fy, "━".repeat(na), st.kind.ink)
+      if (nd) text(frame, bx + na, fy, "━".repeat(nd), st.kind.light)
+      right(frame, x, fy, f.change, colW, st.muted)
+    })
+    y += per + 1
+  }
+  // On the right, or under it on a narrow terminal: 值得看的地方, 规则检测到的, 模型写的摘要,
+  // 时间花在哪.
+  const R: Rect = rightW ? { x: r.x + r.columns - rightW, y: top, columns: rightW, rows: end - top } : { ...L, y, rows: end - y }
+  y = R.y
+  if (o.moments?.length) {
+    put(frame, R.x, y++, "值得看的地方", R.columns, st.muted)
+    y++
     for (const m of o.moments) {
-      if (y >= r.y + r.rows - 3) break
-      put(frame, r.x, y, m.label, 10, m.minor ? st.muted : st.bad)
-      line(frame, { ...r, x: r.x + 10, columns: r.columns - 10 }, y++, m.detail, m.at, st)
+      if (y >= end - 6) break
+      const lw = widthOf(m.label) + 2
+      put(frame, R.x, y, m.label, lw, m.minor ? st.muted : st.bad)
+      put(frame, R.x + lw, y, m.detail, R.columns - lw - widthOf(m.at) - 2, undefined)
+      right(frame, R.x, y++, m.at, R.columns, st.muted)
     }
     y++
   }
-  if (flags.length && y < r.y + r.rows - 2) {
-    put(frame, r.x, y++, "规则检测到的", r.columns, st.muted)
+  if (flags.length && y + 3 < end) {
+    put(frame, R.x, y++, "规则检测到的", R.columns, st.muted)
+    y++
     for (const f of flags) {
-      if (y >= r.y + r.rows - 3) break
-      line(frame, r, y++, f.detail ? `${f.title}：${f.detail}` : f.title, f.at, st)
+      if (y >= end - 6) break
+      put(frame, R.x, y, f.detail ? `${f.title}：${f.detail}` : f.title, R.columns - widthOf(f.at ?? "") - 2, undefined)
+      right(frame, R.x, y++, f.at ?? "", R.columns, st.muted)
     }
     y++
   }
-  if (o.files.length && y < r.y + r.rows - 1) {
-    put(frame, r.x, y++, `改了哪些文件 · +${o.lines_added} −${o.lines_removed}`, r.columns, st.muted)
-    for (const f of o.files) {
-      if (y >= r.y + r.rows) break
-      line(frame, r, y++, f.path, f.change, st)
+  const sum = p.summaries
+  if (sum?.claims?.length && y + 3 < end) {
+    put(frame, R.x, y, "模型写的摘要", R.columns, st.muted)
+    right(frame, R.x, y++, sum.by, R.columns, st.muted)
+    for (const c of sum.claims) {
+      if (y >= end - 6) break
+      put(frame, R.x, y, c.text, R.columns - 12, undefined)
+      right(frame, R.x, y++, cites(c), R.columns, c.cites?.length ? st.accent : st.muted)
+    }
+    y++
+  } else if (p.llm && y + 3 < end) {
+    put(frame, R.x, y++, "s 让模型写回合摘要（先给你看发什么、多少钱）", R.columns, st.muted)
+    y++
+  }
+  // In the strip's order: the model, the tools, then waiting and away.
+  const order = ["模型", "跑命令", "读写文件", "子代理", "其他", "等后台任务", "等你", "你离开"]
+  const rank = (l: string) => (order.indexOf(l) + 10) % 10
+  const time: Json[] = [...(o.time ?? [])].sort((a: Json, b: Json) => rank(a.label) - rank(b.label))
+  const total = o.time_total_ms ?? 0
+  if (time.length && total > 0 && y + 3 < end) {
+    put(frame, R.x, y, "时间花在哪", R.columns, st.muted)
+    put(frame, R.x + 12, y++, `共 ${dur(total)}`, R.columns - 12, st.muted)
+    y++
+    let x = 0
+    for (const t of time) {
+      const n = Math.round((R.columns * t.ms) / total)
+      const [k, glyph] = TIME_KIND[t.label] ?? ["wait", "▆"]
+      if (n > 0) text(frame, R.x + x, y, glyph.repeat(Math.min(n, R.columns - x)), st.kind[k])
+      x += n
+    }
+    y += 2
+    for (const t of time) {
+      if (y >= end) break
+      const [k, glyph] = TIME_KIND[t.label] ?? ["wait", "▆"]
+      text(frame, R.x, y, glyph, st.kind[k])
+      put(frame, R.x + 2, y, t.label, 12, undefined)
+      right(frame, R.x, y++, `${dur(t.ms)}   ${String(Math.round((100 * t.ms) / total)).padStart(3)}%`, R.columns, st.muted)
     }
   }
 }

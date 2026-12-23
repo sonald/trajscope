@@ -1,0 +1,81 @@
+// Terminal screenshots for the design boards (design/v4): the app on a synthetic session, each
+// cell as the test terminal holds it, written as HTML for a browser to photograph. Run with
+// `node test/shots.ts OUT_DIR NAME FILE.jsonl BG "keys..." [COLUMNSxROWS]` after
+// `cargo build -p tscope-cli`. BG is the terminal's background (#rrggbb), or "none" for a
+// terminal that does not say (the app then uses the terminal's own colours). Synthetic data only.
+import { execFileSync } from "node:child_process"
+import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { basename, join } from "node:path"
+import { createTestApp } from "tui"
+import { createApp } from "../src/app.ts"
+import { Rpc } from "../src/rpc.ts"
+
+const [out, name, file, bg, keys = "", size = "213x49"] = process.argv.slice(2)
+const [columns, rows] = size.split("x").map(Number)
+const root = join(import.meta.dirname, "..", "..")
+const bin = join(root, "target", "debug", "tscope")
+const dir = mkdtempSync(join(tmpdir(), "tscope-shots-"))
+const projects = join(dir, "home", ".claude", "projects", "-work-shop-api")
+mkdirSync(projects, { recursive: true })
+copyFileSync(file, join(projects, basename(file)))
+const index = join(dir, "index")
+const none = join(dir, "none")
+execFileSync(bin, ["index", "--claude", join(dir, "home", ".claude", "projects"), "--codex", none, "--pi", none, "--data", index])
+
+const core = new Rpc(bin, ["--data", index, "--utc-offset", "+08:00"])
+let t: ReturnType<typeof createTestApp>
+const draw = () => {
+  t?.frame.redraw()
+  t?.settle()
+}
+const made = createApp(core, draw, "truecolor")
+t = createTestApp({ ...made.app, columns, rows, ...(bg === "none" ? {} : { background: bg }) })
+await made.idle()
+draw()
+for (const k of keys.split(" ").filter(Boolean)) {
+  if (k.startsWith("T:")) t.type(k.slice(2))
+  else t.press(k)
+  await made.idle()
+  draw()
+}
+// Once more: the strip is asked for at the width the first frame had.
+await made.idle()
+draw()
+
+// The terminal's own colours where the app leaves them: a dark terminal when it does not say.
+const own = bg === "none"
+const screenBg = own ? "#16181c" : bg
+const light = !own && parseInt(bg.slice(1), 16) > 0x808080
+const screenFg = own ? "#d4d4d4" : light ? "#1d1c1a" : "#e9e7e2"
+const ANSI = ["#000000", "#cd3131", "#0dbc79", "#e5e510", "#2472c8", "#bc3fbc", "#11a8cd", "#e5e5e5", "#666666", "#f14c4c", "#23d18b", "#f5f543", "#3b8eea", "#d670d6", "#29b8db", "#e5e5e5"]
+const color = (c: string | number, fallback: string) => (c === "default" ? fallback : typeof c === "number" ? (ANSI[c] ?? fallback) : c)
+const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+const CW = 9
+const CH = 20
+let html = `<!doctype html><meta charset="utf-8"><style>
+body{margin:0;background:${screenBg}}
+.s{position:relative;width:${columns * CW}px;height:${rows * CH}px;font:15px/20px "Noto Sans Mono CJK SC","Noto Sans Mono",monospace;background:${screenBg}}
+.c{position:absolute;height:${CH}px;white-space:pre;overflow:hidden}
+</style><div class="s">`
+for (let y = 0; y < rows; y++) {
+  for (let x = 0; x < columns; x++) {
+    const c = t.cell(x, y)
+    if (c.text === "") continue
+    const wide = x + 1 < columns && t.cell(x + 1, y).text === ""
+    let fg = color(c.fg, screenFg)
+    let back = color(c.bg, "")
+    if (c.inverse) [fg, back] = [back || screenBg, fg]
+    if (c.dim) fg = `color-mix(in srgb, ${fg} 55%, ${screenBg})`
+    if (c.text === " " && !back) continue
+    const style = [`left:${x * CW}px`, `top:${y * CH}px`, `width:${(wide ? 2 : 1) * CW}px`, `color:${fg}`]
+    if (back) style.push(`background:${back}`)
+    if (c.bold) style.push("font-weight:700")
+    html += `<span class="c" style="${style.join(";")}">${esc(c.text)}</span>`
+  }
+}
+html += "</div>"
+mkdirSync(out, { recursive: true })
+writeFileSync(join(out, `${name}.html`), html)
+writeFileSync(join(out, `${name}.txt`), t.screen().join("\n") + "\n")
+core.close()

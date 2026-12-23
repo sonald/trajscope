@@ -752,56 +752,126 @@ pub fn strip() -> Vec<Fixture> {
     s.advance(40_000).text("现在是一次性读 config.toml 再整体覆盖。");
     s.advance(60_000);
     s.prompt("把配置加载改成分层的：默认值 < 配置文件 < 环境变量。测试要全过。");
-    // (files read, files edited, the test run: passed and failed, or a build that fails)
-    type Round = (usize, usize, Option<(usize, usize)>);
-    let rounds: [Round; 8] = [
-        (2, 1, Some((13, 1))),
-        (1, 1, Some((12, 2))),
-        (1, 2, None),
-        (2, 1, Some((14, 0))),
-        (1, 1, Some((14, 0))),
-        (2, 1, Some((14, 0))),
-        (1, 1, Some((14, 0))),
-        (1, 1, Some((14, 0))),
-    ];
-    for (i, (reads, edits, test)) in rounds.into_iter().enumerate() {
-        s.advance(20_000).text(&format!("第 {} 轮。", i + 1));
-        for r in 0..reads {
-            s.read(&format!("src/config/layer{r}.rs"), 80);
-        }
-        s.advance(15_000);
-        for e in 0..edits {
-            s.edit(&format!("src/config/layers{e}.rs"), 10 + i, 3);
-        }
-        s.advance(10_000);
-        // The test run takes a while: a tool's share of the round.
-        let id = s.call("Bash", json!({"command": "cargo test -p config", "description": "Run tests"}));
-        s.advance(35_000 + 5_000 * i as i64);
-        let (out, exit) = match test {
-            Some((passed, failed)) => (
-                format!(
-                    "running {n} tests\ntest result: {st}. {passed} passed; {failed} failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s\n",
-                    n = passed + failed,
-                    st = if failed == 0 { "ok" } else { "FAILED" }
-                ),
-                if failed == 0 { 0 } else { 101 },
-            ),
-            // A build that does not compile: a check that did not pass.
-            None => (
-                "error[E0308]: mismatched types\nerror: could not compile `shop-config` due to 1 previous error\n"
-                    .to_string(),
-                101,
-            ),
-        };
-        let content = if exit == 0 { out.clone() } else { format!("Exit code {exit}\n{out}") };
-        s.result(
-            &id,
-            &content,
-            exit != 0,
-            json!({"stdout": out, "stderr": "", "interrupted": false, "isImage": false}),
-        );
+    // A command that runs `ms`, written the way Claude Code writes a non-zero exit.
+    fn run(s: &mut Session, command: &str, description: &str, out: &str, exit: i32, ms: i64) {
+        let id = s.call("Bash", json!({"command": command, "description": description}));
+        s.advance(ms);
+        let content = if exit == 0 { out.to_string() } else { format!("Exit code {exit}\n{out}") };
+        let extra = json!({"stdout": out, "stderr": "", "interrupted": false, "isImage": false});
+        s.result(&id, &content, exit != 0, extra);
     }
-    s.text("全部通过。");
+    fn tests(names: &[(&str, bool)], extra: usize) -> String {
+        let n = names.len() + extra;
+        let failed: Vec<&str> = names.iter().filter(|t| !t.1).map(|t| t.0).collect();
+        let mut out = String::from(
+            "   Compiling shop-config v0.4.0 (/work/shop-api/crates/config)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 9.81s\n     Running unittests src/lib.rs (target/debug/deps/shop_config-3f9c)\n\n",
+        );
+        out += &format!("running {n} tests\n");
+        for (t, ok) in names {
+            out += &format!("test {t} ... {}\n", if *ok { "ok" } else { "FAILED" });
+        }
+        if !failed.is_empty() {
+            out += "\nfailures:\n";
+            for t in &failed {
+                out += &format!(
+                    "\n---- {t} stdout ----\nthread '{t}' panicked at src/config/layers.rs:88:9:\nassertion `left == right` failed\n  left: 3000\n right: 8080\n"
+                );
+            }
+        }
+        out += &format!(
+            "\ntest result: {}. {} passed; {} failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s\n",
+            if failed.is_empty() { "ok" } else { "FAILED" },
+            n - failed.len(),
+            failed.len()
+        );
+        out
+    }
+    let five = [
+        ("layers::tests::defaults_only", true),
+        ("layers::tests::env_overrides_file", true),
+        ("layers::tests::empty_env_is_ignored", true),
+        ("layers::tests::file_overrides_default", true),
+        ("layers::tests::unknown_key_is_error", true),
+    ];
+    let with = |bad: &[usize]| -> Vec<(&str, bool)> {
+        five.iter().enumerate().map(|(i, t)| (t.0, !bad.contains(&i))).collect()
+    };
+    let mod_rs: String = ["use std::{env, fs, path::Path};", "", "use serde::Deserialize;", "", "mod layers;", ""]
+        .iter()
+        .map(|l| l.to_string())
+        .chain(["#[derive(Debug, Default, Deserialize)]".to_string(), "pub struct Config {".to_string()])
+        .chain((0..41).map(|i| format!("    pub field_{i}: Option<String>,")))
+        .chain(["}".to_string(), "".to_string()])
+        .chain(
+            [
+                "pub fn load(path: &Path) -> Result<Config> {",
+                "    let text = fs::read_to_string(path)?;",
+                "    let mut cfg: Config = toml::from_str(&text)?;",
+                "    cfg.validate()?;",
+                "    Ok(cfg)",
+                "}",
+            ]
+            .iter()
+            .map(|l| l.to_string()),
+        )
+        .map(|l| l + "\n")
+        .collect();
+    // 1: a look around.
+    s.advance(25_000).text("先看现在的加载路径。");
+    s.read("src/config/mod.rs", 98).read("src/config/defaults.rs", 40).read("config.toml", 30);
+    s.grep("APP_", 6).advance(20_000).read("src/main.rs", 60).advance(15_000);
+    // 2: the layers, and a test that fails.
+    s.advance(20_000).text("现在是一次性读 config.toml 再整体覆盖。我先把三层拆开：默认值、文件、环境变量。");
+    s.read("src/config/mod.rs", 98).advance(10_000).write("src/config/layers.rs", 118).advance(12_000);
+    s.edit("src/main.rs", 3, 5).advance(8_000);
+    s.edit_text(
+        "src/config/mod.rs",
+        &mod_rs,
+        "    let text = fs::read_to_string(path)?;\n    let mut cfg: Config = toml::from_str(&text)?;\n",
+        "    let mut cfg = layers::defaults();\n    layers::apply_env(&mut cfg, env::vars())?;\n",
+    );
+    s.advance(5_000);
+    run(
+        &mut s,
+        "cargo build",
+        "Build",
+        "   Compiling shop-config v0.4.0\n    Finished `dev` profile in 14.2s\n",
+        0,
+        16_000,
+    );
+    s.advance(6_000);
+    run(&mut s, "cargo test -p config", "Run tests", &tests(&with(&[3]), 9), 101, 14_000);
+    s.read("tests/config.rs", 60);
+    // 3: a subagent finds where the variables are read.
+    s.advance(25_000)
+        .text("有一项失败：file_overrides_default 期望 port=8080，拿到 3000。文件层没合进来。先找全读环境变量的地方。");
+    s.agent("Find env var reads", "c9d8e7f6", "6 places read APP_ variables: src/main.rs, src/config/mod.rs, …");
+    s.advance(10_000).edit("src/config/layers.rs", 8, 2).edit("src/main.rs", 2, 2).advance(15_000);
+    // 4: two fail.
+    s.advance(15_000).text("把文件层接到默认值之后。");
+    s.edit("src/config/layers.rs", 12, 4).advance(8_000);
+    run(&mut s, "cargo test -p config", "Run tests", &tests(&with(&[1, 3]), 9), 101, 22_000);
+    // 5: the tests do not build.
+    s.advance(20_000).text("测试里的期望值也要跟着改。");
+    s.edit("tests/config.rs", 6, 6).advance(8_000);
+    run(
+        &mut s,
+        "cargo test -p config",
+        "Run tests",
+        "   Compiling shop-config v0.4.0\nerror[E0308]: mismatched types\n  --> tests/config.rs:41:22\nerror: could not compile `shop-config` (test \"config\") due to 1 previous error\n",
+        101,
+        30_000,
+    );
+    // 6–8: green.
+    s.advance(20_000).text("类型写错了，改回 u16。");
+    s.edit("src/config/layers.rs", 2, 2).advance(6_000);
+    run(&mut s, "cargo test -p config", "Run tests", &tests(&with(&[]), 9), 0, 40_000);
+    s.advance(15_000).text("再跑一遍 clippy。");
+    s.edit("src/config/layers.rs", 1, 1).edit("src/config/mod.rs", 1, 1).advance(5_000);
+    run(&mut s, "cargo clippy -p config", "Lint", "    Finished `dev` profile in 3.1s\n", 0, 55_000);
+    s.advance(10_000);
+    run(&mut s, "cargo test --all", "Run all tests", &tests(&with(&[]), 47), 0, 40_000);
+    s.advance(10_000).text("改好了：新增 layers.rs，三层按 默认值 → 文件 → 环境变量 合并；52 项测试全过。");
     // Away for 35 minutes, then a correction.
     s.advance(35 * 60_000);
     s.prompt("不对，环境变量前缀是 SHOP_，不是 APP_");
