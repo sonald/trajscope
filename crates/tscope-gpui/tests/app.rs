@@ -275,6 +275,17 @@ fn the_task_table_opens_a_sample_and_comes_back(cx: &mut TestAppContext) {
     });
     assert_eq!(counts, [2, 1, 0, 1, 0, 0]);
     assert_eq!(ids, ["demo__list-1", "demo__list-2"]);
+    // design/v4 5b: the page shows the same rows; the chosen task beside them, and j moves it.
+    wait_preview(&app, cx);
+    let (shown, head) = app.read_with(cx, |v, _| {
+        (v.task_page.as_ref().unwrap().ids(), v.task_preview.as_ref().map(|p| (p.task.clone(), p.head.clone())))
+    });
+    assert_eq!(shown, ids);
+    assert_eq!(head, Some(("demo__list-1".to_string(), "第 1 题 · 2 条采样，通过 1 条".to_string())));
+    cx.simulate_keystrokes("j");
+    wait_preview(&app, cx);
+    let (cursor, task) = app.read_with(cx, |v, _| (v.cursor, v.task_preview.as_ref().map(|p| p.task.clone())));
+    assert_eq!((cursor, task.as_deref()), (1, Some("demo__list-2")));
     app.update(cx, |v, cx| v.set_task_tab(Verdict::AllFailed, cx));
     wait_tasks(&app, cx);
     let only: Vec<String> =
@@ -308,6 +319,15 @@ fn the_task_table_opens_a_sample_and_comes_back(cx: &mut TestAppContext) {
     assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Group);
     cx.simulate_keystrokes("backspace");
     assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Tasks);
+}
+
+fn wait_preview(app: &Entity<AppView>, cx: &mut VisualTestContext) {
+    let start = Instant::now();
+    while app.read_with(cx, |v, _| v.is_loading_task_preview()) {
+        assert!(start.elapsed() < Duration::from_secs(10), "the task's preview did not finish");
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 fn wait_tasks(app: &Entity<AppView>, cx: &mut VisualTestContext) {

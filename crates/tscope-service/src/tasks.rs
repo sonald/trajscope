@@ -159,6 +159,8 @@ pub fn ending(status: &str) -> String {
     }
 }
 
+/// The tasks of `dataset` in the order its rows came (where each task's first row is), under
+/// `tab`.
 pub fn tasks(q: &Query, dataset: &str, tab: Verdict) -> Result<TaskTable> {
     let sql = format!(
         "SELECT coalesce(t.task_id, t.native_id) AS task, count(*) AS samples,
@@ -166,10 +168,11 @@ pub fn tasks(q: &Query, dataset: &str, tab: Verdict) -> Result<TaskTable> {
                 count(*) FILTER (WHERE o.outcome = 'pass') AS ok,
                 avg(t.n_tool_calls) AS steps, min(t.path) AS first,
                 count(*) FILTER (WHERE o.outcome = 'infra') AS infra,
-                count(*) FILTER (WHERE o.overridden) AS changed
+                count(*) FILTER (WHERE o.overridden) AS changed,
+                min(TRY_CAST(regexp_extract(t.native_id, '#([0-9]+)(?:#[0-9]+)?$', 1) AS BIGINT)) AS first_row
          FROM trajectories t JOIN outcomes o ON o.traj_id = t.traj_id
          WHERE t.harness = 'dataset' AND t.dataset = {}
-         GROUP BY 1 ORDER BY 1",
+         GROUP BY 1 ORDER BY first_row, 1",
         quote(dataset)
     );
     let t = q.table(&sql)?;

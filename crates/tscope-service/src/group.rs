@@ -1,10 +1,11 @@
 //! One task's samples side by side (05 M3-4, board Data-group): result, reward, steps, how each
 //! ended, and where they start to differ.
 //!
-//! "Where they differ": each step's signature is its kind and command (or path); the samples
-//! are aligned to their center (center star, `tscope_analysis::align`, 05 M5-3) and the first
-//! column where they do not all take the same step is where they part. (M3-4 used the longest
-//! common prefix; an alignment also sees past a step one sample inserted.)
+//! "Where they differ": each step's signature is its kind and command (or path); they part at
+//! the first step where they do not all take the same one (the longest common prefix). The
+//! pages draw each sample's own steps in a row, one a cell, and a line after the shared ones,
+//! so the split is counted the same way. (M5-3 aligned them to a center first; with ties the
+//! alignment could put a gap inside steps all samples share — design/v4 5b.)
 
 use std::path::{Path, PathBuf};
 
@@ -30,6 +31,8 @@ pub struct Sample {
     pub ending: String,
     /// This sample's step where the samples part (its title), if it has one.
     pub at_split: Option<String>,
+    /// Per step (tool call), whether it failed: the one-step-a-cell bar.
+    pub errors: Vec<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -46,8 +49,16 @@ pub struct Group {
 }
 
 impl Group {
-    /// "4 条采样，通过 2 条 · 前 8 步四条都一样，从第 9 步开始走岔".
+    /// "4 条采样，通过 2 条 · 前 8 步都一样，从第 9 步开始走岔".
     pub fn summary(&self) -> String {
+        match self.split_text() {
+            t if t.is_empty() => self.count_text(),
+            t => format!("{} · {t}", self.count_text()),
+        }
+    }
+
+    /// "4 条采样，通过 2 条".
+    pub fn count_text(&self) -> String {
         let n = self.samples.len();
         let evaluated = self.samples.iter().filter(|s| s.passed.is_some()).count();
         let passed = self.samples.iter().filter(|s| s.passed == Some(true)).count();
@@ -62,15 +73,19 @@ impl Group {
         if evaluated + infra < n {
             s += &format!("，{} 条未评测", n - evaluated - infra);
         }
-        match (self.same, self.split_at) {
-            (_, None) if n > 1 => s += " · 每一步都一样",
-            (0, Some(_)) => s += " · 第 1 步就不一样",
-            (k, Some(at)) => {
-                s += &format!(" · 前 {k} 步{}都一样，从第 {at} 步开始走岔", if n == 2 { "两条" } else { "" })
-            }
-            _ => {}
-        }
         s
+    }
+
+    /// "前 3 步都一样，从第 4 步开始走岔"; empty for one sample.
+    pub fn split_text(&self) -> String {
+        let n = self.samples.len();
+        match (self.same, self.split_at) {
+            (0, None) => String::new(),
+            (_, None) if n > 1 => "每一步都一样".into(),
+            (0, Some(_)) => "第 1 步就不一样".into(),
+            (k, Some(at)) => format!("前 {k} 步{}都一样，从第 {at} 步开始走岔", if n == 2 { "两条" } else { "" }),
+            _ => String::new(),
+        }
     }
 }
 
@@ -106,12 +121,14 @@ pub fn group_of(
     trajs.sort_by_key(|t| (t.eval.as_ref().and_then(|e| e.sample), t.path.clone()));
     let seqs: Vec<Vec<String>> =
         trajs.iter().map(|t| calls(t).iter().map(|c| tscope_analysis::align::signature(c)).collect()).collect();
-    let star = tscope_analysis::align::star(&seqs);
-    let split_at = if seqs.len() > 1 { star.split_at(&seqs) } else { None };
-    let same = split_at.map_or_else(|| seqs.iter().map(Vec::len).max().unwrap_or(0), |k| k - 1);
-    // Each sample's step in the column where they part (None: a gap there).
+    let longest = seqs.iter().map(Vec::len).max().unwrap_or(0);
+    let shared =
+        (0..longest).take_while(|&i| seqs.iter().all(|q| q.get(i).is_some() && q.get(i) == seqs[0].get(i))).count();
+    let split_at = (seqs.len() > 1 && shared < longest).then_some(shared + 1);
+    let same = split_at.map_or(longest, |k| k - 1);
+    // Each sample's step where they part (None: it has no more steps).
     let at_column: Vec<Option<usize>> =
-        split_at.and_then(|k| star.columns.get(k - 1)).cloned().unwrap_or_else(|| vec![None; seqs.len()]);
+        seqs.iter().map(|q| split_at.filter(|k| *k <= q.len()).map(|k| k - 1)).collect();
     let prompt = trajs
         .first()
         .and_then(|t| {
@@ -145,6 +162,7 @@ pub fn group_of(
                 steps: cs.len(),
                 ending: e.exit_status.as_deref().map(ending).unwrap_or_default(),
                 at_split: at_column.get(i).copied().flatten().and_then(|j| cs.get(j)).map(|c| title(c)),
+                errors: cs.iter().map(|c| c.result.as_ref().is_some_and(|r| r.is_error)).collect(),
             }
         })
         .collect();

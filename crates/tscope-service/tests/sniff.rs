@@ -233,7 +233,11 @@ fn the_shell_opens_what_is_dropped_by_what_it_is() {
     assert_eq!(sh.dataset.as_deref(), Some("vf-results"));
     assert_eq!(sh.notice.as_deref(), Some("vf-results 导入好了"));
     let page = &sh.vm()["page"];
-    assert_eq!((page["trajectories"].as_u64(), page["rows"][0]["task"].as_str()), (Some(3), Some("7")));
+    // One task, three samples (a bar each).
+    assert_eq!(
+        (page["rows"][0]["bars"].as_array().map(Vec::len), page["rows"][0]["task"].as_str()),
+        (Some(3), Some("7"))
+    );
 
     // Another run's file of the same name does not replace it: its folder's name goes in front.
     let other = d.join("run-b");

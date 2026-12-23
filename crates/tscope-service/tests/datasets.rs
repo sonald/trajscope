@@ -220,7 +220,7 @@ fn a_group_and_where_it_parts() {
     );
     assert_eq!((g.same, g.split_at), (0, Some(1)));
     assert!(g.samples.iter().all(|s| s.passed == Some(false) && s.reward.is_some()));
-    // Aligned, a sample can have no step in the column where they part (it inserted none).
+    // Every sample with steps has one where they part.
     assert!(g.samples.iter().any(|s| s.at_split.is_some()));
     assert!(g.summary().ends_with("第 1 步就不一样"), "{}", g.summary());
 
@@ -421,4 +421,78 @@ fn the_datasets_page_and_removing_one() {
     drop(store);
     assert_eq!(cards(&data, None, now, 0).unwrap().len(), all.len() - 1);
     assert!(tscope_service::datasets::remove(&data, "OpenHands/CodeScout_Training_Rollouts").is_err());
+}
+
+/// design/v4 5b: the 题目表 as shown — tasks in the order their rows came, each sample a bar as
+/// long as its steps, passed of its samples, how they ended; the chosen task one step a cell,
+/// a traceback in a step's output marks it failed, where they part and what each did there.
+#[test]
+fn the_task_page_and_its_preview() {
+    use tscope_service::task_view::{page, preview};
+    use tscope_service::tasks::Verdict;
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("index");
+    let act = |task: &str, steps: &[(&str, &str)], ok: Option<bool>, exit: &str| {
+        let mut traj = vec![
+            serde_json::json!({"role": "system", "text": "s"}),
+            serde_json::json!({"role": "user", "text": "参数 --verbose 不生效：子命令里读不到。\nmore"}),
+        ];
+        for (c, out) in steps {
+            traj.push(serde_json::json!({"role": "ai", "text": format!("Next.\n```\n{c}\n```")}));
+            traj.push(serde_json::json!({"role": "user", "text": out}));
+        }
+        serde_json::json!({"instance_id": task, "model_name": "m", "target": ok, "exit_status": exit,
+            "generated_patch": "", "eval_logs": "", "trajectory": traj})
+    };
+    let tb = "Traceback (most recent call last):\n  File \"r.py\", line 1\nAssertionError";
+    let rows = [
+        act("zz__later", &[("ls", "a")], Some(true), "submitted"),
+        act(
+            "aa__flag",
+            &[("grep -rn verbose src", "x"), ("python r.py", tb), ("edit 40:40", "ok")],
+            Some(true),
+            "submitted",
+        ),
+        act(
+            "aa__flag",
+            &[("grep -rn verbose src", "x"), ("python r.py", tb), ("pytest -q", "1 failed")],
+            Some(false),
+            "exit_context",
+        ),
+        act("aa__flag", &[("grep -rn verbose src", "x"), ("python r.py", tb)], None, "submitted"),
+    ];
+    import(&data, &jsonl(dir.path(), "flag", &rows), None, Some("flag")).unwrap();
+    index(&data);
+    let (p, t) = page(&data, "flag", Verdict::All, None, 0, 0).unwrap();
+    // The rows' order: where each task's first row is (not by name).
+    assert_eq!(p.ids(), ["zz__later", "aa__flag"]);
+    assert_eq!(t.rows.iter().map(|r| r.task_id.as_str()).collect::<Vec<_>>(), ["zz__later", "aa__flag"]);
+    let r = &p.rows[1];
+    assert_eq!((r.n, r.title.as_str()), (2, "参数 --verbose 不生效"));
+    let bars: Vec<(u32, &str)> = r.bars.iter().map(|b| (b.steps, b.kind)).collect();
+    assert_eq!(bars, [(3, "pass"), (3, "fail"), (2, "none")]);
+    assert_eq!((r.passed.as_str(), r.failed, r.steps.as_str()), ("1 / 3", 1, "3 步"));
+    assert_eq!(r.ending, "提交 2 · 上下文用尽 1");
+    assert_eq!(p.figures[0].big, "67%");
+    assert_eq!(p.figures[1].sub, "4 条采样");
+    assert!(p.stepped && p.judges.is_empty() && p.passed_head == "通过");
+    let tabs: Vec<(&str, usize, bool)> = p.tabs.iter().map(|t| (t.name, t.n, t.on)).collect();
+    assert_eq!(tabs[..3], [("全部", 2, true), ("有对有错", 1, false), ("全对", 1, false)]);
+    // An empty tab says so.
+    let (none, _) = page(&data, "flag", Verdict::NotEvaluated, None, 0, 0).unwrap();
+    assert!(none.rows.is_empty());
+    assert_eq!(none.empty, "未评测的题一道也没有");
+
+    let v = preview(&data, "flag", "aa__flag", r.n).unwrap();
+    assert_eq!(v.head, "第 2 题 · 3 条采样，通过 1 条，1 条未评测");
+    assert_eq!(v.split, "前 2 步都一样，从第 3 步开始走岔");
+    assert_eq!(v.same, 2);
+    let cells: Vec<&str> = v.samples.iter().map(|s| s.cells.as_str()).collect();
+    assert_eq!(cells, [".x.", ".x.", ".x"]);
+    assert_eq!(v.samples[1].result, "没通过");
+    assert!(v.samples.iter().all(|s| s.reward.is_empty()), "0 and 1 beside the verdict say nothing more");
+    assert_eq!(v.at_title, "第 3 步各自做了什么");
+    let at: Vec<&str> = v.at.iter().map(|(_, w)| w.as_str()).collect();
+    assert_eq!(at, ["edit 40:40", "pytest -q", "（这一步它没有）"]);
+    assert_eq!(v.open, "看这道题的 3 条采样");
 }

@@ -13,6 +13,7 @@ mod review;
 mod sessions;
 mod settings;
 mod stats;
+mod tasks;
 mod tql_ask;
 pub use settings::SettingsUi;
 use std::path::{Path, PathBuf};
@@ -208,6 +209,11 @@ pub struct AppView {
     pub task_tab: tscope_service::tasks::Verdict,
     pub task_table: Option<tscope_service::tasks::TaskTable>,
     loading_tasks: Option<Task<()>>,
+    /// The 题目表 as shown (design/v4 b3-tasks), the chosen task beside it, its rows' scroll.
+    pub task_page: Option<tscope_service::task_view::Page>,
+    pub task_preview: Option<tscope_service::task_view::Preview>,
+    task_preview_work: Option<Task<()>>,
+    tasks_scroll: ScrollHandle,
     /// The 统计 page: its span, the query box, the page, while working it out.
     pub stats_span: tscope_service::stats::Span,
     stats_query: Entity<InputState>,
@@ -411,6 +417,10 @@ impl AppView {
             task_tab: tscope_service::tasks::Verdict::All,
             task_table: None,
             loading_tasks: None,
+            task_page: None,
+            task_preview: None,
+            task_preview_work: None,
+            tasks_scroll: ScrollHandle::new(),
             stats_span: tscope_service::stats::Span::Week,
             stats_query,
             review: None,
@@ -776,47 +786,11 @@ impl AppView {
         self.run_stats(cx);
     }
 
-    /// A dataset's task table, worked out off the main thread.
-    pub fn show_tasks(&mut self, name: &str, cx: &mut Context<Self>) {
-        if self.dataset.as_deref() != Some(name) {
-            self.task_table = None;
-            self.task_tab = tscope_service::tasks::Verdict::All;
-        }
-        self.dataset = Some(name.to_string());
-        self.screen = Screen::Tasks;
-        self.cursor = 0;
-        let (data, name, tab) = (self.o.data.clone(), name.to_string(), self.task_tab);
-        let work = cx.background_spawn(async move { tscope_service::tasks::tasks_at(&data, &name, tab) });
-        self.loading_tasks = Some(cx.spawn(async move |this, cx| {
-            let r = work.await;
-            let _ = this.update(cx, |v, cx| {
-                match r {
-                    Ok(t) => v.task_table = Some(t),
-                    Err(e) => v.notice = Some(format!("读不了题目表：{e:#}")),
-                }
-                v.loading_tasks = None;
-                cx.notify();
-            });
-        }));
-        cx.notify();
-    }
-
     /// Work the task table and the group out again, where they are (06 M6-15: a verdict given
     /// in the reader changes them), the cursor kept.
     fn reload_results(&mut self, cx: &mut Context<Self>) {
         let Some(name) = self.dataset.clone() else { return };
-        let (data, n, tab) = (self.o.data.clone(), name.clone(), self.task_tab);
-        let work = cx.background_spawn(async move { tscope_service::tasks::tasks_at(&data, &n, tab) });
-        self.loading_tasks = Some(cx.spawn(async move |this, cx| {
-            let r = work.await;
-            let _ = this.update(cx, |v, cx| {
-                if let Ok(t) = r {
-                    v.task_table = Some(t);
-                }
-                v.loading_tasks = None;
-                cx.notify();
-            });
-        }));
+        self.read_tasks(true, cx);
         if let Some(task) = self.group.as_ref().map(|g| g.task_id.clone())
             && let Ok(g) = tscope_service::group::group_at(&self.o.data, &name, &task)
         {
@@ -1335,6 +1309,10 @@ impl AppView {
                 if self.screen == Screen::Datasets {
                     self.load_ds_page(cx);
                 }
+                if self.screen == Screen::Tasks {
+                    self.tasks_scroll.scroll_to_item(self.cursor);
+                    self.load_task_preview(cx);
+                }
             }
             (_, "k" | "up") if lists => {
                 self.cursor = self.cursor.saturating_sub(1);
@@ -1342,6 +1320,10 @@ impl AppView {
                 self.stats_scroll.scroll_to_item(self.cursor);
                 if self.screen == Screen::Datasets {
                     self.load_ds_page(cx);
+                }
+                if self.screen == Screen::Tasks {
+                    self.tasks_scroll.scroll_to_item(self.cursor);
+                    self.load_task_preview(cx);
                 }
             }
             // 打开 HuggingFace 数据集, as the terminal has it.
@@ -1599,101 +1581,6 @@ impl AppView {
 impl AppView {
     /// 数据集 (board Data-open, behind its dialog): the datasets imported, and the way to open
     /// one from the Hub.
-    /// One dataset's tasks (board Data-tasks): tabs by verdict, a table of tasks.
-    fn tasks_page(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let name = self.dataset.clone().unwrap_or_default();
-        let mut col = Self::column(1080.).gap(px(28.));
-        let Some(t) = self.task_table.clone() else {
-            return div().flex_1().min_h_0().flex().justify_center().child(
-                col.child(div().text_size(px(24.)).font_weight(FontWeight::SEMIBOLD).child(name))
-                    .child(div().text_color(p.faint).child("正在整理题目……")),
-            );
-        };
-        let mut sub = format!("{} 道题", t.tasks);
-        match t.per_task {
-            Some(k) => sub += &format!("，每题 {k} 条采样"),
-            None => sub += &format!("，{} 条采样", t.trajectories),
-        }
-        col = col.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .child(
-                    div().text_size(px(24.)).font_weight(FontWeight::SEMIBOLD).line_height(relative(1.3)).child(name),
-                )
-                .child(div().text_color(p.muted).child(sub)),
-        );
-        let tabs = div().flex().gap(px(4.)).children(t.tabs().into_iter().enumerate().map(|(i, (v, n))| {
-            let on = v == self.task_tab;
-            div()
-                .id(("tab", i))
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .h(px(36.))
-                .px(px(14.))
-                .rounded(px(8.))
-                .text_size(px(14.5))
-                .when(on, |d| d.bg(p.sel).text_color(p.ink).font_weight(FontWeight::MEDIUM))
-                .when(!on, |d| d.text_color(p.muted).hover(|s| s.text_color(p.ink)))
-                .on_click(cx.listener(move |this, _, _, cx| this.set_task_tab(v, cx)))
-                .child(v.text())
-                .child(div().text_size(px(13.)).text_color(p.faint).child(n.to_string()))
-        }));
-        let cell =
-            |w: f32, right: bool| div().flex_none().w(relative(w)).px(px(14.)).when(right, |d| d.flex().justify_end());
-        // 05 M5-7: judge columns whose trial passed, at most two.
-        let judges: Vec<String> = t.judges.iter().take(2).cloned().collect();
-        let jn = judges.len();
-        let head = div()
-            .flex()
-            .py(px(10.))
-            .border_b_1()
-            .border_color(p.line)
-            .text_size(px(13.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(p.faint)
-            .child(cell(0.52 - 0.14 * jn as f32, false).child("题目"))
-            .child(cell(0.14, true).child("通过"))
-            .child(cell(0.14, true).child("平均步数"))
-            .children(
-                judges.iter().map(|j| cell(0.14, false).child(div().truncate().text_color(p.ink).child(j.clone()))),
-            )
-            .child(cell(0.20, false).child("结束方式"));
-        let rows = t.rows.iter().enumerate().map(|(i, r)| {
-            let task = r.task_id.clone();
-            div()
-                .id(("task", i))
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .py(px(13.))
-                .border_b_1()
-                .border_color(p.line)
-                .text_size(px(14.5))
-                .when(i == self.cursor, |d| d.bg(p.sel))
-                .hover(|s| s.bg(p.sel))
-                .on_click(cx.listener(move |this, _, _, cx| this.show_group(&task, cx)))
-                .child(cell(0.52 - 0.14 * jn as f32, false).child(div().truncate().child(r.task_id.clone())))
-                .child(cell(0.14, true).child(r.passed_text()))
-                .child(cell(0.14, true).child(format!("{:.0}", r.avg_steps)))
-                .children(r.judged.iter().take(jn).map(|v| cell(0.14, false).child(v.clone())))
-                .child(cell(0.20, false).text_color(p.muted).child(div().truncate().child(r.ending_text())))
-        });
-        let empty = t.rows.is_empty().then(|| div().py(px(24.)).text_color(p.faint).child("这一类没有题"));
-        col = col.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(16.))
-                .child(tabs)
-                .child(div().flex().flex_col().child(head).children(rows).children(empty)),
-        );
-        div().flex_1().min_h_0().flex().justify_center().child(col)
-    }
-
     /// Two samples side by side, their steps aligned (05 M5-3): the same in faint, different
     /// in ink, a step only one has against an empty cell.
     fn compare_page(&self, p: Palette) -> Div {
@@ -2116,7 +2003,7 @@ impl Render for AppView {
                 .child(self.nav(p, cx))
                 .child(self.datasets_page(p, window, cx)),
             Screen::Tasks => {
-                div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.tasks_page(p, cx))
+                div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.tasks_page(p, window, cx))
             }
             Screen::Group => {
                 div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.group_page(p, cx))

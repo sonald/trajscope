@@ -87,7 +87,8 @@ function state(vm: any, rows: any[]): any {
     case "tasks":
       s.cursor = vm.cursor
       s.tab = p.tab
-      s.rows = p ? p.rows.map((r: any) => [r.task, r.passed, r.ending]) : null
+      s.rows = p ? p.rows.map((r: any) => [r.task, r.passed, r.failed, r.steps, r.ending]) : null
+      s.preview = p?.preview ? [p.preview.head, p.preview.split, p.preview.same, p.preview.at] : null
       break
     case "group":
       s.cursor = vm.cursor

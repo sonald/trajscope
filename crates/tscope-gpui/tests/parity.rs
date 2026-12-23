@@ -198,11 +198,15 @@ fn sheet_state(s: Option<&tscope_service::export::Sheet>) -> Value {
     })
 }
 
-/// 06 M6-15: what the task table and a group say about results.
-fn task_rows(t: Option<&tscope_service::tasks::TaskTable>) -> Value {
+/// 06 M6-15, design/v4 5b: what the task table says about results, and the chosen task beside it.
+fn task_rows(t: Option<&tscope_service::task_view::Page>) -> Value {
     t.map_or(Value::Null, |t| {
-        json!(t.rows.iter().map(|r| [r.task_id.clone(), r.passed_text(), r.ending_text()]).collect::<Vec<_>>())
+        json!(t.rows.iter().map(|r| json!([r.task, r.passed, r.failed, r.steps, r.ending])).collect::<Vec<_>>())
     })
+}
+
+fn task_preview(p: Option<&tscope_service::task_view::Preview>) -> Value {
+    p.map_or(Value::Null, |p| json!([p.head, p.split, p.same, p.at]))
 }
 
 fn group_results(g: Option<&tscope_service::group::Group>) -> Value {
@@ -285,7 +289,8 @@ fn shell_state(s: &Shell) -> Value {
         tscope_service::shell::Screen::Tasks => {
             v["cursor"] = json!(s.cursor);
             v["tab"] = json!(s.task_tab.text());
-            v["rows"] = task_rows(s.tasks.as_ref());
+            v["rows"] = task_rows(s.task_page.as_ref());
+            v["preview"] = task_preview(s.task_preview.as_ref());
         }
         tscope_service::shell::Screen::Group => {
             v["cursor"] = json!(s.cursor);
@@ -344,7 +349,8 @@ fn gpui_state(app: &Entity<AppView>, cx: &mut VisualTestContext) -> Value {
         Screen::Tasks => {
             out["cursor"] = json!(cursor);
             out["tab"] = json!(tab);
-            out["rows"] = app.read_with(cx, |v, _| task_rows(v.task_table.as_ref()));
+            out["rows"] = app.read_with(cx, |v, _| task_rows(v.task_page.as_ref()));
+            out["preview"] = app.read_with(cx, |v, _| task_preview(v.task_preview.as_ref()));
         }
         Screen::Group => {
             out["cursor"] = json!(cursor);
@@ -379,6 +385,7 @@ fn settle(app: &Entity<AppView>, cx: &mut VisualTestContext) {
         let busy = app.read_with(cx, |v, _| {
             v.is_searching()
                 || v.is_loading_tasks()
+                || v.is_loading_task_preview()
                 || v.is_loading_stats()
                 || v.is_loading_datasets()
                 || v.is_filtering()

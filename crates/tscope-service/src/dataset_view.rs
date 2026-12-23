@@ -178,7 +178,7 @@ pub struct KindCount {
     pub n: usize,
 }
 
-fn kind_counts(tasks: &[TaskSamples]) -> Vec<KindCount> {
+pub(crate) fn kind_counts(tasks: &[TaskSamples]) -> Vec<KindCount> {
     KINDS
         .iter()
         .map(|k| KindCount { kind: kind_code(*k), name: k.text(), n: tasks.iter().filter(|t| t.kind == *k).count() })
@@ -281,7 +281,7 @@ pub fn percent(part: usize, whole: usize) -> String {
 }
 
 /// "12月3日" (with the year when not this year).
-fn day_text(ts: i64, now: i64, tz: i32) -> String {
+pub(crate) fn day_text(ts: i64, now: i64, tz: i32) -> String {
     let (y, m, d) = crate::home::civil(ts, tz);
     if y == crate::home::civil(now, tz).0 { format!("{m}月{d}日") } else { format!("{y}年{m}月{d}日") }
 }
@@ -293,7 +293,7 @@ pub fn mapping_of(preset: &str, config: Option<&Path>) -> Option<tscope_adapters
 
 /// The mapping the dataset `l` was read with: the one written beside it at its import, else
 /// the preset or mapping of yours of that name.
-fn mapping_used(
+pub(crate) fn mapping_used(
     data: &Path,
     l: &crate::datasets::Listed,
     config: Option<&Path>,
@@ -379,7 +379,7 @@ fn about_text(result: String, samples: &[Sample], judges: usize) -> String {
 }
 
 /// Judge columns with answers on these samples: (judge, its answers on them).
-fn judges_on(data: &Path, samples: &[Sample]) -> Vec<(tscope_store::judges::Judge, usize)> {
+pub(crate) fn judges_on(data: &Path, samples: &[Sample]) -> Vec<(tscope_store::judges::Judge, usize)> {
     let Ok(judges) = tscope_store::judges::Judges::read(data) else { return Vec::new() };
     let ids: std::collections::HashSet<u64> = samples.iter().map(|s| s.traj_id).collect();
     judges
@@ -407,7 +407,7 @@ fn judges_on(data: &Path, samples: &[Sample]) -> Vec<(tscope_store::judges::Judg
         .collect()
 }
 
-fn judge_line(j: &tscope_store::judges::Judge, answered: usize, samples: usize) -> JudgeLine {
+pub(crate) fn judge_line(j: &tscope_store::judges::Judge, answered: usize, samples: usize) -> JudgeLine {
     let cal = crate::judge::calibration(j);
     let (trial, failed) = match &cal {
         None => ("还没试跑".to_string(), false),
@@ -473,7 +473,7 @@ pub fn ordered(data: &Path) -> Vec<crate::datasets::Listed> {
     all
 }
 
-fn imported_at(data: &Path, name: &str) -> Option<i64> {
+pub(crate) fn imported_at(data: &Path, name: &str) -> Option<i64> {
     let p = crate::datasets::root(data).join(crate::datasets::slug(name)).join("dataset.toml");
     let t = std::fs::metadata(p).ok()?.modified().ok()?;
     Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64)

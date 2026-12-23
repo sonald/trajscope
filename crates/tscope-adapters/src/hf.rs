@@ -506,6 +506,22 @@ fn action_in(text: &str) -> Option<String> {
     last
 }
 
+/// Whether a command's output (text-action datasets carry no exit code) says it failed: a Python
+/// traceback, an `XxxError:` / `XxxException:` line, the shell not finding a command or file.
+fn looks_failed(text: &str) -> bool {
+    text.lines().any(|l| {
+        let l = l.trim_start();
+        let head = l.split(':').next().unwrap_or_default();
+        l.starts_with("Traceback (most recent call last)")
+            || (l.contains(':')
+                && !head.is_empty()
+                && head.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
+                && (head.ends_with("Error") || head.ends_with("Exception")))
+            || l.ends_with(": command not found")
+            || l.ends_with(": No such file or directory")
+    })
+}
+
 fn text_actions(steps: &Value, text_key: Option<&str>, role_key: Option<&str>) -> Vec<Value> {
     let (tk, rk) = (text_key.unwrap_or("content"), role_key.unwrap_or("role"));
     let mut out = Vec::new();
@@ -521,7 +537,8 @@ fn text_actions(steps: &Value, text_key: Option<&str>, role_key: Option<&str>) -
             }
             "user" | "human" => {
                 let id = pending.take().expect("checked above");
-                out.push(json!({"type": "tool_result", "id": id, "output": text, "is_error": false}));
+                let failed = looks_failed(&text);
+                out.push(json!({"type": "tool_result", "id": id, "output": text, "is_error": failed}));
             }
             _ => {
                 if let Some(id) = pending.take() {
@@ -718,6 +735,19 @@ mod tests {
         assert_eq!(action_in("a\n```bash\nfind . -name x\n```\nthen\n```\nsubmit\n```").as_deref(), Some("submit"));
         assert_eq!(action_in(r#"{"analysis": "x", "commands": [{"keystrokes": "ls\n"}]}"#).as_deref(), Some("ls"));
         assert_eq!(action_in("just talking"), None);
+    }
+
+    #[test]
+    fn failed_outputs_in_text() {
+        let tb =
+            "Traceback (most recent call last):\n  File \"reproduce.py\", line 7\nAssertionError: expected 2, got 1";
+        assert!(looks_failed(tb));
+        assert!(looks_failed("ModuleNotFoundError: No module named 'x'"));
+        assert!(looks_failed("bash: pytes: command not found"));
+        assert!(looks_failed("cat: setup.cfg: No such file or directory"));
+        assert!(!looks_failed("12 passed in 0.31s"));
+        assert!(!looks_failed("src/errors.py:12: class ParseError(Exception):"));
+        assert!(!looks_failed("Found 3 matches for \"Error\""));
     }
 
     #[test]

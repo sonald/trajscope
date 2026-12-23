@@ -7,6 +7,7 @@
   {"name": "search-hits", "steps": [{"keys": ["s"]}, {"type": "cargo test"}, {"keys": ["down", "down", "down"]}]},
   {"name": "search-filtered", "steps": [{"keys": ["s"]}, {"type": "cargo test"}, {"keys": ["down", "tab", "right", "right", "enter", "down", "space", "escape", "escape"]}]},
   {"name": "datasets", "steps": [{"keys": ["d", "enter", "tab", "enter", "j", "enter", "]"]}]},
+  {"name": "tasks-preview", "steps": [{"keys": ["d", "enter", "j"]}]},
   {"name": "datasets-page", "steps": [{"keys": ["d", "delete"]}]},
   {"name": "datasets-page-disarmed", "steps": [{"keys": ["d", "delete", "j", "k"]}]},
   {"name": "back-from-group", "steps": [{"keys": ["d", "enter", "enter", "j", "enter", "backspace", "backspace"]}]},

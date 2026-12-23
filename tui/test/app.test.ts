@@ -309,6 +309,12 @@ test("datasets: the task table, a task's samples, one sample and its card", asyn
   await a.press("enter")
   assert.equal(a.ui.vm.screen, "tasks")
   assert.match(a.screen(), /有对有错 1/)
+  // design/v4 5b: each task as shown (passed of its samples, ✗ the failed), the chosen one beside.
+  assert.match(a.screen(), /2 条采样 · 每条的/)
+  assert.match(a.screen(), /1 \/ 2 ✗1/)
+  assert.equal(a.ui.vm.page.preview.task, a.ui.vm.page.rows[0].task)
+  assert.match(a.screen(), /第 1 题 · 2 条采样，通过 1 条/)
+  assert.match(a.screen(), /Enter 看这道题的 2 条采样/)
   await a.press("tab")
   assert.equal(a.ui.vm.page.tab, "有对有错")
   assert.deepEqual(a.ui.vm.page.rows.map((r: any) => r.task), ["demo__flag"])

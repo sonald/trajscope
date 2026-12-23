@@ -91,6 +91,9 @@ pub struct Shell {
     pub dataset: Option<String>,
     pub task_tab: Verdict,
     pub tasks: Option<crate::tasks::TaskTable>,
+    /// The 题目表 as shown (design/v4 b3-tasks), and the chosen task beside it.
+    pub task_page: Option<crate::task_view::Page>,
+    pub task_preview: Option<crate::task_view::Preview>,
     pub group: Option<crate::group::Group>,
     pub compare: Option<crate::compare::Compare>,
     // 统计
@@ -208,6 +211,8 @@ impl Shell {
             dataset: None,
             task_tab: Verdict::All,
             tasks: None,
+            task_page: None,
+            task_preview: None,
             group: None,
             compare: None,
             stats_span: Span::Week,
@@ -503,6 +508,7 @@ impl Shell {
             Ok(()) => {
                 if self.dataset.as_deref() == Some(name.as_str()) {
                     (self.dataset, self.tasks, self.group, self.compare) = (None, None, None, None);
+                    (self.task_page, self.task_preview) = (None, None);
                 }
                 let at = self.cursor;
                 self.enter_datasets();
@@ -533,10 +539,36 @@ impl Shell {
         self.dataset = Some(name.to_string());
         self.screen = Screen::Tasks;
         self.cursor = 0;
-        match crate::tasks::tasks_at(&self.data, name, self.task_tab) {
-            Ok(t) => self.tasks = Some(t),
+        self.read_tasks(name);
+    }
+
+    /// The task table of `name` (its page and its rows) under the tab, the preview with it.
+    fn read_tasks(&mut self, name: &str) {
+        let config = self.config();
+        match crate::task_view::page(&self.data, name, self.task_tab, config.as_deref(), self.now(), self.tz_offset_min)
+        {
+            Ok((page, t)) => {
+                self.cursor = self.cursor.min(t.rows.len().saturating_sub(1));
+                (self.task_page, self.tasks) = (Some(page), Some(t));
+            }
             Err(e) => self.fail(e),
         }
+        self.task_preview = None;
+        self.sync_task_preview();
+    }
+
+    /// The chosen task beside the table, read again when the cursor moved to another.
+    fn sync_task_preview(&mut self) {
+        let (Some(name), Some(row)) =
+            (self.dataset.clone(), self.task_page.as_ref().and_then(|p| p.rows.get(self.cursor)).cloned())
+        else {
+            self.task_preview = None;
+            return;
+        };
+        if self.task_preview.as_ref().is_some_and(|p| p.task == row.task) {
+            return;
+        }
+        self.task_preview = crate::task_view::preview(&self.data, &name, &row.task, row.n).ok();
     }
 
     pub fn set_task_tab(&mut self, tab: Verdict) {
@@ -550,8 +582,23 @@ impl Shell {
     /// in the reader changes them), the cursor kept.
     fn reload_results(&mut self) {
         let Some(name) = self.dataset.clone() else { return };
-        if let Ok(t) = crate::tasks::tasks_at(&self.data, &name, self.task_tab) {
-            self.tasks = Some(t);
+        let cursor = self.cursor;
+        if self.screen == Screen::Tasks {
+            self.read_tasks(&name);
+            self.cursor = cursor.min(self.list_len().saturating_sub(1));
+        } else {
+            let config = self.config();
+            let r = crate::task_view::page(
+                &self.data,
+                &name,
+                self.task_tab,
+                config.as_deref(),
+                self.now(),
+                self.tz_offset_min,
+            );
+            if let Ok((page, t)) = r {
+                (self.task_page, self.tasks, self.task_preview) = (Some(page), Some(t), None);
+            }
         }
         if let Some(task) = self.group.as_ref().map(|g| g.task_id.clone())
             && let Ok(g) = crate::group::group_at(&self.data, &name, &task)
@@ -825,6 +872,9 @@ impl Shell {
         }
         if self.screen == Screen::Datasets {
             self.sync_dataset_page();
+        }
+        if self.screen == Screen::Tasks {
+            self.sync_task_preview();
         }
         used
     }
@@ -1659,14 +1709,22 @@ impl Shell {
                     "back": self.keymap.hint("datasets.back"), "judges": self.keymap.hint("global.judges"),
                 },
             }),
-            Screen::Tasks => match &self.tasks {
-                Some(t) => json!({
-                    "dataset": t.dataset, "tasks": t.tasks, "trajectories": t.trajectories, "per_task": t.per_task,
-                    "tab": self.task_tab.text(),
-                    "tabs": t.tabs().into_iter().map(|(v, n)| json!({"name": v.text(), "count": n})).collect::<Vec<_>>(),
-                    "judges": t.judges,
-                    "rows": t.rows.iter().map(|r| json!({"task": r.task_id, "passed": r.passed_text(), "steps": (r.avg_steps).round() as i64, "ending": r.ending_text(), "judged": r.judged})).collect::<Vec<_>>(),
-                }),
+            Screen::Tasks => match &self.task_page {
+                Some(t) => {
+                    let mut v = serde_json::to_value(t).unwrap_or(Value::Null);
+                    v["tab"] = json!(self.task_tab.text());
+                    v["preview"] = serde_json::to_value(&self.task_preview).unwrap_or(Value::Null);
+                    v["legend"] = json!([
+                        {"kind": "pass", "name": "通过"}, {"kind": "fail", "name": "没通过"},
+                        {"kind": "none", "name": "没评测"}, {"kind": "infra", "name": "环境出错"},
+                    ]);
+                    v["keys"] = json!({
+                        "down": self.keymap.hint("list.down"), "up": self.keymap.hint("list.up"),
+                        "open": self.keymap.hint("list.open"), "tab": self.keymap.hint("tasks.next_tab"),
+                        "export": self.keymap.hint("tasks.export"), "back": self.keymap.hint("tasks.back"),
+                    });
+                    v
+                }
                 None => Value::Null,
             },
             Screen::Group => match &self.group {

@@ -348,8 +348,10 @@ function hints(vm: Json): string {
       const k = vm.page?.keys ?? {}
       return `${k.down ?? "j"}/${k.up ?? "k"} 选   ${k.open ?? "Enter"} 题目表   ${k.hub ?? "o"} 打开   ${k.remove ?? "Delete"} 移除   ${k.mapping ?? "m"} 改映射   ${k.back ?? "Esc"} 回主页`
     }
-    case "tasks":
-      return "j/k 移动 · Tab 换页签 · Enter 看这道题的采样 · Ctrl+E 导出 · Backspace 回数据集"
+    case "tasks": {
+      const k = vm.page?.keys ?? {}
+      return `${k.down ?? "j"}/${k.up ?? "k"} 选   ${k.open ?? "Enter"} 看这道题的采样   ${k.tab ?? "Tab"} 换一类   ${k.export ?? "Ctrl+E"} 导出   ${k.back ?? "Esc"} 回数据集`
+    }
     case "group":
       return "←/→ 或 j/k 选采样 · Enter 打开 · Backspace 回题目表"
     case "settings":
@@ -1492,32 +1494,153 @@ function cols(frame: Frame, r: Rect, y: number, cells: string[], widths: number[
   })
 }
 
+/** A sample as a bar `n` cells long (design/v4 B3): passed ink, failed red, not evaluated
+ *  dotted, the environment's problem hatched. */
+function sampleCells(frame: Frame, x: number, y: number, n: number, kind: string, st: Styles) {
+  if (n <= 0) return
+  if (kind === "none") return text(frame, x, y, "·".repeat(n), st.muted)
+  if (kind === "infra") return text(frame, x, y, "╱".repeat(n), st.muted)
+  text(frame, x, y, "▆".repeat(n), kind === "pass" ? st.base : st.bad)
+}
+
+/** 题目表 (design/v4 b3-tasks, tui-tasks): the dataset's figures in two lines, the tasks by kind
+ *  as a bar over the tabs, a task in two lines (its samples side by side, each as long as its
+ *  steps); the chosen task on the right, its samples one step a cell. */
 function tasks(frame: Frame, r: Rect, vm: Json, st: Styles) {
   const p = vm.page
   if (!p) return
+  const keys = p.keys ?? {}
+  const RWID = Math.min(80, Math.max(48, Math.floor(r.columns * 0.36)))
+  const LW = r.columns - RWID - 3
+  const L: Rect = { x: r.x, y: r.y, columns: LW, rows: r.rows }
   let y = r.y
-  title(frame, r, y++, p.dataset, st)
-  put(frame, r.x, y++, `${p.tasks} 道题${p.per_task ? `，每题 ${p.per_task} 条采样` : `，${p.trajectories} 条采样`}`, r.columns, st.muted)
+  // 数据集 › swe-mini  its format · when it came.
+  let x = put2(frame, L.x, y, "数据集 › ", st.muted)
+  x = put2(frame, x, y, p.dataset, st.bold)
+  put(frame, x + 2, y++, p.meta, L.x + LW - x - 2, st.muted)
+  const f: Json[] = p.figures ?? []
+  x = put2(frame, L.x, y, `${f[0]?.big ?? ""} ${f[0]?.label ?? ""}`, st.bold)
+  const more = [f[0]?.sub, `${f[1]?.big} ${f[1]?.label}`, f[1]?.sub, f[2]?.big === "—" ? f[2]?.sub : `平均 ${f[2]?.big}（${f[2]?.sub}）`, `${f[3]?.big}${f[3]?.label}`]
+  put(frame, x + 2, y++, more.filter(Boolean).join(" · "), L.x + LW - x - 2, st.muted)
   y++
-  let x = r.x
-  for (const t of p.tabs) {
-    const label = ` ${t.name} ${t.count} `
-    put(frame, x, y, label, widthOf(label), t.name === p.tab ? st.sel : st.muted)
-    x += widthOf(label) + 1
+  kindBar(frame, L.x, y++, LW, p.kinds ?? [], st)
+  let tx = L.x
+  for (const t of p.tabs ?? []) {
+    const label = ` ${t.name} ${t.n} `
+    if (t.on) put(frame, tx, y, label, widthOf(label), st.selBold)
+    else {
+      if (t.kind !== "all") swatchCell(frame, tx, y, t.kind, st)
+      put(frame, tx + 1, y, `${t.name} ${t.n}`, widthOf(label), st.muted)
+    }
+    tx += widthOf(label) + 2
   }
-  y += 2
-  // 05 M5-7: judge columns (passed trials only), at most two.
-  const judges: string[] = (p.judges ?? []).slice(0, 2)
-  const jw = judges.map((j) => Math.max(12, widthOf(j) + 2))
-  const w = [Math.floor(r.columns * 0.5) - jw.reduce((a, b) => a + b, 0), 10, 10, ...jw]
-  const right = [false, true, true, ...judges.map(() => false), false]
-  cols(frame, r, y++, ["题目", "通过", "平均步数", ...judges, "结束方式"], w, st.muted, right)
-  p.rows.forEach((t: Json, i: number) => {
-    if (y >= r.y + r.rows) return
-    const js = judges.map((_, k) => t.judged?.[k] ?? "")
-    cols(frame, r, y++, [t.task, t.passed, String(t.steps), ...js, t.ending], w, i === vm.cursor ? st.sel : undefined, right)
+  put(frame, tx + 1, y++, `${keys.tab ?? "Tab"} 换一类`, L.x + LW - tx - 1, st.muted)
+  y++
+  // Columns: 题目 | the samples | 通过 (and, under it, how they ended) | 平均 | a judge column.
+  const judge = (p.judges ?? [])[0]
+  const per = Math.max(1, p.per_task ?? 1)
+  const JW = judge ? Math.max(widthOf(judge) + 2, per * 2 + 1) : 0
+  const AW = 8
+  const PW = 12
+  const TW = Math.max(24, Math.floor(LW * 0.34))
+  const SW = Math.max(per * 3, LW - TW - PW - AW - JW - 2)
+  const sx = L.x + TW
+  const px0 = sx + SW + 1
+  const ax = px0 + PW
+  const jx = ax + AW
+  put(frame, L.x, y, "题目", TW, st.muted)
+  put(frame, sx, y, p.stepped ? `${per} 条采样 · 每条的长度是步数` : `${per} 条采样`, SW, st.muted)
+  put(frame, px0, y, p.passed_head, PW, st.muted)
+  put(frame, ax, y, "平均", AW, st.muted)
+  if (judge) put(frame, jx, y, judge, JW, st.muted)
+  y++
+  for (let c = L.x; c < L.x + LW; c++) text(frame, c, y, "─", st.kind.track)
+  y++
+  const rows: Json[] = p.rows ?? []
+  if (!rows.length) put(frame, L.x, y + 1, p.empty, LW, st.muted)
+  const room = Math.max(1, Math.floor((r.y + r.rows - y + 1) / 3))
+  const top = Math.max(0, Math.min(vm.cursor - room + 2, rows.length - room))
+  const longest = Math.max(0, ...rows.flatMap((t) => (t.bars as Json[]).map((b) => b.steps)))
+  const sub = Math.max(2, Math.floor(SW / per))
+  rows.slice(top, top + room).forEach((t, k) => {
+    const i = top + k
+    const on = i === vm.cursor
+    if (on) {
+      paint(frame, { x: L.x, y, columns: LW, rows: 2 }, st.sel)
+      text(frame, L.x, y, "▌", st.selBold)
+      text(frame, L.x, y + 1, "▌", st.selBold)
+    }
+    put(frame, L.x + 1, y, t.task, TW - 2, on ? st.selBold : st.bold)
+    put(frame, L.x + 1, y + 1, t.title, TW - 2, on ? st.sel : st.muted)
+    ;(t.bars as Json[]).forEach((b, n) => {
+      const len = longest ? Math.max(1, Math.round((b.steps / longest) * (sub - 2))) : 1
+      sampleCells(frame, sx + n * sub, y, len, b.kind, st)
+    })
+    const ex = put2(frame, px0, y, t.passed, on ? st.sel : t.passed === "没评测" ? st.muted : undefined)
+    if (t.failed) put(frame, ex + 1, y, `✗${t.failed}`, PW, st.bad)
+    put(frame, ax, y, t.steps, AW, on ? st.sel : undefined)
+    if (judge) {
+      const a = ((t.judged ?? [])[0] ?? []).map((v: boolean | null) => (v === true ? "是" : v === false ? "否" : "·")).join(" ")
+      put(frame, jx, y, a, JW, on ? st.sel : undefined)
+    }
+    put(frame, px0, y + 1, t.ending, L.x + LW - px0, on ? st.sel : st.muted)
+    y += 3
   })
-  if (!p.rows.length) put(frame, r.x, y, "这一类没有题", r.columns, st.muted)
+  for (let yy = r.y; yy < r.y + r.rows; yy++) text(frame, r.x + LW + 1, yy, "│", st.kind.track)
+  taskPreview(frame, { x: r.x + LW + 3, y: r.y, columns: RWID, rows: r.rows }, p.preview, keys, st)
+}
+
+/** The chosen task: its text, its samples one step a cell (the shared first steps faint, a line
+ *  where they part), what each did there. */
+function taskPreview(frame: Frame, R: Rect, v: Json, keys: Json, st: Styles) {
+  if (!v) return
+  let y = R.y
+  put(frame, R.x, y++, v.head, R.columns, st.muted)
+  put(frame, R.x, y++, v.task, R.columns, st.bold)
+  y++
+  for (const l of wrap(v.prompt ?? "", R.columns).slice(0, 4)) put(frame, R.x, y++, l, R.columns, undefined)
+  y++
+  if (v.split) put(frame, R.x, y++, v.split, R.columns, st.bold)
+  y++
+  const samples: Json[] = v.samples ?? []
+  const gap = samples.length <= 4 ? 2 : 1
+  const rewards = samples.some((s) => s.reward)
+  const cx = R.x + 16 + (rewards ? 6 : 0)
+  const first = y
+  for (const s of samples) {
+    const lx = put2(frame, R.x, y, s.label, undefined)
+    put(frame, lx + 1, y, s.passed === false ? `✗${s.result}` : s.result, cx - lx - 2, s.passed === false ? st.bad : undefined)
+    if (rewards) put(frame, R.x + 16, y, s.reward, 6, st.muted)
+    const cells = String(s.cells)
+    const fit = R.x + R.columns - cx - 1
+    for (let i = 0; i < Math.min(cells.length, fit); i++) {
+      const shared = i < v.same
+      const bad = cells[i] === "x"
+      const style = bad ? (shared ? st.faint.fail : st.kind.fail) : shared ? st.kind.tool2 : st.kind.tool
+      text(frame, cx + i + (i >= v.same && v.same > 0 ? 1 : 0), y, "▆", style)
+    }
+    y += gap
+  }
+  if (v.same > 0 && (v.at ?? []).length) for (let yy = first; yy < y - gap + 1; yy++) text(frame, cx + v.same, yy, "│", st.bold)
+  y += 2 - gap
+  if (samples.some((s) => String(s.cells).length)) {
+    let lx = R.x
+    for (const [style, what] of [[st.kind.tool, "一步"], [st.kind.fail, "报错"], [st.kind.tool2, "几条都一样"]] as [any, string][]) {
+      text(frame, lx, y, "▆", style)
+      lx = put2(frame, lx + 1, y, what, st.muted) + 3
+    }
+    y += 2
+  }
+  if ((v.at ?? []).length) {
+    put(frame, R.x, y++, v.at_title, R.columns, st.bold)
+    for (const [label, what] of v.at as [string, string][]) {
+      if (y >= R.y + R.rows - 2) break
+      const lx = put2(frame, R.x, y, label, st.muted)
+      put(frame, lx + 2, y++, what, R.x + R.columns - lx - 2, undefined)
+    }
+    y++
+  }
+  if (y < R.y + R.rows) put(frame, R.x, y, `${keys.open ?? "Enter"} ${v.open}`, R.columns, st.bold)
 }
 
 function group(frame: Frame, r: Rect, vm: Json, st: Styles) {
