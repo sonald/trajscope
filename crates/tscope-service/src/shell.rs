@@ -795,6 +795,10 @@ impl Shell {
                 }
                 true
             }
+            "delete" | "a" if self.index_job.is_some() => {
+                self.notice = Some("索引正在建，建完再改来源".into());
+                true
+            }
             "delete" => {
                 let at = page.row(self.cursor).strip_prefix("source:").and_then(|i| i.parse::<usize>().ok());
                 let Some(line) = at.and_then(|i| page.sources.get(i)) else { return true };
@@ -1287,7 +1291,13 @@ impl Shell {
             });
             got = true;
         }
-        if self.index_job.as_ref().is_some_and(|j| !j.state().finished) {
+        // 重建索引 running: drawn as it goes; when done, 来源 lists what it found.
+        if let Some(j) = &self.index_job {
+            let st = j.state();
+            if st.finished {
+                self.set_sources = st.sources;
+                self.index_job = None;
+            }
             got = true;
         }
         while let Ok(d) = self.tql_rx.try_recv() {

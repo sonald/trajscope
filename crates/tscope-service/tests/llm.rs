@@ -422,6 +422,18 @@ fn settings_page_sections_places_font_and_folders() {
     let page = sh.settings_page();
     assert_eq!(page.sources.len(), 4, "{:?}", sh.vm()["notice"]);
     assert!(page.sources[3].added && page.sources[3].name == "我加的目录");
+    // 重建索引: every folder read again; 来源 keeps all four when it is done.
+    sh.key("ctrl+r");
+    let start = std::time::Instant::now();
+    while sh.busy() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(20), "the index was not rebuilt");
+        sh.poll();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    sh.poll();
+    let page = sh.settings_page();
+    assert_eq!(page.sources.len(), 4);
+    assert_eq!(page.sources[3].count, "1 个会话");
     sh.key("1");
     sh.key("delete");
     assert!(

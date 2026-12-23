@@ -476,6 +476,11 @@ fn the_settings_page_on_the_keyboard(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(tscope_service::theme::font_size(Some(&config)), Some(17));
     assert_eq!(app.read_with(cx, |v, _| v.settings_data().look.font_size), 17);
+    // 重建索引 (Ctrl+R): every folder read again; all four are still listed.
+    cx.simulate_keystrokes("ctrl-r");
+    assert_eq!(app.read_with(cx, |v, _| v.notice.clone()), None);
+    wait_job(&app, cx);
+    assert_eq!(app.read_with(cx, |v, _| v.settings_data().sources.len()), 4);
     // Delete: not on a folder looked in by default; on yours, a second press removes it.
     cx.simulate_keystrokes("1 delete");
     assert!(notice(cx).contains("默认"), "{}", notice(cx));

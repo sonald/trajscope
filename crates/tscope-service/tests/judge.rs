@@ -218,6 +218,11 @@ fn a_judge_column_from_trial_to_all() {
     assert!(stub.n() - before <= 5 && stub.n() - before >= 1);
     // Every request had the question; none carried the key in its body.
     assert!(stub.sent.lock().unwrap().iter().all(|b| b.contains("改动测试文件") && !b.contains("sk-secret-k")));
+    // v4 6a: each answer that came back is written down under 判定列 (kept ones are not).
+    let m = tscope_service::spend::month(&data, judge::now(), 0);
+    assert_eq!(m.lines[2].name, "判定列");
+    assert!((11..=16).contains(&m.lines[2].count), "{m:?}");
+    assert_eq!(m.lines.iter().map(|l| l.count).sum::<usize>(), m.lines[2].count);
 
     // In queries: 是 for the 7 that edit tests, 没判定 left out.
     let store = tscope_service::index::open_store_reader(&data).unwrap();
