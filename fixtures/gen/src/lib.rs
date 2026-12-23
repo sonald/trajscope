@@ -740,6 +740,84 @@ pub fn changes() -> Vec<Fixture> {
     ]
 }
 
+/// The session in the design/v4 mocks (design/gen/v4/data.py), for the session strip: four
+/// turns over an hour, a round per look-edit-check, three checks that fail, a subagent, 35
+/// minutes away, then a correction. Not in `all`: the strip's tests and screenshots only.
+pub fn strip() -> Vec<Fixture> {
+    let id = "0b0e0000-0000-4000-8000-000000000020";
+    let mut s = Session::new(id, "/work/shop-api", START);
+    s.title("把配置加载改成分层的").prompt("看一下 config 模块现在是怎么加载配置的");
+    s.thinking(0).advance(20_000).text("先看看 config 模块。");
+    s.read("src/config/mod.rs", 120).advance(15_000).read("src/main.rs", 60).grep("Config::load", 4);
+    s.advance(40_000).text("现在是一次性读 config.toml 再整体覆盖。");
+    s.advance(60_000);
+    s.prompt("把配置加载改成分层的：默认值 < 配置文件 < 环境变量。测试要全过。");
+    // (files read, files edited, the test run: passed and failed, or a build that fails)
+    type Round = (usize, usize, Option<(usize, usize)>);
+    let rounds: [Round; 8] = [
+        (2, 1, Some((13, 1))),
+        (1, 1, Some((12, 2))),
+        (1, 2, None),
+        (2, 1, Some((14, 0))),
+        (1, 1, Some((14, 0))),
+        (2, 1, Some((14, 0))),
+        (1, 1, Some((14, 0))),
+        (1, 1, Some((14, 0))),
+    ];
+    for (i, (reads, edits, test)) in rounds.into_iter().enumerate() {
+        s.advance(20_000).text(&format!("第 {} 轮。", i + 1));
+        for r in 0..reads {
+            s.read(&format!("src/config/layer{r}.rs"), 80);
+        }
+        s.advance(15_000);
+        for e in 0..edits {
+            s.edit(&format!("src/config/layers{e}.rs"), 10 + i, 3);
+        }
+        s.advance(10_000);
+        // The test run takes a while: a tool's share of the round.
+        let id = s.call("Bash", json!({"command": "cargo test -p config", "description": "Run tests"}));
+        s.advance(35_000 + 5_000 * i as i64);
+        let (out, exit) = match test {
+            Some((passed, failed)) => (
+                format!(
+                    "running {n} tests\ntest result: {st}. {passed} passed; {failed} failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s\n",
+                    n = passed + failed,
+                    st = if failed == 0 { "ok" } else { "FAILED" }
+                ),
+                if failed == 0 { 0 } else { 101 },
+            ),
+            // A build that does not compile: a check that did not pass.
+            None => (
+                "error[E0308]: mismatched types\nerror: could not compile `shop-config` due to 1 previous error\n"
+                    .to_string(),
+                101,
+            ),
+        };
+        let content = if exit == 0 { out.clone() } else { format!("Exit code {exit}\n{out}") };
+        s.result(
+            &id,
+            &content,
+            exit != 0,
+            json!({"stdout": out, "stderr": "", "interrupted": false, "isImage": false}),
+        );
+    }
+    s.text("全部通过。");
+    // Away for 35 minutes, then a correction.
+    s.advance(35 * 60_000);
+    s.prompt("不对，环境变量前缀是 SHOP_，不是 APP_");
+    s.advance(15_000).agent("Find env var reads", "b7c1d2e3", "6 places read APP_ variables.");
+    s.advance(20_000).edit("src/config/env.rs", 6, 6).edit("src/main.rs", 2, 2);
+    s.advance(10_000).cargo_test(14, 0);
+    s.text("前缀改好了，测试通过。");
+    s.advance(90_000);
+    s.prompt("README 里的配置说明也更新一下");
+    s.advance(60_000).read("README.md", 80);
+    s.advance(90_000).edit("README.md", 14, 3);
+    s.advance(30_000).text("README 已更新。");
+    s.cost(1.84);
+    vec![Fixture { path: "strip.jsonl".into(), body: s.finish() }]
+}
+
 pub fn all(seed: u64) -> Vec<Fixture> {
     let mut v = basic();
     v.extend(rounds());

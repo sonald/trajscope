@@ -69,8 +69,9 @@ pub struct TimeShare {
 
 static COMMIT_HASH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[[^\]\n]*?\b([0-9a-f]{7,40})\]").unwrap());
 
-/// A gap before your message longer than this is time away (03 §5.5).
-pub const AWAY_AFTER: i64 = 15 * 60_000;
+/// A gap before your message longer than this is time away (03 §5.5; 5 minutes since design/v4,
+/// the same cut as the session strip).
+pub const AWAY_AFTER: i64 = 5 * 60_000;
 
 /// A step that committed: its command runs `git commit` and the whole command succeeded.
 /// Some(hash) when git's "[main 1a2b3c4] …" line is in the output (not with `-q`), else

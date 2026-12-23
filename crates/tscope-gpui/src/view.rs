@@ -43,6 +43,8 @@ pub struct ReaderView {
     /// The 改动 page, read back from the files: kept while the same session (and the same
     /// number of events) is shown.
     changes: Option<(String, usize, Rc<tscope_service::changes::Changes>)>,
+    /// The session strip, by (file, events, subagent depth) it was built from.
+    strip: Option<(String, usize, usize, Rc<tscope_service::strip::Strip>)>,
     /// A dataset sample's card (05 M3-5).
     card: Option<tscope_service::sample::Card>,
     outline: Rc<Vec<OutlineItem>>,
@@ -235,6 +237,7 @@ impl ReaderView {
             overview: None,
             flags: Rc::new(Vec::new()),
             changes: None,
+            strip: None,
             card: None,
             outline: Rc::new(Vec::new()),
             copy_items: Vec::new(),
@@ -610,6 +613,10 @@ impl ReaderView {
             self.flags = Rc::new(tscope_service::flags::flags(&self.nav.model, &self.nav.traj));
         }
         self.card = self.nav.card();
+        let key = (self.nav.traj.path.clone(), self.nav.traj.events.len(), self.nav.depth());
+        if self.strip.as_ref().is_none_or(|(p, n, d, _)| (p, *n, *d) != (&key.0, key.1, key.2)) {
+            self.strip = Some((key.0, key.1, key.2, Rc::new(crate::strip::build(&self.nav))));
+        }
         if self.nav.page == Page::Changes {
             let key = (self.nav.traj.path.clone(), self.nav.traj.events.len());
             if self.changes.as_ref().is_none_or(|(p, n, _)| (p, *n) != (&key.0, key.1)) {
@@ -834,6 +841,46 @@ impl ReaderView {
                     .child(tab("改动", Page::Changes))
                     .child(tab("原文", Page::Raw)),
             )
+    }
+
+    /// The session strip under the title bar (design/v4): every page has it.
+    fn strip_row(&self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let strip = self.strip.as_ref()?.3.clone();
+        if strip.turns.is_empty() {
+            return None;
+        }
+        let width = crate::strip::track_width(window.viewport_size().width.as_f32());
+        let layout = Rc::new(strip.layout(width, self.nav.model.tz_offset_min));
+        let playhead = self.nav.replay_moment(1.0).map(|m| layout.x(m.at));
+        let view = crate::strip::StripView {
+            layout: layout.clone(),
+            // The 概览 is the whole session: no turn in ink there.
+            focus: self.nav.current().map(|t| t.index).filter(|_| self.nav.page != Page::Overview),
+            dim_others: self.nav.page == Page::Convo,
+            live: self.live,
+            playhead,
+            marks: Vec::new(),
+            sweep_id: Some(format!("sweep-{}-{}", self.nav.traj.path, self.nav.depth()).into()),
+        };
+        Some(
+            div()
+                .id("strip-row")
+                .flex_none()
+                .pt(px(10.))
+                .pb(px(4.))
+                .border_b_1()
+                .border_color(p.line)
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        if let Some(seq) = crate::strip::hit(&layout, ev.position.x.as_f32()) {
+                            this.open_at(seq, cx);
+                        }
+                    }),
+                )
+                .child(view.render(p, self.theme.small)),
+        )
     }
 
     /// "● 正在写入", and while not following, how to catch up.
@@ -2159,6 +2206,7 @@ impl Render for ReaderView {
         .line_height(relative(1.6))
         .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(p.sel))
         .child(self.top_bar(p, cx))
+        .children(self.strip_row(p, window, cx))
         .children(self.note_band(p))
         .children(self.nav.marked.clone().filter(|_| self.notice.is_none()).map(|m| {
             div()

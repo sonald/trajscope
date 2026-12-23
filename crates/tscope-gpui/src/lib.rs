@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod drop;
+pub mod strip;
 pub mod theme;
 pub mod view;
 

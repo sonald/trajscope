@@ -37,6 +37,7 @@ pub mod similar;
 pub mod sniff;
 pub mod sources;
 pub mod stats;
+pub mod strip;
 pub mod tasks;
 pub mod theme;
 pub mod tql_ask;

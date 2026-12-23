@@ -8,6 +8,7 @@ fn main() -> std::io::Result<()> {
     let mut out = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../claude_code"));
     let mut long_turn: Option<usize> = None;
     let mut big: Option<usize> = None;
+    let mut strip = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -16,9 +17,13 @@ fn main() -> std::io::Result<()> {
             // Only write long-turn.jsonl: one turn with N calls (for benchmarks).
             "--long-turn" => long_turn = args.next().and_then(|s| s.parse().ok()),
             // Index segments for benchmarks: N trajectories (default a million), about ten steps each.
+            // Only write strip.jsonl: the session in the design/v4 mocks.
+            "--strip" => strip = true,
             "--big" => big = Some(args.next().and_then(|s| s.parse().ok()).unwrap_or(1_000_000)),
             _ => {
-                eprintln!("usage: fixtures-gen [--seed N] [--out DIR] [--long-turn STEPS] [--big TRAJECTORIES]");
+                eprintln!(
+                    "usage: fixtures-gen [--seed N] [--out DIR] [--long-turn STEPS] [--big TRAJECTORIES] [--strip]"
+                );
                 std::process::exit(2);
             }
         }
@@ -31,6 +36,10 @@ fn main() -> std::io::Result<()> {
         }
         let hex: String = sha2::Digest::finalize(all).iter().map(|b| format!("{b:02x}")).collect();
         println!("{} files, sha256 of all {hex}", files.len());
+        return Ok(());
+    }
+    if strip {
+        print!("{}", fixtures_gen::write_all(&out, &fixtures_gen::strip())?);
         return Ok(());
     }
     if let Some(steps) = long_turn {

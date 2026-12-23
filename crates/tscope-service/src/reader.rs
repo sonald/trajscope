@@ -73,6 +73,20 @@ pub struct TurnVm {
     pub tags: Vec<String>,
     pub flat: bool,
     pub blocks: Vec<Block>,
+    /// Every tool call of the turn, in order, with its round (03 §5.1; bookkeeping goes with
+    /// the call before it): what the session strip draws (design/v4).
+    #[serde(skip)]
+    pub calls: Vec<CallMark>,
+}
+
+/// A tool call as the session strip sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallMark {
+    pub seq: u32,
+    pub round: usize,
+    /// A test or check that did not pass (red on the strip).
+    pub check_failed: bool,
+    pub subagent: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -822,6 +836,18 @@ fn build_turn<'a>(
         }
     }
 
+    let mut marks: Vec<CallMark> = Vec::with_capacity(calls.len());
+    for c in &calls {
+        let round = place.get(&c.seq).map(|p| p.1).or_else(|| marks.last().map(|m| m.round)).unwrap_or(0);
+        let failed = steps.get(&c.seq).is_some_and(|v| v.status == StepStatus::Failed);
+        marks.push(CallMark {
+            seq: c.seq,
+            round,
+            check_failed: matches!(c.base, Base::Verify(_)) && failed,
+            subagent: c.activity == Activity::Subagent,
+        });
+    }
+
     let blocks = if flat {
         flat_blocks(&turn.items, &mut steps, rules)
     } else {
@@ -869,6 +895,7 @@ fn build_turn<'a>(
         tags,
         flat,
         blocks,
+        calls: marks,
     }
 }
 
