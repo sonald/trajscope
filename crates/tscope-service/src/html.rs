@@ -286,7 +286,7 @@ fn block(w: &mut W, b: &Block, turn: usize) {
             let x = w.text(text, &at);
             let _ = writeln!(w.s, "<div class=\"text{}\">{x}</div>", if *last { " last" } else { "" });
         }
-        Block::Thinking { seq, chars } => {
+        Block::Thinking { seq, chars, .. } => {
             let text = match w.t.event(*seq).map(|e| &e.kind) {
                 Some(EventKind::Thinking { text, .. }) => text.clone(),
                 _ => String::new(),

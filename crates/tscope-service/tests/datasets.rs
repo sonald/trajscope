@@ -621,7 +621,8 @@ fn the_task_page_and_its_preview() {
     // An empty tab says so.
     let (none, _) = page(&data, "flag", Verdict::NotEvaluated, None, 0, 0).unwrap();
     assert!(none.rows.is_empty());
-    assert_eq!(none.empty, "未评测的题一道也没有");
+    assert_eq!(none.empty, "“未评测”里没有题");
+    assert!(none.empty_why.ends_with("道题都至少有一条评测过的采样"), "{}", none.empty_why);
 
     let v = preview(&data, "flag", "aa__flag", r.n).unwrap();
     assert_eq!(v.head, "第 2 题 · 3 条采样，通过 1 条，1 条未评测");

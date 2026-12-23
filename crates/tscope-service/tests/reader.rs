@@ -241,7 +241,7 @@ fn broken_and_unfinished_lines_are_kept_and_counted() {
     assert!(t.counts.conserved());
     assert_eq!(t.counts.broken, 2);
     let text = dump(&model(&t, &ReaderOpts::default()), DumpOpts::default());
-    assert!(text.contains("这一行不是有效的 JSON"));
+    assert!(text.contains("行不是有效的 JSON，跳过了"), "{text}");
     assert!(text.contains("最后一行还没写完"));
 }
 

@@ -368,34 +368,14 @@ impl ReaderView {
         )
     }
 
-    /// 模型写的摘要 on the 概览: kept summaries, or how to ask for them.
+    /// 模型写的摘要 on the 概览: the claims no turn holds (the rest are under their turn in 每个回合做了
+    /// 什么, and how to ask for them is on that heading).
     pub(super) fn summaries_section(&self, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
         if !self.nav.llm_ready() {
             return None;
         }
         let label = div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(p.faint);
-        let Some((model, claims)) = self.nav.summaries_vm() else {
-            return Some(
-                div().flex().flex_col().gap(px(6.)).child(label.child("模型写的摘要")).child(
-                    div()
-                        .id("ask-summaries")
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .min_h(px(48.))
-                        .border_b_1()
-                        .border_color(p.line)
-                        .cursor_pointer()
-                        .hover(|s| s.bg(p.sel))
-                        .text_color(p.muted)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.press("s", cx);
-                        }))
-                        .child(kbd("s", p))
-                        .child("让模型写回合摘要（先给你看发什么、多少钱）"),
-                ),
-            );
-        };
+        let (model, claims) = self.nav.summaries_vm().filter(|(_, c)| !c.is_empty())?;
         Some(div().flex().flex_col().gap(px(6.)).child(label.child("模型写的摘要")).child(self.model_block(
             format!("模型写的 · {model}"),
             &claims,

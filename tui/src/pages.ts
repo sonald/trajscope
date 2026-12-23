@@ -2198,7 +2198,16 @@ function tasks(frame: Frame, r: Rect, vm: Json, st: Styles) {
   for (let c = L.x; c < L.x + LW; c++) text(frame, c, y, "─", st.kind.track)
   y++
   const rows: Json[] = p.rows ?? []
-  if (!rows.length) put(frame, L.x, y + 1, p.empty, LW, st.muted)
+  if (!rows.length) {
+    // In the middle: which tab is empty, why, and where to go (design/v4 b3-states).
+    const mid = (s: string, at: number, style?: any) => {
+      const w = Math.min(widthOf(s), LW)
+      put(frame, L.x + Math.max(0, Math.floor((LW - w) / 2)), at, s, w, style)
+    }
+    mid(p.empty, y + 3, st.bold)
+    if (p.empty_why) mid(p.empty_why, y + 4, st.muted)
+    mid(`${keys.tab ?? "Tab"} 换一类`, y + (p.empty_why ? 6 : 5), st.muted)
+  }
   const room = Math.max(1, Math.floor((r.y + r.rows - y) / 3))
   const top = Math.max(0, Math.min(vm.cursor - room + 2, rows.length - room))
   const longest = Math.max(0, ...rows.flatMap((t) => (t.bars as Json[]).map((b) => b.steps)))
@@ -2748,7 +2757,8 @@ function review(frame: Frame, r: Rect, vm: Json, st: Styles, ui: Ui) {
   if (PW) {
     for (let yy = r.y; yy < r.y + r.rows; yy++) text(frame, L.x + L.columns + 1, yy, "│", st.kind.track)
     const pr: Rect = { x: L.x + L.columns + 3, y: r.y, columns: PW, rows: r.rows - 1 }
-    if (p.preview || p.rows?.length) preview(frame, pr, { preview: p.preview, list: { total: p.empty ? 0 : p.rows.length } }, k, st, ui)
+    // Seen through, nothing is selected: no preview and no keys for one.
+    if (!p.empty && (p.preview || p.rows?.length)) preview(frame, pr, { preview: p.preview, list: { total: p.rows.length } }, k, st, ui)
   }
 }
 
@@ -3480,12 +3490,26 @@ function rowsCol(frame: Frame, r: Rect, ui: Ui, st: Styles) {
         piece(row.title, base)
         if (row.fact) piece(row.fact, row.failed ? st.bad : (base ?? st.muted))
         break
+      case "note":
+      case "thinking": {
+        // Not the body (design/v4 b3-states): a small tag, the line; Enter's target on the right.
+        if (row.tag) {
+          const chip = st.panel ? ` ${row.tag} ` : `[${row.tag}]`
+          const cw = widthOf(chip)
+          put(frame, x, y, chip, cw, row.failed ? (st.panelBad ?? st.bad) : (st.panel ?? st.muted))
+          x += cw + 2
+        }
+        piece(String(row.title ?? "").split("\n")[0], base)
+        break
+      }
       default:
         piece(String(row.title ?? "").split("\n")[0], base ?? st.muted)
     }
     if (marks.length) chips(frame, x, y, marks, chipsW, st)
     if (row.track && trackW) track(frame, trackX, y, trackW, row, st, on || row.selected)
-    right(frame, r.x + r.columns - rightW, y, row.right ?? "", rightW, base ?? st.muted)
+    // A row with no track (a note's "在原文里看 ▸", 离开's clock times) may use the track's room.
+    const rw = row.track || !row.right ? rightW : Math.max(rightW, Math.min(widthOf(row.right), rightW + trackW))
+    right(frame, r.x + r.columns - rw, y, row.right ?? "", rw, base ?? st.muted)
     y++
   }
   // Fetch as many rows as there are lines: each takes at least one.
@@ -3798,9 +3822,14 @@ function overview(frame: Frame, r: Rect, o: Json, st: Styles, flags: Json[], p: 
   const rightW = r.columns >= 150 ? Math.floor(r.columns * 0.34) : 0
   const L: Rect = { x: r.x, y: top, columns: r.columns - (rightW ? rightW + 5 : 0), rows: end - top }
   let y = top
-  // 每个回合做了什么.
-  put(frame, L.x, y++, "每个回合做了什么", L.columns, st.muted)
-  y++
+  // 每个回合做了什么; with the model on, its summaries go under their turns.
+  put(frame, L.x, y, "每个回合做了什么", L.columns, st.muted)
+  if (p.llm) {
+    const note = "回合摘要放在这一行下面；没生成的不占地方"
+    put(frame, L.x + 18, y, note, L.columns - 36, st.muted)
+    right(frame, L.x, y, "让模型写摘要 s", L.columns, st.muted)
+  }
+  y += 2
   const sizeW = 16
   const trackW = Math.max(10, Math.min(48, Math.floor(L.columns * 0.34)))
   const titleW = L.columns - trackW - sizeW - 7
@@ -3824,6 +3853,12 @@ function overview(frame: Frame, r: Rect, o: Json, st: Styles, flags: Json[], p: 
       x += widthOf(t.tag) + 2
     }
     put(frame, x, y + 1, t.outcome, titleW - (x - L.x - 4), st.muted)
+    if (t.summary && y + 3 < end - 3) {
+      // Two lines at most; the step numbers go with the last.
+      put(frame, L.x + 4, y + 2, "模型写的 ·", 10, st.muted)
+      const lines = wrap(`${t.summary.text}${t.summary.cites}`, L.columns - 15).slice(0, y + 4 < end - 3 ? 2 : 1)
+      for (const line of lines) put(frame, L.x + 15, y++ + 2, line, L.columns - 15, undefined)
+    }
     y += 3
   }
   // 改了哪些文件.
@@ -3886,9 +3921,6 @@ function overview(frame: Frame, r: Rect, o: Json, st: Styles, flags: Json[], p: 
       put(frame, R.x, y, c.text, R.columns - 12, undefined)
       right(frame, R.x, y++, cites(c), R.columns, c.cites?.length ? st.accent : st.muted)
     }
-    y++
-  } else if (p.llm && y + 3 < end) {
-    put(frame, R.x, y++, "s 让模型写回合摘要（先给你看发什么、多少钱）", R.columns, st.muted)
     y++
   }
   // In the strip's order: the model, the tools, then waiting and away.

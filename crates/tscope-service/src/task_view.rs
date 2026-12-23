@@ -80,8 +80,10 @@ pub struct Page {
     /// The judge columns run on all its samples (only they have a column).
     pub judges: Vec<String>,
     pub rows: Vec<Row>,
-    /// What the table says when the tab has no task: "全对的题一道也没有".
+    /// What the table says when the tab has no task: "“全对”里没有题", and why under it
+    /// ("117 道题都至少有一条评测过的采样"; design/v4 b3-states 空的时候).
     pub empty: String,
+    pub empty_why: String,
 }
 
 impl Page {
@@ -360,9 +362,23 @@ pub fn page_of(
         passed_head: if rewards { "平均奖励".into() } else { "通过".into() },
         judges: run.iter().map(|c| c.0.clone()).collect(),
         rows,
-        empty: format!("{}的题一道也没有", tab.text()),
+        empty: format!("“{}”里没有题", tab.text()),
+        empty_why: empty_why(tab, tasks.len()),
     };
     Ok((page, table))
+}
+
+/// Why a tab has no task, out of `n` tasks.
+fn empty_why(tab: Verdict, n: usize) -> String {
+    match tab {
+        _ if n == 0 => "这个数据集里还没有题".into(),
+        Verdict::All => String::new(),
+        Verdict::NotEvaluated => format!("{} 道题都至少有一条评测过的采样", crate::reader::group_digits(n as u64)),
+        Verdict::Mixed => format!("{} 道题里没有一道的采样有对有错", crate::reader::group_digits(n as u64)),
+        Verdict::AllPassed => format!("{} 道题里没有一道的采样全都通过", crate::reader::group_digits(n as u64)),
+        Verdict::AllFailed => format!("{} 道题里没有一道的采样全都没通过", crate::reader::group_digits(n as u64)),
+        Verdict::Infra => "没有因为环境出问题而没评分的题".into(),
+    }
 }
 
 /// The task table of `name` under `tab`, from the index at `data` (read-only).

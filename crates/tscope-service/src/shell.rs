@@ -2872,6 +2872,16 @@ fn reader_vm(r: &ReaderNav) -> Value {
                 .collect();
             v["tracks"] = Value::Object(tracks);
             v["source"] = crate::overview::SOURCE_NOTE.into();
+            // 模型写的 under its turn.
+            let sums = r.turn_summaries();
+            if let Some(turns) = v["turns"].as_array_mut() {
+                for t in turns {
+                    let n = t["turn"].as_u64().unwrap_or(0) as usize;
+                    if let Some(x) = sums.iter().find(|x| x.turn == n) {
+                        t["summary"] = json!({"text": x.text, "cites": x.cites});
+                    }
+                }
+            }
             v
         }
         Page::Changes => changes_vm(r),

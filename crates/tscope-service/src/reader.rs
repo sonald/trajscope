@@ -103,6 +103,8 @@ pub enum Block {
     Thinking {
         seq: u32,
         chars: usize,
+        /// Its first words, for the conversation's 思考 row.
+        head: String,
     },
     Note {
         seq: u32,
@@ -348,14 +350,16 @@ fn split<'a>(t: &'a Trajectory, rules: &Rules, subagent: bool) -> Vec<RawTurn<'a
             EventKind::AgentText { text } => {
                 cur.items.push(Item::Other(Block::Text { seq: e.seq, text: text.clone(), last: false }))
             }
-            EventKind::Thinking { text, .. } => {
-                cur.items.push(Item::Other(Block::Thinking { seq: e.seq, chars: text.chars().count() }))
-            }
+            EventKind::Thinking { text, .. } => cur.items.push(Item::Other(Block::Thinking {
+                seq: e.seq,
+                chars: text.chars().count(),
+                head: first_line(text, 48),
+            })),
             EventKind::Interrupt => {
                 cur.items.push(Item::Other(Block::Note {
                     seq: e.seq,
                     kind: NoteKind::Interrupt,
-                    text: "你中断了".into(),
+                    text: if n > 0 { format!("你中断了，模型停在第 {n} 步") } else { "你中断了".into() },
                 }));
                 last_was_interrupt = true;
                 continue;
@@ -391,7 +395,7 @@ fn split<'a>(t: &'a Trajectory, rules: &Rules, subagent: bool) -> Vec<RawTurn<'a
             EventKind::LocalCommand { text } => cur.items.push(Item::Other(Block::Note {
                 seq: e.seq,
                 kind: NoteKind::LocalCommand,
-                text: first_line(text, 120),
+                text: command_text(text),
             })),
             EventKind::Unknown { record_type } => cur.items.push(Item::Other(Block::Note {
                 seq: e.seq,
@@ -402,8 +406,12 @@ fn split<'a>(t: &'a Trajectory, rules: &Rules, subagent: bool) -> Vec<RawTurn<'a
                 seq: e.seq,
                 kind: NoteKind::Broken,
                 text: match reason {
-                    tscope_model::BrokenReason::InvalidJson => "这一行不是有效的 JSON".into(),
-                    tscope_model::BrokenReason::InvalidUtf8 => "这一行不是有效的 UTF-8".into(),
+                    tscope_model::BrokenReason::InvalidJson => {
+                        format!("第 {} 行不是有效的 JSON，跳过了", group_digits(e.span.line as u64))
+                    }
+                    tscope_model::BrokenReason::InvalidUtf8 => {
+                        format!("第 {} 行不是有效的 UTF-8，跳过了", group_digits(e.span.line as u64))
+                    }
                     tscope_model::BrokenReason::Unfinished => "最后一行还没写完".into(),
                 },
             })),
@@ -1414,6 +1422,44 @@ pub fn headline(prompt: &str) -> String {
     first_line(prompt, 200)
 }
 
+/// A slash command or a command's output as Claude Code wrapped it, in plain words:
+/// `<command-name>/model</command-name>…` is "/model 换了模型（会话中途）", other wrappers lose
+/// their tags.
+fn command_text(text: &str) -> String {
+    let inner = |tag: &str| {
+        let open = format!("<{tag}>");
+        let a = text.find(&open)? + open.len();
+        let b = text[a..].find(&format!("</{tag}>"))? + a;
+        Some(text[a..b].trim().to_string())
+    };
+    if let Some(name) = inner("command-name") {
+        let args = inner("command-args").unwrap_or_default();
+        let what = match name.as_str() {
+            "/model" => " 换了模型（会话中途）",
+            "/clear" => " 清空了上下文",
+            "/compact" => " 手动压缩上下文",
+            _ => "",
+        };
+        let args = if args.is_empty() { String::new() } else { format!(" {args}") };
+        return first_line(&format!("{name}{args}{what}"), 120);
+    }
+    let mut plain = String::new();
+    let mut in_tag = false;
+    for ch in text.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' if in_tag => {
+                in_tag = false;
+                plain.push(' ');
+            }
+            _ if !in_tag => plain.push(ch),
+            _ => {}
+        }
+    }
+    let plain = first_line(&plain, 120);
+    if plain.is_empty() { first_line(text, 120) } else { plain }
+}
+
 pub fn first_line(s: &str, max_chars: usize) -> String {
     let line = s.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
     match line.char_indices().nth(max_chars) {
@@ -1422,7 +1468,8 @@ pub fn first_line(s: &str, max_chars: usize) -> String {
     }
 }
 
-fn group_digits(n: u64) -> String {
+/// "1,240".
+pub(crate) fn group_digits(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, ch) in s.chars().enumerate() {

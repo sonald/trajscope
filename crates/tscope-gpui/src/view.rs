@@ -1605,6 +1605,8 @@ impl ReaderView {
 
         // Every turn: what you asked, what came of it, its rounds to one scale.
         let longest = strip.as_ref().and_then(|s| s.turns.iter().map(|t| t.b - t.a).max()).unwrap_or(1).max(1);
+        // 模型写的 goes under its turn (design/v4 b3-states); turns without one take no room.
+        let sums = self.nav.turn_summaries();
         let turn_rows: Vec<Stateful<Div>> = o
             .turns
             .iter()
@@ -1612,13 +1614,21 @@ impl ReaderView {
             .map(|(i, r)| {
                 let st = strip.as_ref().and_then(|s| s.turns.iter().find(|x| x.index == r.turn).cloned());
                 let seq = r.seq;
+                let sum = sums.iter().find(|x| x.turn == r.turn).map(|x| {
+                    div()
+                        .pl(px(40.))
+                        .pb(px(12.))
+                        .flex()
+                        .gap(px(8.))
+                        .text_size(px(13.5))
+                        .text_color(p.muted)
+                        .child(div().flex_none().text_color(p.faint).child("模型写的 ·"))
+                        .child(div().min_w_0().child(format!("{}{}", x.text, x.cites)))
+                });
                 div()
                     .id(("turn-row", i))
                     .flex()
-                    .items_center()
-                    .gap(px(18.))
-                    .min_h(px(84.))
-                    .py(px(10.))
+                    .flex_col()
                     .border_b_1()
                     .border_color(p.line)
                     .when_some(seq, |d, seq| {
@@ -1626,31 +1636,74 @@ impl ReaderView {
                             .hover(|s| s.bg(p.sel))
                             .on_click(cx.listener(move |this, _, _, cx| this.open_at(seq, cx)))
                     })
-                    .child(div().flex_none().w(px(22.)).text_color(p.muted).child(r.turn.to_string()))
                     .child(
                         div()
-                            .flex_none()
-                            .w(px(500.))
                             .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(div().truncate().text_size(px(16.)).child(r.title.clone()))
+                            .items_center()
+                            .gap(px(18.))
+                            .min_h(px(84.))
+                            .py(px(10.))
+                            .child(div().flex_none().w(px(22.)).text_color(p.muted).child(r.turn.to_string()))
                             .child(
+                                // Narrower when the panel on the right is open; the rest stays in place.
                                 div()
+                                    .flex_shrink(1.)
+                                    .min_w(px(160.))
+                                    .w(px(500.))
                                     .flex()
-                                    .text_size(px(13.))
-                                    .when(!r.tag.is_empty(), |d| d.child(div().text_color(p.fail).child(r.tag.clone())))
-                                    .child(div().text_color(p.muted).child(if r.tag.is_empty() {
-                                        r.outcome.clone()
-                                    } else {
-                                        format!("，{}", r.outcome)
-                                    })),
-                            ),
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(div().truncate().text_size(px(16.)).child(r.title.clone()))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .text_size(px(13.))
+                                            .when(!r.tag.is_empty(), |d| {
+                                                d.child(div().text_color(p.fail).child(r.tag.clone()))
+                                            })
+                                            .child(div().text_color(p.muted).child(if r.tag.is_empty() {
+                                                r.outcome.clone()
+                                            } else {
+                                                format!("，{}", r.outcome)
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().h(px(16.)).children(st.map(|st| mini_strip(st, longest, p))),
+                            )
+                            .child(right(r.size.clone()).flex_none().w(px(130.)).flex().justify_end()),
                     )
-                    .child(div().flex_1().min_w_0().h(px(16.)).children(st.map(|st| mini_strip(st, longest, p))))
-                    .child(right(r.size.clone()).w(px(130.)).flex().justify_end())
+                    .children(sum)
             })
             .collect();
+        // With the model on, how to ask for the summaries sits on the heading's right.
+        let llm = self.nav.llm_ready();
+        let turns_head = head(
+            "每个回合做了什么",
+            if llm {
+                "回合摘要放在这一行下面；没生成的不占地方".into()
+            } else {
+                "一段是一轮（看 → 改 → 验证），宽度是用时；蓝 = 模型，青 = 工具，红 = 没通过".into()
+            },
+        )
+        .when(llm, |d| {
+            d.child(div().flex_1()).child(
+                div()
+                    .id("ask-summaries")
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .cursor_pointer()
+                    .text_size(px(13.))
+                    .text_color(p.muted)
+                    .hover(|s| s.text_color(p.ink))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.press("s", cx);
+                    }))
+                    .child("让模型写摘要")
+                    .child(kbd("s", p)),
+            )
+        });
 
         // Files, two to a row: a bar of lines added (dark) and removed (light).
         let most = o.files.iter().map(|f| file_lines(&f.change)).map(|(a, r)| a + r).max().unwrap_or(1).max(1);
@@ -1711,10 +1764,7 @@ impl ReaderView {
                 div()
                     .flex()
                     .flex_col()
-                    .child(head(
-                        "每个回合做了什么",
-                        "一段是一轮（看 → 改 → 验证），宽度是用时；蓝 = 模型，青 = 工具，红 = 没通过".into(),
-                    ))
+                    .child(turns_head)
                     .when(turn_rows.is_empty(), |d| d.child(div().py(px(12.)).text_color(p.faint).child("没有回合")))
                     .children(turn_rows),
             )
@@ -2100,7 +2150,7 @@ fn row_element(
             .gap(px(6.))
             .child(div().text_size(px(t.small)).text_color(p.faint).child("回复"))
             .child(reply_body(&r.key, &r.title)),
-        RowKind::Thinking => base.py(px(6.)).text_size(px(13.5)).text_color(p.faint).child(r.title.clone()),
+        RowKind::Thinking => note_row(base, r, t, p),
         // 回头重来 (design/v4 B1 states): a card; its Enter shows the route that was left.
         RowKind::Note if r.tag == "分支" && r.title.starts_with("回头重来") => {
             let mut lines = r.title.lines();
@@ -2138,20 +2188,7 @@ fn row_element(
                     ),
             )
         }
-        RowKind::Note => base
-            .py(px(6.))
-            .flex()
-            .gap(px(10.))
-            .text_size(px(13.5))
-            .text_color(if r.failed { p.bad } else { p.faint })
-            .child(div().flex_none().child(r.tag.clone()))
-            // A route card (分支) says what was left; it wraps rather than being cut, up to
-            // three lines (a pi branch can quote a long first message).
-            .child(if r.tag == "分支" {
-                div().min_w_0().line_clamp(3).child(r.title.clone())
-            } else {
-                div().truncate().child(r.title.clone())
-            }),
+        RowKind::Note => note_row(base, r, t, p),
     }
     .when(r.hit, |d| {
         d.relative().child(
@@ -2166,6 +2203,50 @@ fn row_element(
         )
     })
     .id(("row", ix))
+}
+
+/// A row that is not the body (design/v4 b3-states, B1 欠的): a small tag, the line, as tall as
+/// what the model said; on the right what Enter opens.
+fn note_row(base: Div, r: &Row, t: &Theme, p: Palette) -> Div {
+    base.py(px(5.)).pr(px(24.)).child(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(14.))
+            .min_h(px(32.))
+            .px(px(8.))
+            .rounded(px(6.))
+            .when(r.focused, |d| d.bg(p.sel))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(52.))
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .bg(p.side)
+                    .text_size(px(13.))
+                    .text_color(if r.failed { p.bad } else { p.muted })
+                    .child(r.tag.clone()),
+            )
+            // A route (分支) says what was left; it wraps rather than being cut, up to three
+            // lines (a pi branch can quote a long first message).
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(14.5))
+                    .when(r.mono, |d| d.font_family(t.mono.clone()).text_size(px(14.)))
+                    .when(r.tag == "分支", |d| d.line_clamp(3))
+                    .when(r.tag != "分支", |d| d.truncate())
+                    .child(r.title.clone()),
+            )
+            .when(!r.right.is_empty(), |d| {
+                d.child(div().flex_none().text_size(px(13.)).text_color(p.faint).child(r.right.clone()))
+            }),
+    )
 }
 
 impl Focusable for ReaderView {

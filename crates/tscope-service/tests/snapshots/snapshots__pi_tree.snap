@@ -36,4 +36,4 @@ demo · pi · 模型 claude-sonnet-4-5 · 3 个回合 · 5 步 · $0.01 · UTC
   ▾ 运行测试 · 通过 · 1 步
       1  测试  cargo test dur  ✓ 通过 0.0s
   回复：All four duration tests pass
-  ‖ 你中断了
+  ‖ 你中断了，模型停在第 1 步

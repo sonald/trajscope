@@ -179,6 +179,15 @@ pub enum RowKind {
     Reads,
 }
 
+/// 模型写的 under one turn on the 概览.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TurnSummary {
+    pub turn: usize,
+    pub text: String,
+    /// "（第 2、5 步）", or empty.
+    pub cites: String,
+}
+
 /// One line of the conversation pane, ready to draw.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Row {
@@ -1055,7 +1064,9 @@ impl ReaderNav {
         self.selected_step()
             .map(|s| s.seq)
             .or_else(|| self.focused_step().map(|s| s.seq))
-            .or_else(|| self.focused_row().filter(|r| r.kind == RowKind::Note).and_then(|r| r.seq))
+            .or_else(|| {
+                self.focused_row().filter(|r| matches!(r.kind, RowKind::Note | RowKind::Thinking)).and_then(|r| r.seq)
+            })
             .or_else(|| self.current().and_then(|t| t.prompt_seq))
     }
 
@@ -1609,7 +1620,16 @@ impl ReaderNav {
         if d.ask == AskKind::Summaries
             && let Ok(Some(a)) = &d.result
         {
+            // On 概览 the answer goes under its turns (design/v4 b3-states), not in the panel too;
+            // elsewhere, or with nothing in it, it stays in the panel, to be seen.
             self.summaries = Some(a.clone());
+            if self.page == Page::Overview
+                && !a.claims.is_empty()
+                && self.ask.as_ref().is_some_and(|p| p.kind == AskKind::Summaries)
+            {
+                self.ask = None;
+                return;
+            }
         }
         if let Some(p) = &mut self.ask {
             match d.result {
@@ -1807,13 +1827,71 @@ impl ReaderNav {
         })
     }
 
-    /// The turn summaries for the 概览, when there are any: the model that wrote them, and the claims.
+    /// The turn summaries for the 概览, when there are any: the model that wrote them, and the
+    /// claims no turn holds (the others go under their turn, [`Self::turn_summaries`]).
     pub fn summaries_vm(&self) -> Option<(String, Vec<crate::ask::ClaimVm>)> {
         if self.depth() > 0 {
             return None;
         }
         let a = self.summaries.as_ref()?;
-        Some((a.model.clone(), self.claims_vm(a)))
+        let loose: Vec<crate::ask::ClaimVm> =
+            a.claims.iter().filter(|c| self.claim_turn(c).is_none()).map(|c| self.claim_vm(c)).collect();
+        Some((a.model.clone(), loose))
+    }
+
+    /// 模型写的 under each turn of 每个回合做了什么 (design/v4 b3-states, B1 欠的): a claim goes to
+    /// the turn its first cited step is in; "（第 2、5 步）" are its steps there. Turns without
+    /// one are not listed.
+    pub fn turn_summaries(&self) -> Vec<TurnSummary> {
+        let Some(a) = self.summaries.as_ref().filter(|_| self.depth() == 0) else { return Vec::new() };
+        // Per turn: its claims in order, and the steps they cite, together (design/v4 b3-states).
+        let mut out: Vec<(TurnSummary, Vec<usize>)> = Vec::new();
+        for c in &a.claims {
+            let Some(t) = self.claim_turn(c) else { continue };
+            let steps: HashMap<u32, usize> = crate::reader::steps_in(t).into_iter().map(|s| (s.seq, s.n)).collect();
+            let ns = c.seqs.iter().filter_map(|&q| {
+                let q = match self.traj.event(q).map(|e| &e.kind) {
+                    Some(tscope_model::EventKind::ToolResult { call_seq }) => *call_seq,
+                    _ => q,
+                };
+                steps.get(&q).copied()
+            });
+            let text = c.text.trim().trim_end_matches('。');
+            match out.iter_mut().find(|x| x.0.turn == t.index) {
+                Some((x, all)) => {
+                    x.text = format!("{}；{text}", x.text);
+                    all.extend(ns);
+                }
+                None => {
+                    out.push((TurnSummary { turn: t.index, text: text.into(), cites: String::new() }, ns.collect()))
+                }
+            }
+        }
+        out.into_iter()
+            .map(|(mut x, mut ns)| {
+                x.text.push('。');
+                ns.sort_unstable();
+                ns.dedup();
+                if !ns.is_empty() {
+                    let ns: Vec<String> = ns.iter().map(|n| n.to_string()).collect();
+                    x.cites = format!("（第 {} 步）", ns.join("、"));
+                }
+                x
+            })
+            .collect()
+    }
+
+    /// The turn a claim's first citation is in.
+    fn claim_turn(&self, c: &tscope_analysis::llm::Claim) -> Option<&TurnVm> {
+        let first = *c.seqs.first()?;
+        self.model.turns.iter().rfind(|t| t.prompt_seq.is_some_and(|p| p <= first))
+    }
+
+    fn claim_vm(&self, c: &tscope_analysis::llm::Claim) -> crate::ask::ClaimVm {
+        crate::ask::ClaimVm {
+            text: c.text.clone(),
+            cites: c.seqs.iter().map(|&s| crate::ask::CiteVm { seq: s, label: self.cite_label(s) }).collect(),
+        }
     }
 
     /// Keep labels in `labels.db` of the index at `data` (05 M5-4). Without it the codebook
@@ -2138,13 +2216,14 @@ impl ReaderNav {
                 None => self.select_focused(),
             },
             RowKind::Reads => {
-                // 乙 merges reads; Enter opens the first one.
-                if let Some(n) = row.lead.split('–').next().and_then(|s| s.trim().parse().ok()) {
+                // 乙 merges reads (key `t3.n4-9`); Enter opens the first one.
+                let first = row.key.split(".n").nth(1).and_then(|r| r.split('-').next());
+                if let Some(n) = first.and_then(|s| s.trim().parse().ok()) {
                     let index = self.current().map_or(0, |t| t.index);
                     self.select(index, n);
                 }
             }
-            RowKind::Note if row.seq.is_some() => self.show_page(Page::Raw),
+            RowKind::Note | RowKind::Thinking if row.seq.is_some() => self.show_page(Page::Raw),
             RowKind::Note if row.tag == "分支" => {
                 if let Some(to) = self.current().and_then(|t| t.rewound_from) {
                     self.push();
@@ -2355,6 +2434,7 @@ impl ReaderNav {
         for b in &t.blocks {
             push_block(&mut out, t.index, b, 0, &self.hit_set);
         }
+        out.extend(self.quiet_after(t));
         if let Some(f) = &self.focus {
             for r in &mut out {
                 r.focused = r.focusable && &r.key == f;
@@ -2370,6 +2450,31 @@ impl ReaderNav {
         }
         self.add_tracks(t, &mut out);
         out
+    }
+
+    /// 离开: how long nothing happened between this turn's end and the next turn, when that is
+    /// longer than a wait for you counts ([`crate::overview::AWAY_AFTER`]).
+    fn quiet_after(&self, t: &TurnVm) -> Option<Row> {
+        let strip = self.strip();
+        if !strip.timed {
+            return None;
+        }
+        let pos = strip.turns.iter().position(|x| x.index == t.index)?;
+        let (a, b) = (strip.turns[pos].b, strip.turns.get(pos + 1)?.a);
+        if b - a <= crate::overview::AWAY_AFTER {
+            return None;
+        }
+        let tz = self.opts.tz_offset_min;
+        let mut r = row(
+            RowKind::Note,
+            0,
+            format!("t{}.quiet", t.index),
+            "",
+            format!("{}没有动静", crate::reader::duration_text(b - a)),
+        );
+        r.tag = "离开".into();
+        r.right = format!("{}–{}", crate::reader::clock(a, tz), crate::reader::clock(b, tz));
+        Some(r)
     }
 
     /// Each round's and step's place in the turn, and a round's time on its right.
@@ -2733,13 +2838,22 @@ fn push_block_rows(out: &mut Vec<Row>, turn: usize, b: &Block, depth: u8, hits: 
             let kind = if *last { RowKind::Reply } else { RowKind::Text };
             out.push(row(kind, depth, format!("t{turn}.x{seq}"), "", text.trim().to_string()));
         }
-        Block::Thinking { seq, chars } => {
-            let title = if *chars == 0 {
-                "思考 · 这段没有记录正文，Claude Code 只保存了签名".to_string()
+        // Rows that are not the body (design/v4 b3-states, B1 欠的): a small tag in front, a line,
+        // and on the right what Enter opens.
+        Block::Thinking { seq, chars, head } => {
+            let title = if *chars == 0 || head.is_empty() {
+                "这段没有记录正文，只保存了签名".to_string()
             } else {
-                format!("思考 · {chars} 字")
+                head.clone()
             };
-            out.push(row(RowKind::Thinking, depth, format!("t{turn}.x{seq}"), "", title));
+            let mut r = row(RowKind::Thinking, depth, format!("t{turn}.x{seq}"), "", title);
+            r.tag = "思考".into();
+            if *chars > 0 {
+                r.right = format!("{} 字 ▸", crate::reader::group_digits(*chars as u64));
+                r.focusable = true;
+                r.seq = Some(*seq);
+            }
+            out.push(r);
         }
         Block::Note { seq, kind, text } => {
             let mut r = row(RowKind::Note, depth, format!("t{turn}.x{seq}"), "", text.clone());
@@ -2755,15 +2869,19 @@ fn push_block_rows(out: &mut Vec<Row>, turn: usize, b: &Block, depth: u8, hits: 
                 NoteKind::Meta => "",
             }
             .to_string();
-            r.failed = matches!(kind, NoteKind::Broken);
+            r.failed = matches!(kind, NoteKind::Broken | NoteKind::Interrupt);
+            r.mono = matches!(kind, NoteKind::LocalCommand);
             // The 回头重来 card: Enter shows the route that was left.
             if matches!(kind, NoteKind::Branch) && text.starts_with("回头重来") {
                 r.focusable = true;
+                r.right = "看那条 ▸".into();
             }
-            // A record nothing recognises (01 RDR-9): Enter shows it as a tree, on the 原文 page.
-            if matches!(kind, NoteKind::Unknown) {
+            // A record nothing recognises (01 RDR-9), a broken line, a compaction: Enter shows
+            // the record on the 原文 page.
+            if matches!(kind, NoteKind::Unknown | NoteKind::Broken | NoteKind::Compaction) {
                 r.focusable = true;
                 r.seq = Some(*seq);
+                r.right = "在原文里看 ▸".into();
             }
             out.push(r);
         }
@@ -2775,10 +2893,11 @@ fn push_block_rows(out: &mut Vec<Row>, turn: usize, b: &Block, depth: u8, hits: 
                 RowKind::Reads,
                 depth,
                 format!("t{turn}.n{first}-{last}"),
-                &format!("{first}–{last}"),
-                title.clone(),
+                "",
+                title.trim_start_matches("读 ").to_string(),
             );
-            r.tag = "读".into();
+            r.tag = "读了".into();
+            r.right = format!("第 {first}–{last} 步 ▸");
             r.focusable = true;
             out.push(r);
         }

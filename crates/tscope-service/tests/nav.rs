@@ -670,3 +670,37 @@ fn notes_on_a_step_and_on_the_trajectory() {
     keys(&mut n, "M");
     assert_eq!(n.note.as_ref().unwrap().draft, long);
 }
+
+#[test]
+fn rows_other_than_the_text_have_a_tag_and_a_target() {
+    // design/v4 b3-states 对话页 · 正文以外的行: a small tag, the line, Enter's target on the right.
+    let f = fx(fixtures_gen::messy(), "messy.jsonl");
+    let mut n = nav(&f);
+    keys(&mut n, "v");
+    let rows = n.rows();
+    let reads = rows.iter().find(|r| r.kind == RowKind::Reads).expect("读了 row in the flat view");
+    assert_eq!((reads.tag.as_str(), reads.right.as_str()), ("读了", "第 1–2 步 ▸"));
+    assert!(!reads.title.starts_with("读 "), "{}", reads.title);
+    let stop = rows.iter().find(|r| r.tag == "中断").expect("中断 row");
+    assert_eq!(stop.title, "你中断了，模型停在第 5 步");
+    assert!(stop.failed);
+    // Turn 2: a broken line and a compaction open the raw record.
+    keys(&mut n, "]");
+    let rows = n.rows();
+    let broken = rows.iter().find(|r| r.tag == "坏行").expect("坏行 row");
+    assert!(broken.title.ends_with("行不是有效的 JSON，跳过了"), "{}", broken.title);
+    for r in [broken, rows.iter().find(|r| r.tag == "压缩").expect("压缩 row")] {
+        assert!(r.focusable && r.seq.is_some(), "{r:?}");
+        assert_eq!(r.right, "在原文里看 ▸");
+    }
+    // Turn 3 ends with the 43 minutes before turn 4: 离开, with both clock times.
+    keys(&mut n, "]");
+    let rows = n.rows();
+    let quiet = rows.last().unwrap();
+    assert_eq!(quiet.tag, "离开");
+    assert!(quiet.title.ends_with("没有动静"), "{}", quiet.title);
+    assert!(quiet.right.contains('–'), "{}", quiet.right);
+    // Turn 4 is the last: nothing after it.
+    keys(&mut n, "]");
+    assert!(n.rows().iter().all(|r| r.tag != "离开"));
+}

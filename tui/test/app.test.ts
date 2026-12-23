@@ -561,7 +561,7 @@ test("asking: nothing goes before the confirm box, then the answer with its grou
     await a.press("j", "j", "enter")
     assert.equal(a.ui.vm.page.llm, true)
     assert.match(a.screen(), /a 问这条会话/)
-    assert.match(a.screen(), /s 让模型写回合摘要/)
+    assert.match(a.screen(), /让模型写摘要 s/)
     await a.press("a")
     assert.equal(a.ui.vm.page.ask.stage, "typing")
     await a.type("哪里出错了")
@@ -590,11 +590,13 @@ test("asking: nothing goes before the confirm box, then the answer with its grou
     assert.equal(a.ui.vm.page.page, "convo")
     await a.press("escape", "1")
     assert.equal(a.ui.vm.page.ask, null)
-    // This project needs no box any more: the turn summaries go straight away.
+    // This project needs no box any more: the turn summaries go straight away, and on 概览
+    // they go under their turns rather than into the panel.
     await a.press("s")
-    assert.equal(a.ui.vm.page.ask.stage, "answer", a.screen())
+    assert.equal(a.ui.vm.page.ask, null, a.screen())
     assert.equal(bodies.length, 2)
-    await a.press("escape")
+    // A claim with grounds goes under its turn; one without stays on the right.
+    assert.match(a.screen(), /模型写的 · 解析器在空行处出错。/)
     assert.match(a.screen(), /模型写的摘要/)
     // The key is in none of what was kept.
     const kept = readFileSync(join(config, "llm.toml"), "utf8") + readFileSync(join(index, "llm-cache.ndjson"), "utf8")

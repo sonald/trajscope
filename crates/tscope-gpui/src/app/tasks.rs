@@ -320,7 +320,30 @@ impl AppView {
                     .on_click(cx.listener(move |this, _, _, cx| this.click_task(i, cx)))
             }))
             .when(page.rows.is_empty(), |d| {
-                d.child(div().px(px(16.)).py(px(28.)).text_color(p.faint).child(page.empty.clone()))
+                // In the middle: which tab is empty, why, and where to go (design/v4 b3-states).
+                d.child(
+                    div()
+                        .pt(px(56.))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(div().text_size(px(18.)).child(page.empty.clone()))
+                        .when(!page.empty_why.is_empty(), |d| {
+                            d.child(div().text_size(px(13.5)).text_color(p.muted).child(page.empty_why.clone()))
+                        })
+                        .child(
+                            div()
+                                .pt(px(4.))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .text_size(px(13.))
+                                .text_color(p.muted)
+                                .child(kbd(km.hint("tasks.next_tab"), p, t))
+                                .child("换一类"),
+                        ),
+                )
             });
         let hint = |keys: Vec<String>, what: &'static str| {
             div()
