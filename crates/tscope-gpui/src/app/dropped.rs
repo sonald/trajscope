@@ -26,7 +26,7 @@ impl AppView {
     /// Open what was dropped by what it is; what it was taken for is returned.
     pub fn open_dropped(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> Kind {
         // Over a box (export, 用一句话问, the Hub dialog) nothing opens underneath it.
-        if self.export.is_some() || self.tql_ask.is_some() || self.opening.is_some() || self.importing.is_some() {
+        if self.export.is_some() || self.tql_ask.is_some() || self.hub.is_some() || self.importing.is_some() {
             let why =
                 if self.importing.is_some() { "上一个拖进来的还没导入好" } else { "先关掉上面的框" };
             self.notice = Some(format!("没有打开 {}：{why}", path.display()));

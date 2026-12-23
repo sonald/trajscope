@@ -1,7 +1,8 @@
-//! 06 M6-8 in the window: the 打开 HuggingFace 数据集 dialog, against a fake Hub on localhost.
-//! Listing the dataset also reads its first rows (Range requests); the dialog says what they
-//! are recognised as; 改映射 changes a field and the preview follows; 存为我的映射 writes it to
-//! the config folder; the download imports with it. Synthetic rows only.
+//! 06 M6-8 / v4 6c in the window: the 打开 HuggingFace 数据集 dialog, against a fake Hub on
+//! localhost. Listing the dataset also reads its first rows (Range requests); the dialog says
+//! what they are recognised as; 改映射 changes a row at a time (Enter: the next column; e: write
+//! one) and row 1 follows; Ctrl+S writes it to the config folder; the download imports with it
+//! and the window indexes it, then shows its tasks. Synthetic rows only.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -12,8 +13,10 @@ use std::time::{Duration, Instant};
 use gpui::{TestAppContext, VisualTestContext};
 use serde_json::json;
 use tscope_gpui::AppView;
-use tscope_gpui::app::{AppOpts, Opening};
+use tscope_gpui::app::{AppOpts, Screen};
 use tscope_gpui::theme::Theme;
+use tscope_service::hub_open::Stage;
+use tscope_service::mapedit::Field;
 
 const SHA: &str = "feedbeef";
 
@@ -92,7 +95,11 @@ fn wait(app: &gpui::Entity<AppView>, cx: &mut VisualTestContext, done: impl Fn(&
         assert!(
             start.elapsed() < Duration::from_secs(20),
             "still waiting: {:?}",
-            app.read_with(cx, |v, _| v.opening.clone())
+            app.read_with(cx, |v, _| (
+                v.hub.as_ref().map(|h| (h.stage, h.note.clone())),
+                v.hub_indexing,
+                v.job_state.finished
+            ))
         );
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -121,37 +128,58 @@ fn the_dialog_previews_and_the_mapping_is_changed_saved_and_used(cx: &mut TestAp
     cx.update(gpui_kit::init);
     let (app, cx) = cx.add_window_view(|window, cx| AppView::new(o, window, cx));
     app.update(cx, |v, _| v.set_hub(&hub));
+    app.update_in(cx, |v, window, cx| assert!(v.hub_typing(window, cx), "the name box has the keys"));
     cx.simulate_keystrokes("enter");
-    wait(&app, cx, |v| matches!(v.opening, Some(Opening::Listed { .. })));
+    wait(&app, cx, |v| v.hub.as_ref().is_some_and(|h| h.stage == Stage::Listed));
     let line = |app: &gpui::Entity<AppView>, cx: &mut VisualTestContext| {
-        app.read_with(cx, |v, _| v.map_edit.as_ref().map(|e| (e.status(), e.found_line())))
+        app.read_with(cx, |v, _| v.hub.as_ref().and_then(|h| h.edit.as_ref()).map(|e| (e.status(), e.found_line())))
+    };
+    let get = |app: &gpui::Entity<AppView>, cx: &mut VisualTestContext, f: Field| {
+        app.read_with(cx, |v, _| v.hub.as_ref().and_then(|h| h.edit.as_ref()).map(|e| e.get(f)).unwrap_or_default())
     };
     // Nothing knows these columns: the steps are guessed (the first list), the rest is empty.
     let (status, found) = line(&app, cx).unwrap();
     assert_eq!(status, "你改的映射 我的/demo/qa，还没存");
     assert_eq!(found, "5 行 → 5 条轨迹 · 题目 0/5 · 奖励 0/5 · 步骤 5/5");
+    app.update_in(cx, |v, window, cx| assert!(!v.hub_typing(window, cx), "looked at: the keys are the box's"));
 
-    // 改映射: the first box is the steps' column; Tab to 题面, then 题目.
-    app.update_in(cx, |v, window, cx| v.open_map_edit(window, cx));
-    assert!(app.read_with(cx, |v, _| v.editing_map));
-    app.update_in(cx, |v, window, cx| {
-        assert!(v.map_typing(window, cx), "the first box has the keys");
-    });
-    cx.simulate_keystrokes("tab tab");
-    app.update_in(cx, |v, window, cx| assert_eq!(v.map_focused(window, cx), Some("题目")));
-    cx.simulate_input("q_id");
-    cx.run_until_parked();
+    // 改映射: Enter on 题目 takes the next column until it is q_id; row 1 follows.
+    cx.simulate_keystrokes("m");
+    assert_eq!(app.read_with(cx, |v, _| v.hub.as_ref().map(|h| h.stage)), Some(Stage::Mapping));
+    for _ in 0..6 {
+        if get(&app, cx, Field::Task) == "q_id" {
+            break;
+        }
+        cx.simulate_keystrokes("enter");
+    }
+    assert_eq!(get(&app, cx, Field::Task), "q_id");
     assert_eq!(line(&app, cx).unwrap().1, "5 行 → 5 条轨迹 · 题目 5/5 · 奖励 0/5 · 步骤 5/5");
-    cx.simulate_keystrokes("shift-tab tab tab tab tab tab");
-    app.update_in(cx, |v, window, cx| assert_eq!(v.map_focused(window, cx), Some("奖励")));
-    cx.simulate_input("meta.score");
-    cx.run_until_parked();
-    assert_eq!(line(&app, cx).unwrap().1, "5 行 → 5 条轨迹 · 题目 5/5 · 奖励 5/5 · 步骤 5/5");
-    // Esc goes back to the dialog with the change kept, not out of it.
+    let first = app.read_with(cx, |v, _| v.hub.as_ref().and_then(|h| h.edit.as_ref()).and_then(|e| e.first_read()));
+    assert_eq!(first.map(|f| f.task), Some("q0".to_string()));
+    // e on 奖励: its box has the keys; Esc leaves it as it was, Enter keeps what was written.
+    let reward = app.read_with(cx, |v, _| {
+        let h = v.hub.as_ref().unwrap();
+        h.edit.as_ref().unwrap().items(h.more).iter().position(|(_, l)| *l == "奖励").unwrap()
+    });
+    for _ in 0..reward {
+        cx.simulate_keystrokes("j");
+    }
+    cx.simulate_keystrokes("e");
+    app.update_in(cx, |v, window, cx| assert!(v.hub_typing(window, cx), "the row's box has the keys"));
+    cx.simulate_input("nope");
     cx.simulate_keystrokes("escape");
-    assert!(app.read_with(cx, |v, _| !v.editing_map && v.opening.is_some()));
-    app.update_in(cx, |v, window, cx| v.open_map_edit(window, cx));
-    app.update(cx, |v, cx| v.save_map(cx));
+    assert_eq!(get(&app, cx, Field::Reward), "");
+    app.update_in(cx, |v, window, cx| assert!(!v.hub_typing(window, cx)));
+    cx.simulate_keystrokes("e");
+    cx.simulate_input("meta.score");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(get(&app, cx, Field::Reward), "meta.score");
+    assert_eq!(line(&app, cx).unwrap().1, "5 行 → 5 条轨迹 · 题目 5/5 · 奖励 5/5 · 步骤 5/5");
+    // Ctrl+S: 存为我的映射.
+    cx.simulate_keystrokes("ctrl-s");
+    let note = app.read_with(cx, |v, _| v.hub.as_ref().and_then(|h| h.note.clone()));
+    assert!(note.is_some_and(|n| n.starts_with("存好了")));
     let saved = config.join("mappings/__demo__qa.toml");
     let saved = if saved.is_file() {
         saved
@@ -160,14 +188,23 @@ fn the_dialog_previews_and_the_mapping_is_changed_saved_and_used(cx: &mut TestAp
     };
     let text = std::fs::read_to_string(&saved).unwrap();
     assert!(text.contains("task_id = \"q_id\"") && text.contains("reward = \"meta.score\""), "{text}");
+    // Esc goes back to what it would download, with the mapping saved.
+    cx.simulate_keystrokes("escape");
+    assert_eq!(app.read_with(cx, |v, _| v.hub.as_ref().map(|h| h.stage)), Some(Stage::Listed));
     assert_eq!(line(&app, cx).unwrap().0, "用你的映射 我的/demo/qa");
 
-    // 下载并打开: imported with it.
-    app.update_in(cx, |v, window, cx| {
-        v.close_map_edit(window, cx);
-        v.get_dataset(window, cx);
-    });
-    wait(&app, cx, |v| !matches!(v.opening, Some(Opening::Getting { .. })));
+    // 下载并打开: imported with it, indexed, its tasks shown.
+    cx.simulate_keystrokes("enter");
+    wait(&app, cx, |v| v.hub_indexing);
+    // The window's job indexes it (the test reads the job instead of the timer).
+    let start = Instant::now();
+    while app.read_with(cx, |v, _| v.hub.is_some()) {
+        app.update(cx, |v, cx| v.look_at_job(cx));
+        cx.run_until_parked();
+        assert!(start.elapsed() < Duration::from_secs(30), "not indexed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(app.read_with(cx, |v, _| (v.screen, v.dataset.clone())), (Screen::Tasks, Some("demo/qa".into())));
     let toml = dir.path().join("index/datasets");
     let about: String = std::fs::read_dir(&toml)
         .unwrap()
@@ -199,7 +236,13 @@ fn o_on_the_datasets_page_opens_the_dialog_as_in_the_terminal(cx: &mut TestAppCo
     let (app, cx) = cx.add_window_view(|window, cx| AppView::new(o, window, cx));
     cx.run_until_parked();
     app.update_in(cx, |v, window, cx| v.enter_datasets(window, cx));
-    assert!(app.read_with(cx, |v, _| v.opening.is_none()));
+    assert!(app.read_with(cx, |v, _| v.hub.is_none()));
     cx.simulate_keystrokes("o");
-    assert!(app.read_with(cx, |v, _| matches!(v.opening, Some(Opening::Typing))));
+    assert_eq!(app.read_with(cx, |v, _| v.hub.as_ref().map(|h| h.stage)), Some(Stage::Typing));
+    app.update_in(cx, |v, window, cx| assert!(v.hub_typing(window, cx), "the name box has the keys"));
+    // Letters are the name's; Esc closes it.
+    cx.simulate_input("demo/qa");
+    assert_eq!(app.read_with(cx, |v, _| v.hub.as_ref().map(|h| h.name.clone())), Some("demo/qa".into()));
+    cx.simulate_keystrokes("escape");
+    assert!(app.read_with(cx, |v, _| v.hub.is_none()));
 }

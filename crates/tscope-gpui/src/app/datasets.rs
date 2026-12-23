@@ -9,7 +9,7 @@ use gpui_kit::*;
 use tscope_service::dataset_view::{Card, KINDS, KindCount, Page, kind_code};
 use tscope_service::tasks::Verdict;
 
-use super::{AppView, Opening, Screen, button, kbd};
+use super::{AppView, Screen, button, kbd};
 use crate::theme::Palette;
 
 /// A kind's colour: 有对有错 grey, 全对 ink, 全错 red, 未评测 outlined, 环境问题 hatched.
@@ -170,16 +170,10 @@ impl AppView {
                     self.o.data.clone(),
                     self.o.config.clone(),
                     &name,
-                    files.clone(),
+                    files,
                     m,
                 );
-                let bytes = files.iter().filter_map(|f| std::fs::metadata(f).ok()).map(|m| m.len()).sum();
-                self.map_edit = h.edit;
-                self.map_note = None;
-                self.map_local = Some(files.clone());
-                self.ds_input.update(cx, |s, cx| s.set_value(name.clone(), window, cx));
-                self.opening = Some(Opening::Listed { name, files: files.len(), bytes, missing: 0 });
-                self.open_map_edit(window, cx);
+                self.map_local(h, window, cx)
             }
             Err(e) => self.notice = Some(e),
         }

@@ -42,7 +42,12 @@ pub struct Hub {
     pub endpoint: String,
     token: Option<String>,
     agent: ureq::Agent,
+    /// Set to stop a download between two reads ([`Hub::with_stop`]).
+    stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
+
+/// What a stopped download fails with (the files done stay, the one under way keeps its part).
+pub const STOPPED: &str = "停下了，下好的留着，下次接着下";
 
 /// Files that hold rows.
 pub fn is_data_file(path: &str) -> bool {
@@ -62,7 +67,17 @@ impl Hub {
             .user_agent("trajscope")
             .http_status_as_error(false)
             .build();
-        Hub { endpoint: endpoint.trim_end_matches('/').to_string(), token, agent: config.into() }
+        Hub { endpoint: endpoint.trim_end_matches('/').to_string(), token, agent: config.into(), stop: None }
+    }
+
+    /// The same Hub, whose downloads stop when `stop` is set.
+    pub fn with_stop(mut self, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Hub {
+        self.stop = Some(stop);
+        self
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.as_ref().is_some_and(|s| s.load(std::sync::atomic::Ordering::SeqCst))
     }
 
     fn get(&self, url: &str, range_from: Option<u64>) -> Result<ureq::http::Response<ureq::Body>> {
@@ -131,6 +146,10 @@ impl Hub {
         let mut reader = body.as_reader();
         let mut buf = vec![0u8; 256 * 1024];
         loop {
+            if self.stopped() {
+                out.sync_all()?;
+                bail!(STOPPED);
+            }
             let n = reader.read(&mut buf).context("下载中断了，再运行一次会接着下")?;
             if n == 0 {
                 break;
@@ -181,6 +200,17 @@ pub fn complete(data: &Path, m: &Manifest) -> bool {
 pub fn local_files(data: &Path, m: &Manifest) -> Vec<PathBuf> {
     let d = dir(data, &m.dataset);
     m.files.iter().map(|f| d.join(&f.path)).collect()
+}
+
+/// Free space on the disk that holds `path` (or the nearest folder above it that exists).
+pub fn free_space(path: &Path) -> Option<u64> {
+    let mut p = path;
+    loop {
+        if p.exists() {
+            return fs4::available_space(p).ok();
+        }
+        p = p.parent()?;
+    }
 }
 
 /// `1.2 GB`, `340 MB`, `12 KB`.
@@ -286,7 +316,13 @@ pub struct Peek {
     pub columns: Vec<String>,
     /// Bytes fetched for the rows (the listing not counted).
     pub fetched: u64,
+    /// Rows in all the files, when every one is a Parquet file whose footer says (at most
+    /// [`COUNT_FILES`] of them; each footer is one more Range request).
+    pub rows_total: Option<u64>,
 }
+
+/// Up to this many Parquet files have their rows counted for a preview.
+pub const COUNT_FILES: usize = 8;
 
 impl Hub {
     /// The commit a revision (a branch, a tag or a sha) is at now.
@@ -360,8 +396,24 @@ impl Hub {
                 }
             }
         }
-        let fetched = src.inner.fetched.load(std::sync::atomic::Ordering::SeqCst);
-        Ok(Peek { dataset: dataset.to_string(), sha, manifest, file, rows: got, columns, fetched })
+        // The rows in all: each Parquet file's footer (the first one's is read already).
+        let parquet = |f: &RemoteFile| f.path.to_ascii_lowercase().ends_with(".parquet");
+        let mut fetched = 0;
+        let rows_total = (manifest.files.len() <= COUNT_FILES && manifest.files.iter().all(parquet))
+            .then(|| {
+                let mut n = src.parquet_count().ok()?;
+                for f in &manifest.files[1..] {
+                    let url = format!("{}/datasets/{dataset}/resolve/{sha}/{}", self.endpoint, f.path);
+                    let r = Remote::new(self, &url, f.size, cap);
+                    let got = r.parquet_count();
+                    fetched += r.inner.fetched.load(std::sync::atomic::Ordering::SeqCst);
+                    n += got.ok()?;
+                }
+                Some(n)
+            })
+            .flatten();
+        let fetched = fetched + src.inner.fetched.load(std::sync::atomic::Ordering::SeqCst);
+        Ok(Peek { dataset: dataset.to_string(), sha, manifest, file, rows: got, columns, fetched, rows_total })
     }
 }
 
@@ -420,7 +472,7 @@ impl Remote {
         if so_far + (to - from) > i.cap {
             bail!("预览要读的超过上限 {}（已经读了 {}），停下了", size_text(i.cap), size_text(so_far));
         }
-        let hub = Hub { endpoint: i.endpoint.clone(), token: i.token.clone(), agent: i.agent.clone() };
+        let hub = Hub { endpoint: i.endpoint.clone(), token: i.token.clone(), agent: i.agent.clone(), stop: None };
         let got = bytes::Bytes::from(hub.range(&i.url, from, to)?);
         i.fetched.fetch_add(to - from, std::sync::atomic::Ordering::SeqCst);
         let out = got.slice((start - from) as usize..(end - from) as usize);
@@ -428,15 +480,16 @@ impl Remote {
         Ok(out)
     }
 
-    /// The first `n` rows, and the columns in the file's order.
-    fn parquet_rows(&self, n: usize) -> Result<(Vec<serde_json::Value>, Vec<String>)> {
-        use parquet::file::reader::{FileReader, SerializedFileReader};
+    /// The footer and the metadata before it, in one request (once).
+    fn fetch_tail(&self) -> Result<()> {
         let len = self.inner.len;
-        // The footer and the metadata before it, in one request.
         let tail_from = len.saturating_sub(TAIL);
+        if self.inner.spans.lock().expect("not poisoned").contains_key(&tail_from) {
+            return Ok(());
+        }
         let tail = {
             let i = &self.inner;
-            let hub = Hub { endpoint: i.endpoint.clone(), token: i.token.clone(), agent: i.agent.clone() };
+            let hub = Hub { endpoint: i.endpoint.clone(), token: i.token.clone(), agent: i.agent.clone(), stop: None };
             if len - tail_from > i.cap {
                 bail!("预览要读的超过上限 {}", size_text(i.cap));
             }
@@ -444,6 +497,21 @@ impl Remote {
         };
         self.inner.fetched.fetch_add(len - tail_from, std::sync::atomic::Ordering::SeqCst);
         self.inner.spans.lock().expect("not poisoned").insert(tail_from, bytes::Bytes::from(tail));
+        Ok(())
+    }
+
+    /// The rows a Parquet file says it has (its footer only).
+    fn parquet_count(&self) -> Result<u64> {
+        use parquet::file::reader::{FileReader, SerializedFileReader};
+        self.fetch_tail()?;
+        let reader = SerializedFileReader::new(self.clone()).context("读不了这个 Parquet 文件的尾部")?;
+        Ok(reader.metadata().file_metadata().num_rows().max(0) as u64)
+    }
+
+    /// The first `n` rows, and the columns in the file's order.
+    fn parquet_rows(&self, n: usize) -> Result<(Vec<serde_json::Value>, Vec<String>)> {
+        use parquet::file::reader::{FileReader, SerializedFileReader};
+        self.fetch_tail()?;
         let reader = SerializedFileReader::new(self.clone()).context("读不了这个 Parquet 文件的尾部")?;
         let names =
             reader.metadata().file_metadata().schema().get_fields().iter().map(|f| f.name().to_string()).collect();

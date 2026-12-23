@@ -974,40 +974,179 @@ function tqlAskBox(frame: Frame, area: Rect, a: Json, screen: string, st: Styles
 
 /** 打开 HuggingFace 数据集 (06 M6-8): the name; what the first rows are recognised as and
  *  what the mapping makes of them; in 改映射 one row per field, the chosen one marked. */
+/** 打开 HuggingFace 数据集 and 改映射 (design/v4 b3-dialog-data): the name; looked at, what the
+ *  rows are read as, the files and the first 3 rows; downloading, a bar a file; broken off,
+ *  which file; 改映射, the rows on the left and row 1 as read on the right. */
 function hubOpenBox(frame: Frame, area: Rect, h: Json, st: Styles) {
-  const w = Math.min(area.columns - 8, 84)
-  const inner = w - 4
-  const body: [string, any][] = []
-  body.push([`数据集  ${h.name}${h.typing && !h.rows.length ? "▏" : ""}`, undefined])
-  if (h.size) body.push([h.size, undefined])
-  if (h.stage === "mapping") {
-    body.push(["", undefined])
-    for (const l of wrap(`列：${h.columns}`, inner).slice(0, 2)) body.push([l, st.muted])
-    for (const r of h.rows) {
-      const mark = r.at ? "▸ " : "  "
-      const value = r.typing ? `${r.value}▏` : r.value || "—"
-      const label = r.label + " ".repeat(Math.max(1, 14 - widthOf(r.label)))
-      body.push([`${mark}${label}${value}`, r.at ? st.sel : undefined])
-    }
-  }
-  if (h.status) {
-    body.push(["", undefined])
-    body.push([h.status, undefined])
-    body.push([h.found, st.muted])
-    for (const l of h.samples) body.push([l, st.muted])
-  }
-  if (h.note) for (const l of wrap(h.note, inner).slice(0, 3)) body.push([l, h.stage === "failed" ? st.bad : st.muted])
-  body.push(["", undefined])
-  body.push([h.help, st.bold])
-  const hgt = Math.min(area.rows - 2, body.length + 4)
+  const mapping = h.stage === "mapping"
+  const w = Math.min(area.columns - 6, mapping ? 132 : 104)
+  const tall = mapping ? Math.max((h.rows ?? []).length, Math.min(16, (h.mapping?.first?.steps ?? []).length + 3)) + 7 : 0
+  const bars = (h.getting?.files ?? []).length
+  const hgt = Math.min(area.rows - 2, mapping ? tall : h.stage === "listed" ? 22 : h.stage === "getting" ? bars + 13 : 11)
   const x = area.x + Math.floor((area.columns - w) / 2)
   const y0 = area.y + Math.max(1, Math.floor((area.rows - hgt) / 2))
-  for (let i = 0; i < hgt; i++) {
-    const edge = i === 0 ? `┌${"─".repeat(w - 2)}┐` : i === hgt - 1 ? `└${"─".repeat(w - 2)}┘` : `│${" ".repeat(w - 2)}│`
-    text(frame, x, y0 + i, edge, st.muted)
+  box(frame, { x, y: y0, columns: w, rows: hgt }, st)
+  const X = x + 3
+  const inner = w - 6
+  const end = y0 + hgt - 2
+  const k = h.keys ?? {}
+  let y = y0 + 1
+  if (mapping) {
+    put(frame, X, y, h.mapping?.title ?? "改映射", inner, st.bold)
+    mappingRows(frame, X, y + 2, inner, end - 2, h, st)
+    buttons(frame, X, end, inner, [[k.save, "存为我的映射"], [k.back, "返回"]], h.note ?? `${k.down}/${k.up} 选一项   ${k.change} 换列或换样子`, st)
+    return
   }
-  put(frame, x + 2, y0 + 1, h.stage === "mapping" ? "改映射" : "打开 HuggingFace 数据集", inner, st.bold)
-  body.slice(0, hgt - 4).forEach(([l, style], i) => put(frame, x + 2, y0 + 3 + i, l, inner, style))
+  put(frame, X, y, "打开 HuggingFace 数据集", inner, st.bold)
+  y += 2
+  if (h.stage === "typing" || h.stage === "failed" || h.stage === "listed" || h.stage === "listing") {
+    const name = `${h.name}${h.typing ? "▏" : ""}`
+    put(frame, X, y, name, inner, h.typing ? st.sel : st.base)
+    y += 2
+  } else {
+    put(frame, X, y, h.name, inner, st.base)
+    y += 2
+  }
+  if (h.stage === "listing") put(frame, X, y, "正在问 Hub 这个数据集有哪些文件，读前几行……", inner, st.muted)
+  if (h.stage === "typing" || h.stage === "failed") {
+    if (h.note) for (const l of wrap(h.note, inner).slice(0, 3)) put(frame, X, y++, l, inner, h.stage === "failed" ? st.bad : st.muted)
+    buttons(frame, X, end, inner, [[k.look, "查看"], [k.close, "取消"]], "", st)
+    return
+  }
+  if (h.stage === "listed") {
+    hubListed(frame, X, y, inner, end - 2, h, st)
+    buttons(frame, X, end, inner, [[k.go, h.go], [k.mapping, "改映射"], [k.close, "取消"]], h.foot ?? "", st)
+    return
+  }
+  if (h.stage === "getting") {
+    const g = h.getting ?? {}
+    if (g.total) {
+      const nx = put2(frame, X, y, g.total, st.bold)
+      put(frame, nx + 2, y, g.eta ?? "", inner, st.muted)
+      y += 2
+    }
+    const names = (g.files ?? []).map((f: Json) => widthOf(f.name))
+    const nw = Math.min(40, Math.max(0, ...names))
+    const bw = Math.max(10, Math.min(30, inner - nw - 18))
+    for (const f of g.files ?? []) {
+      if (y >= end - 3) break
+      put(frame, X, y, f.name, nw, st.base)
+      progressBar(frame, X + nw + 3, y, bw, f.fill, st)
+      put(frame, X + nw + 3 + bw + 2, y, f.text, inner - nw - bw - 5, st.muted)
+      y += 1
+    }
+    put(frame, X, y + 1, g.say ?? "", inner, st.muted)
+    if (h.local) buttons(frame, X, end, inner, [[k.stop, "关掉"]], "", st)
+    else buttons(frame, X, end, inner, [[k.background, "放到后台"], [k.stop, "停下"]], "（下好的留着，下次接着下）", st)
+    return
+  }
+  if (h.stage === "unfinished") {
+    const u = h.unfinished ?? {}
+    put(frame, X, y, u.line ?? "", inner, st.bad)
+    put(frame, X, y + 1, u.sub ?? "", inner, st.muted)
+    buttons(frame, X, end, inner, [[k.again, "再试一次"], [k.close, "关掉"]], "", st)
+  }
+}
+
+/** A thin bar `w` cells wide, `fill` (0–1) of it in ink. */
+function progressBar(frame: Frame, x: number, y: number, w: number, fill: number, st: Styles) {
+  const n = Math.max(0, Math.min(w, Math.round(w * (fill ?? 0))))
+  if (n > 0) text(frame, x, y, "━".repeat(n), st.bold)
+  if (w > n) text(frame, x + n, y, "━".repeat(w - n), st.faint.track ?? st.muted)
+}
+
+/** The keys a box ends with, the first as its main one; `say` on the right. */
+function buttons(frame: Frame, x: number, y: number, w: number, keys: [string, string][], say: string, st: Styles) {
+  let c = x
+  keys.forEach(([key, what], i) => {
+    if (!key) return
+    c = put2(frame, c, y, `${key} `, i === 0 ? st.bold : st.muted)
+    c = put2(frame, c, y, what, i === 0 ? st.bold : st.base) + 4
+  })
+  if (say) right(frame, c, y, say, w - (c - x), st.muted)
+}
+
+/** Looked at: what the rows are read as (left), the files (right), the first 3 rows. */
+function hubListed(frame: Frame, X: number, y: number, inner: number, end: number, h: Json, st: Styles) {
+  const rw = Math.min(36, Math.floor(inner * 0.36))
+  const lw = inner - rw - 4
+  const RX = X + lw + 4
+  if (h.title) {
+    put(frame, X, y, h.title, lw, st.bold)
+    put(frame, X, y + 1, h.sub ?? "", lw, st.muted)
+  }
+  let ly = y + 2
+  for (const f of h.format ?? []) {
+    if (ly >= end - 6) break
+    put(frame, X, ly, f.what, 10, st.muted)
+    const cx = put2(frame, X + 10, ly, f.column, st.base, lw - 10)
+    if (f.note) put(frame, cx + 2, ly, f.note, lw - (cx + 2 - X), st.muted)
+    ly++
+  }
+  if (h.files) {
+    put(frame, RX, y, "文件", rw, st.bold)
+    const lines = [h.files.line, h.files.here, h.files.to, h.files.free].filter((l: any) => !!l)
+    lines.forEach((l: string, i: number) => put(frame, RX, y + 1 + i, l, rw, st.muted))
+  }
+  if (h.note) put(frame, X, ly++, h.note, inner, st.muted)
+  let ry = Math.max(ly, y + 6) + 1
+  const reads = h.reads ?? []
+  if (!reads.length) return
+  put(frame, X, ry, "前 3 行读出来是这样", inner, st.bold)
+  ry++
+  const tw = Math.min(34, Math.max(...reads.map((r: Json) => widthOf(r.task))))
+  const bw = Math.max(8, Math.min(24, inner - tw - 40))
+  for (const r of reads) {
+    if (ry > end) break
+    put(frame, X, ry, r.task, tw, st.base)
+    const n = h.most ? Math.max(1, Math.round((bw * r.steps) / h.most)) : 1
+    text(frame, X + tw + 3, ry, "▆".repeat(n), r.passed === true ? st.bold : r.passed === false ? st.kind.fail : st.muted)
+    put(frame, X + tw + 3 + bw + 2, ry, r.text, inner - tw - bw - 5, r.passed === false ? st.bad : st.muted)
+    ry++
+  }
+}
+
+/** 改映射: the rows (▸ the chosen one) on the left, row 1 as read with them on the right. */
+function mappingRows(frame: Frame, X: number, y: number, inner: number, end: number, h: Json, st: Styles) {
+  const lw = Math.min(64, Math.floor(inner * 0.5))
+  const RX = X + lw + 3
+  const rw = inner - lw - 3
+  let ly = y
+  for (const r of h.rows ?? []) {
+    if (ly > end) break
+    const style = r.at ? st.sel : undefined
+    if (r.at) text(frame, X, ly, " ".repeat(lw), st.sel)
+    put(frame, X, ly, r.at ? "▸" : " ", 1, style ?? st.muted)
+    put(frame, X + 2, ly, r.label, 12, style ?? st.muted)
+    const value = r.typing ? `${r.value}▏` : r.kind === "shape" ? `${r.value} ▸` : r.value
+    const cx = put2(frame, X + 14, ly, value, r.at ? st.selBold : r.kind === "more" ? st.muted : st.base, lw - 14)
+    if (r.note) put(frame, cx + 2, ly, r.note, lw - (cx + 2 - X), style ?? st.muted)
+    ly += 1
+  }
+  for (let i = y; i <= end; i++) text(frame, RX - 2, i, "│", st.faint.track ?? st.muted)
+  const first = h.mapping?.first
+  put(frame, RX, y, "第 1 行这样读出来", rw, st.muted)
+  if (!first) {
+    put(frame, RX, y + 1, "这样读不出轨迹：换一列或换个样子", rw, st.bad)
+    return
+  }
+  const tx = put2(frame, RX, y + 1, first.task, st.bold, rw)
+  put(frame, tx + 2, y + 1, first.head, rw - (tx + 2 - RX), st.muted)
+  let ry = y + 3
+  const steps = first.steps ?? []
+  for (const s of steps) {
+    if (ry > end) break
+    if (ry === end && steps.length > ry - y - 3 + 1) {
+      put(frame, RX, ry, `还有 ${steps.length - (ry - y - 3)} 步`, rw, st.muted)
+      break
+    }
+    const res = String(s.result ?? "")
+    const resW = Math.min(18, widthOf(res))
+    put(frame, RX, ry, String(s.n).padStart(3), 3, st.muted)
+    put(frame, RX + 4, ry, s.command, rw - 6 - resW, st.base)
+    right(frame, RX + rw - resW, ry, res, resW, s.failed ? st.bad : st.muted)
+    ry++
+  }
 }
 
 function title(frame: Frame, r: Rect, y: number, s: string, st: Styles) {

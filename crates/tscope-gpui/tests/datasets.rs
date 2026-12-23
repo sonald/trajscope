@@ -102,7 +102,11 @@ fn the_datasets_page(cx: &mut TestAppContext) {
 
     // `m`: 改映射 on the dataset's own files.
     cx.simulate_keystrokes("m");
-    assert!(app.read_with(cx, |v, _| v.opening.is_some()), "改映射 opened");
+    assert_eq!(
+        app.read_with(cx, |v, _| v.hub.as_ref().map(|h| (h.stage, h.local.is_some()))),
+        Some((tscope_service::hub_open::Stage::Mapping, true)),
+        "改映射 opened on its own files"
+    );
     app.update_in(cx, |v, window, cx| v.close_dialog(window, cx));
 
     // Delete asks; another key takes the question back; Delete twice removes it.

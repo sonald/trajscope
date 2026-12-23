@@ -152,7 +152,7 @@ fn what_is_dropped_on_the_window_opens_by_what_it_is(cx: &mut TestAppContext) {
     assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Datasets);
     assert!(app.read_with(cx, |v, _| v.notice.clone()).is_some_and(|n| n.contains("先关掉上面的框")));
     app.update_in(cx, |v, window, cx| {
-        v.opening = None;
+        v.hub = None;
         v.enter_home(window, cx);
     });
 

@@ -141,6 +141,14 @@ fn the_first_rows_of_a_parquet_file_cost_a_small_part_of_it() {
     let paths = fake.seen.paths.lock().unwrap().clone();
     assert!(paths.iter().filter(|p| p.contains("/resolve/")).all(|p| p.contains(SHA)), "{paths:?}");
     assert_eq!(fake.seen.cdn_auth.load(Ordering::SeqCst), 0);
+    assert_eq!(p.rows_total, None, "the second file is no Parquet file inside: no count");
+
+    // Two whole files: the rows in all, from their footers.
+    let file = std::fs::read(dir.path().join("big.parquet")).unwrap();
+    let fake = start(vec![("data/train-00000.parquet", file.clone()), ("data/train-00001.parquet", file)]);
+    let p = Hub::new(&fake.url, None).peek("demo/big", "main", 5, 8 << 20).unwrap();
+    assert_eq!(p.rows_total, Some(40_000));
+    assert_eq!(fake.seen.sent.load(Ordering::SeqCst), p.fetched);
 }
 
 #[test]

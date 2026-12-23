@@ -297,8 +297,20 @@ look = { keys = ["enter"], name = "查看" }
 close = { keys = ["escape"], name = "关掉" }
 
 [scope."hub.busy"]
-name = "打开 HuggingFace 数据集：正在查看或下载"
+name = "打开 HuggingFace 数据集：正在查看"
 [scope."hub.busy".actions]
+close = { keys = ["escape"], name = "关掉" }
+
+[scope."hub.getting"]
+name = "打开 HuggingFace 数据集：正在下载"
+[scope."hub.getting".actions]
+background = { keys = ["enter"], name = "放到后台" }
+stop = { keys = ["escape"], name = "停下（下好的留着）" }
+
+[scope."hub.unfinished"]
+name = "打开 HuggingFace 数据集：没下完"
+[scope."hub.unfinished".actions]
+again = { keys = ["enter"], name = "再试一次（只下剩下的）" }
 close = { keys = ["escape"], name = "关掉" }
 
 [scope."hub.listed"]
@@ -314,9 +326,10 @@ name = "改映射"
 [scope.mapping.actions]
 down = { keys = ["j", "down"], name = "下一项" }
 up = { keys = ["k", "up"], name = "上一项" }
-edit = { keys = ["enter"], name = "改这一项" }
-save = { keys = ["w"], name = "存成我的映射" }
-back = { keys = ["escape"], name = "回去" }
+change = { keys = ["enter"], name = "换列或换样子" }
+write = { keys = ["e"], name = "自己写列名" }
+save = { keys = ["ctrl+s"], name = "存为我的映射" }
+back = { keys = ["escape"], name = "返回" }
 
 [scope."mapping.typing"]
 name = "改映射（输入框里）"

@@ -64,33 +64,6 @@ pub enum Screen {
     Review,
 }
 
-/// The 打开 HuggingFace 数据集 dialog (board Data-open).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub enum Opening {
-    #[default]
-    Typing,
-    Listing,
-    /// What the Hub has: files, bytes, bytes still to download.
-    Listed {
-        name: String,
-        files: usize,
-        bytes: u64,
-        missing: u64,
-    },
-    /// Downloading `file`: bytes so far of its size.
-    Getting {
-        name: String,
-        file: String,
-        have: u64,
-        size: u64,
-    },
-    /// Downloaded and imported; indexing.
-    Indexing {
-        name: String,
-    },
-    Failed(String),
-}
-
 /// Where things are. Everything from the environment in `main`; tests point it at a
 /// throwaway home.
 pub struct AppOpts {
@@ -208,8 +181,6 @@ pub struct AppView {
     pub ds_removing: Option<String>,
     ds_cards_work: Option<Task<()>>,
     ds_page_work: Option<Task<()>>,
-    /// 改映射 from the 数据集 page: the dataset's files, imported again instead of downloading.
-    pub map_local: Option<Vec<PathBuf>>,
     /// The dataset whose tasks are shown, the tab, and the table.
     pub dataset: Option<String>,
     pub task_tab: tscope_service::tasks::Verdict,
@@ -238,16 +209,15 @@ pub struct AppView {
     pub group_page: Option<tscope_service::group_view::GroupPage>,
     /// 两条对比 (design/v4 b3-compare).
     pub compare: Option<tscope_service::group_view::PairPage>,
-    /// The dialog, while it is open.
-    pub opening: Option<Opening>,
+    /// 打开 HuggingFace 数据集 / 改映射 (design/v4 b3-dialog-data), while it is open; its text box
+    /// (the name, or the row being written); downloaded and imported, the index being made.
+    pub hub: Option<tscope_service::hub_open::HubOpen>,
     ds_input: Entity<InputState>,
-    getting: Option<Task<()>>,
+    pub hub_indexing: bool,
     /// A dropped dataset being imported (06 M6-10).
     importing: Option<Task<()>>,
     /// Files being dragged over the window.
     dragged: Option<ExternalPaths>,
-    /// Shared with the download thread: (file, bytes so far, its size).
-    get_progress: std::sync::Arc<std::sync::Mutex<(String, u64, u64)>>,
     /// Open this dataset's tasks once the index has it.
     open_when_indexed: Option<String>,
     /// The 设置 page's boxes and notes, made the first time it is shown.
@@ -269,13 +239,6 @@ pub struct AppView {
     tql_input: Entity<InputState>,
     tql_work: Option<Task<()>>,
     tql_running: bool,
-    /// The dataset's first rows and the mapping for them (06 M6-8), once listed.
-    pub map_edit: Option<tscope_service::mapedit::MapEdit>,
-    /// Why there is no preview, or what saving the mapping did.
-    pub map_note: Option<String>,
-    /// 改映射 is open, with one box per field.
-    pub editing_map: bool,
-    map_inputs: Vec<Entity<InputState>>,
     hub_endpoint: Option<String>,
     /// Every key, with the ones you changed (shared/keys.toml, keys.json).
     pub keymap: Rc<tscope_service::keymap::Keymap>,
@@ -336,16 +299,10 @@ impl AppView {
         let ds_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("组织/名字，比如 SWE-Gym/OpenHands-Sampled-Trajectories")
         });
-        cx.subscribe_in(&ds_input, window, |this, _, ev: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = ev
-                && !this.editing_map
-            {
-                match this.opening {
-                    Some(Opening::Listed { .. }) => this.get_dataset(window, cx),
-                    Some(Opening::Typing | Opening::Failed(_)) => this.list_dataset(cx),
-                    _ => {}
-                }
-            }
+        cx.subscribe_in(&ds_input, window, |this, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::Change => this.hub_text(cx),
+            InputEvent::PressEnter { .. } => this.hub_key("enter", window, cx),
+            _ => {}
         })
         .detach();
         let stats_query =
@@ -436,7 +393,6 @@ impl AppView {
             ds_removing: None,
             ds_cards_work: None,
             ds_page_work: None,
-            map_local: None,
             dataset: None,
             task_tab: tscope_service::tasks::Verdict::All,
             task_table: None,
@@ -458,12 +414,11 @@ impl AppView {
             group: None,
             group_page: None,
             compare: None,
-            opening: None,
+            hub: None,
+            hub_indexing: false,
             ds_input,
-            getting: None,
             importing: None,
             dragged: None,
-            get_progress: Default::default(),
             open_when_indexed: None,
             settings: None,
             judges: None,
@@ -478,10 +433,6 @@ impl AppView {
             tql_input,
             tql_work: None,
             tql_running: false,
-            map_edit: None,
-            map_note: None,
-            editing_map: false,
-            map_inputs: Vec::new(),
             hub_endpoint: None,
             keymap: Rc::new(keymap),
             keys_stamp,
@@ -524,6 +475,9 @@ impl AppView {
         if let Some(name) = v.o.start_open.clone() {
             v.enter_datasets(window, cx);
             v.open_dialog(window, cx);
+            if let Some(h) = &mut v.hub {
+                h.name = name.clone();
+            }
             v.ds_input.update(cx, |s, cx| s.set_value(name, window, cx));
         }
         v
@@ -556,7 +510,7 @@ impl AppView {
             if let Some(name) = self.open_when_indexed.take() {
                 self.datasets = tscope_service::tasks::datasets_at(&self.o.data).unwrap_or_default();
                 if self.datasets.iter().any(|d| d.0 == name) {
-                    self.opening = None;
+                    (self.hub, self.hub_indexing) = (None, false);
                     self.show_tasks(&name, cx);
                 } else if self.job.again() {
                     // The pass that was running had already gone past the datasets folder.
@@ -565,7 +519,7 @@ impl AppView {
                     cx.notify();
                     return false;
                 } else {
-                    self.opening = Some(Opening::Failed("导入了，但索引里没有找到它".into()));
+                    self.hub_not_indexed();
                 }
             }
             cx.notify();
@@ -864,159 +818,6 @@ impl AppView {
         }
     }
 
-    /// Open the 打开 HuggingFace 数据集 dialog.
-    pub fn open_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.opening = Some(Opening::Typing);
-        self.map_local = None;
-        self.ds_input.update(cx, |s, cx| s.focus(window, cx));
-        cx.notify();
-    }
-
-    pub fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // A download keeps going in the background only while the dialog shows it.
-        self.getting = None;
-        self.opening = None;
-        self.map_local = None;
-        self.editing_map = false;
-        self.map_inputs.clear();
-        window.focus(&self.focus, cx);
-        cx.notify();
-    }
-
-    /// Ask the Hub what the typed dataset holds.
-    pub fn list_dataset(&mut self, cx: &mut Context<Self>) {
-        let name = self.ds_input.read(cx).value().trim().to_string();
-        if !name.contains('/') {
-            self.opening = Some(Opening::Failed("写成 组织/名字".into()));
-            cx.notify();
-            return;
-        }
-        self.opening = Some(Opening::Listing);
-        self.map_edit = None;
-        self.map_note = None;
-        let data = self.o.data.clone();
-        let config = self.o.config.clone();
-        let asked = name.clone();
-        let hub = self.hub();
-        let work = cx.background_spawn(async move {
-            // The first rows too, read with Range requests (nothing downloaded).
-            let peek = hub
-                .peek(&asked, "main", tscope_service::remote::PEEK_ROWS, tscope_service::remote::PEEK_CAP)
-                .map(|p| tscope_service::mapedit::MapEdit::new(&asked, p.rows, p.columns, config.as_deref()));
-            hub.manifest(&asked, "main").map(|m| {
-                let d = tscope_service::remote::dir(&data, &asked);
-                let missing: u64 = m
-                    .files
-                    .iter()
-                    .map(|f| {
-                        f.size.saturating_sub(std::fs::metadata(d.join(&f.path)).map_or(0, |x| x.len()).min(f.size))
-                    })
-                    .sum();
-                (m.files.len(), m.bytes(), missing, peek)
-            })
-        });
-        self.getting = Some(cx.spawn(async move |this, cx| {
-            let r = work.await;
-            let _ = this.update(cx, |v, cx| {
-                v.opening = Some(match r {
-                    Ok((files, bytes, missing, peek)) => {
-                        match peek {
-                            Ok(e) => v.map_edit = Some(e),
-                            Err(e) => v.map_note = Some(format!("看不了前几行：{e:#}")),
-                        }
-                        Opening::Listed { name, files, bytes, missing }
-                    }
-                    Err(e) => Opening::Failed(format!("{e:#}")),
-                });
-                v.getting = None;
-                cx.notify();
-            });
-        }));
-        cx.notify();
-    }
-
-    /// Download what is missing, import, and index; then show the tasks.
-    pub fn get_dataset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Opening::Listed { name, .. }) = self.opening.clone() else { return };
-        // 改映射 from the 数据集 page: its own files again, with the mapping as it is now.
-        if let (Some(files), Some(m)) = (self.map_local.clone(), self.map_edit.as_ref().map(|e| e.mapping.clone())) {
-            self.opening = Some(Opening::Getting { name: name.clone(), file: "重新导入".into(), have: 0, size: 0 });
-            let (data, n) = (self.o.data.clone(), name.clone());
-            let work = cx.background_spawn(async move {
-                tscope_service::datasets::import_mapped(&data, &files, Some(m), Some(&n), &[])
-            });
-            self.getting = Some(cx.spawn_in(window, async move |this, cx| {
-                let result = work.await;
-                let _ = this.update_in(cx, |v, window, cx| {
-                    match result {
-                        Ok(_) => v.index_imported(&name, window, cx),
-                        Err(e) => v.opening = Some(Opening::Failed(format!("{e:#}"))),
-                    }
-                    v.getting = None;
-                    cx.notify();
-                });
-            }));
-            cx.notify();
-            return;
-        }
-        self.opening = Some(Opening::Getting { name: name.clone(), file: String::new(), have: 0, size: 0 });
-        let (data, asked, progress) = (self.o.data.clone(), name.clone(), self.get_progress.clone());
-        let mapping = self.map_edit.as_ref().and_then(tscope_service::mapedit::MapEdit::to_import);
-        let hub = self.hub();
-        let work = cx.background_spawn(async move {
-            tscope_service::remote::get(&data, &hub, &asked, "main", mapping, &mut |_, _| true, &mut |f, have, size| {
-                if let Ok(mut p) = progress.lock() {
-                    *p = (f.to_string(), have, size);
-                }
-            })
-        });
-        // Show the download's progress while it lasts.
-        let progress = self.get_progress.clone();
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(POLL).await;
-                let p = progress.lock().map(|p| p.clone()).unwrap_or_default();
-                let going = this.update(cx, |v, cx| {
-                    let Some(Opening::Getting { file, have, size, .. }) = &mut v.opening else { return false };
-                    (*file, *have, *size) = p;
-                    cx.notify();
-                    true
-                });
-                if !matches!(going, Ok(true)) {
-                    break;
-                }
-            }
-        })
-        .detach();
-        self.getting = Some(cx.spawn_in(window, async move |this, cx| {
-            let result = work.await;
-            let _ = this.update_in(cx, |v, window, cx| {
-                match result {
-                    Ok(tscope_service::remote::Got::Ready { .. }) => v.index_imported(&name, window, cx),
-                    Ok(tscope_service::remote::Got::Declined) => v.opening = None,
-                    Err(e) => v.opening = Some(Opening::Failed(format!("{e:#}"))),
-                }
-                v.getting = None;
-                cx.notify();
-            });
-        }));
-        cx.notify();
-    }
-
-    /// Imported `name`: index the datasets folder again, then show its tasks.
-    fn index_imported(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.opening = Some(Opening::Indexing { name: name.to_string() });
-        self.open_when_indexed = Some(name.to_string());
-        let source = tscope_service::datasets::source(&self.o.data);
-        if self.job.state().sources.iter().any(|s| s.source.root == source.root) {
-            self.job.again();
-        } else {
-            self.job.add(source);
-        }
-        self.job_state = self.job.state();
-        self.watch_job(window, cx);
-    }
-
     /// The page that searches every session, with the keys in its box.
     pub fn enter_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.screen = Screen::Sessions;
@@ -1208,8 +1009,8 @@ impl AppView {
                 _ => "export",
             }];
         }
-        if self.opening.is_some() {
-            return vec![if self.editing_map { "mapping.typing" } else { "hub" }];
+        if let Some(h) = &self.hub {
+            return vec![h.scope()];
         }
         let focused = |b: &Entity<InputState>| b.read(cx).focus_handle(cx).is_focused(window);
         match self.screen {
@@ -1270,17 +1071,10 @@ impl AppView {
             self.open_export(cx);
             return true;
         }
-        if self.opening.is_some() {
-            // The dialog has the keys: Esc closes it (改映射 first), the rest go to its box.
-            if key == "escape" && self.editing_map {
-                self.close_map_edit(window, cx);
-                return true;
-            }
-            if key == "escape" {
-                self.close_dialog(window, cx);
-                return true;
-            }
-            return false;
+        if self.hub.is_some() {
+            // The dialog has the keys.
+            self.hub_key(key, window, cx);
+            return true;
         }
         if self.screen == Screen::Judges && self.judge_key(key, cx) {
             self.judge_focus(window, cx);
@@ -1645,107 +1439,6 @@ impl AppView {
     }
 }
 
-impl AppView {
-    /// The 打开 HuggingFace 数据集 dialog over the page (board Data-open).
-    fn dialog(&self, o: &Opening, p: Palette, cx: &mut Context<Self>) -> Div {
-        use tscope_service::remote::size_text;
-        if self.editing_map
-            && let Some(e) = &self.map_edit
-        {
-            return self.map_editor(e, p, cx);
-        }
-        let t = &self.o.theme;
-        let field = div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(div().text_size(px(14.)).text_color(p.muted).child("数据集"))
-            .child(
-                div()
-                    .h(px(44.))
-                    .px(px(14.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(p.accent)
-                    .bg(p.card)
-                    .font_family(t.mono.clone())
-                    .child(div().flex_1().child(Input::new(&self.ds_input).appearance(false))),
-            );
-        let (text, primary): (Option<String>, Option<(&'static str, bool)>) = match o {
-            Opening::Typing => (None, Some(("查看", true))),
-            Opening::Listing => (Some("正在问 Hub 这个数据集有哪些文件……".into()), None),
-            Opening::Listed { files, bytes, missing, .. } if *missing == 0 => {
-                (Some(format!("{files} 个数据文件共 {}，已经都在本机。", size_text(*bytes))), Some(("打开", true)))
-            }
-            Opening::Listed { files, bytes, missing, .. } => (
-                Some(format!(
-                    "要下载 {}（{files} 个数据文件，共 {}），存到本机缓存。",
-                    size_text(*missing),
-                    size_text(*bytes)
-                )),
-                Some(("下载并打开", true)),
-            ),
-            Opening::Getting { file, have, size, .. } if *size > 0 => {
-                (Some(format!("正在下载 {file}：{} / {}", size_text(*have), size_text(*size))), None)
-            }
-            Opening::Getting { .. } => (Some("开始下载……".into()), None),
-            Opening::Indexing { .. } => (Some("下载好了，正在导入和建索引……".into()), None),
-            Opening::Failed(e) => (Some(e.clone()), Some(("再试一次", false))),
-        };
-        let failed = matches!(o, Opening::Failed(_));
-        let listed = matches!(o, Opening::Listed { .. });
-        let action = primary.map(|(label, primary)| {
-            button("dialog-go", label, primary, p).on_click(cx.listener(|this, _, window, cx| match this.opening {
-                Some(Opening::Listed { .. }) => this.get_dataset(window, cx),
-                _ => this.list_dataset(cx),
-            }))
-        });
-        let card = div()
-            .w(px(560.))
-            .p(px(28.))
-            .flex()
-            .flex_col()
-            .gap(px(20.))
-            .rounded(px(14.))
-            .bg(p.bg)
-            .border_1()
-            .border_color(p.line2)
-            .shadow_lg()
-            .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child("打开 HuggingFace 数据集"))
-            .child(field)
-            .children(text.map(|x| div().text_color(if failed { p.bad } else { p.ink }).child(x)))
-            .children(listed.then(|| self.map_edit.as_ref().map(|e| self.map_preview(e, 3, p))).flatten())
-            .children(listed.then(|| self.map_note.clone().map(|n| div().text_color(p.muted).child(n))).flatten())
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(px(12.))
-                    .child(
-                        button("dialog-cancel", "取消", false, p)
-                            .on_click(cx.listener(|this, _, window, cx| this.close_dialog(window, cx))),
-                    )
-                    .children((listed && self.map_edit.is_some()).then(|| {
-                        button("dialog-map", "改映射", false, p)
-                            .on_click(cx.listener(|this, _, window, cx| this.open_map_edit(window, cx)))
-                    }))
-                    .children(action),
-            );
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(gpui_kit::hsla(0., 0., 0., 0.25))
-            // The page under it takes no clicks while it shows.
-            .occlude()
-            .child(card)
-    }
-}
-
 /// A small key cap.
 fn kbd(k: impl Into<SharedString>, p: Palette, t: &Theme) -> Div {
     div()
@@ -1858,8 +1551,8 @@ impl Render for AppView {
         } else {
             body
         };
-        let body = match self.opening.clone() {
-            Some(o) => div().flex_1().min_h_0().flex().relative().child(body).child(self.dialog(&o, p, cx)),
+        let body = match &self.hub {
+            Some(h) => div().flex_1().min_h_0().flex().relative().child(body).child(self.hub_dialog(h, p, cx)),
             None => body,
         };
         let body = match &self.export {
@@ -1894,12 +1587,7 @@ impl Render for AppView {
                     return;
                 }
                 let page_key = this.screen == Screen::Sessions && this.sessions_takes(&k);
-                let dialog_key = this.opening.is_some() && k == "escape" || this.export.is_some() || k == "ctrl+e";
-                if this.editing_map && matches!(k.as_str(), "tab" | "shift+tab") {
-                    this.map_tab(k == "tab", window, cx);
-                    cx.stop_propagation();
-                    return;
-                }
+                let dialog_key = this.hub.is_some() && k == "escape" || this.export.is_some() || k == "ctrl+e";
                 if k == "escape" && this.settings_typing(window, cx) {
                     this.leave_settings_box(window, cx);
                     cx.stop_propagation();
@@ -1930,6 +1618,7 @@ impl Render for AppView {
                     || this.judge_typing(window, cx)
                     || this.tql_typing(window, cx)
                     || this.keys_typing(window, cx)
+                    || this.hub_typing(window, cx)
                 {
                     return;
                 }

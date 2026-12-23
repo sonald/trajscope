@@ -567,7 +567,9 @@ impl Shell {
         let config = self.config();
         match crate::dataset_view::mapping_for(&self.data, &name, config.as_deref()) {
             Ok((files, m)) => {
-                self.hub_open = Some(crate::hub_open::HubOpen::local(self.data.clone(), config, &name, files, m))
+                let mut h = crate::hub_open::HubOpen::local(self.data.clone(), config, &name, files, m);
+                h.home = self.home_dir.clone();
+                self.hub_open = Some(h)
             }
             Err(e) => self.notice = Some(e),
         }
@@ -1466,6 +1468,7 @@ impl Shell {
                     mapping: Box::new(mapping),
                     name,
                     data: self.data.clone(),
+                    index: true,
                 }
             }
             Kind::Folder(harness) => {
@@ -1536,7 +1539,9 @@ impl Shell {
     /// 打开 HuggingFace 数据集 (`o` on 数据集).
     pub fn open_hub(&mut self) {
         let config = self.config();
-        self.hub_open = Some(crate::hub_open::HubOpen::new(self.data.clone(), config, self.hub_endpoint.clone()));
+        let mut h = crate::hub_open::HubOpen::new(self.data.clone(), config, self.hub_endpoint.clone());
+        h.home = self.home_dir.clone();
+        self.hub_open = Some(h);
     }
 
     /// 用一句话问 on this page (`a`), when it is offered here.
@@ -1607,14 +1612,7 @@ impl Shell {
             }];
         }
         if let Some(h) = &self.hub_open {
-            use crate::hub_open::Stage;
-            return vec![match h.stage {
-                Stage::Typing | Stage::Failed => "hub",
-                Stage::Listing | Stage::Getting => "hub.busy",
-                Stage::Listed => "hub.listed",
-                Stage::Mapping if h.typing.is_some() => "mapping.typing",
-                Stage::Mapping => "mapping",
-            }];
+            return vec![h.scope()];
         }
         if let Some(a) = &self.tql_ask {
             use crate::tql_ask::Stage;
@@ -1662,6 +1660,10 @@ impl Shell {
         if let Some(h) = &mut self.hub_open {
             match h.key(k) {
                 crate::hub_open::KeyOut::Close => self.hub_open = None,
+                crate::hub_open::KeyOut::Background => {
+                    self.notice = Some(format!("{} 在后台下载，下好了会说一声", h.name));
+                    self.hub_open = None;
+                }
                 crate::hub_open::KeyOut::Unused => return false,
                 crate::hub_open::KeyOut::Used => {}
             }
@@ -2299,7 +2301,7 @@ impl Shell {
                 });
                 v
             }), "ask_tql": ask_tql, "tql_ask": self.tql_ask.as_ref().map(|a| a.vm()),
-            "hub_open": self.hub_open.as_ref().map(crate::hub_open::HubOpen::vm), "theme": self.theme_vm(), "nav": self.nav_vm()})
+            "hub_open": self.hub_open.as_ref().map(|h| h.vm(&self.keymap)), "theme": self.theme_vm(), "nav": self.nav_vm()})
     }
 
     /// 审查 as JSON: the queue, the keys (your label keys in capitals), the note box, the

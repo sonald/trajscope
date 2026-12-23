@@ -52,14 +52,22 @@ await made.idle()
 draw()
 for (const k of keys.split(" ").filter(Boolean)) {
   // T:words types them, _ for a space; Q:text keeps its _ and takes @ for a space (a query).
+  // N:key presses it without waiting for the core (a download that is meant to hang), W:ms waits.
+  if (k.startsWith("W:")) {
+    await new Promise((r) => setTimeout(r, Number(k.slice(2))))
+    draw()
+    continue
+  }
   if (k.startsWith("T:")) t.type(k.slice(2).replace(/_/g, " "))
   else if (k.startsWith("Q:")) t.type(k.slice(2).replace(/@/g, " "))
+  else if (k.startsWith("N:")) t.press(k.slice(2))
   else t.press(k)
-  await made.idle()
+  if (!k.startsWith("N:")) await made.idle()
   draw()
 }
-// Once more: the strip is asked for at the width the first frame had.
-await made.idle()
+// Once more: the strip is asked for at the width the first frame had (SHOT_NOIDLE: not waiting
+// on work that is meant to hang).
+if (!process.env.SHOT_NOIDLE) await made.idle()
 draw()
 
 // The terminal's own colours where the app leaves them: a dark terminal when it does not say.

@@ -9019,6 +9019,7 @@ dependencies = [
  "arrow",
  "bytes",
  "fixtures-gen",
+ "fs4",
  "insta",
  "keyring",
  "parquet",

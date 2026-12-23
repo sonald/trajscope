@@ -556,7 +556,11 @@ fn shape_note(m: &tscope_adapters::hf::Mapping) -> String {
     }
 }
 
-fn format_rows(m: &tscope_adapters::hf::Mapping, samples: &[Sample], statuses: &[(String, usize)]) -> Vec<FormatRow> {
+pub(crate) fn format_rows(
+    m: &tscope_adapters::hf::Mapping,
+    samples: &[Sample],
+    statuses: &[(String, usize)],
+) -> Vec<FormatRow> {
     let f = &m.fields;
     let row = |what: &str, column: &str, note: String| FormatRow { what: what.into(), column: column.into(), note };
     let mut out = Vec::new();

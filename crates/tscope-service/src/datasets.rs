@@ -525,6 +525,10 @@ pub struct PreviewItem {
     pub calls: usize,
     /// The start of the first user message.
     pub first: String,
+    /// Passed (the result column, or the reward against its line); None: not evaluated.
+    pub passed: Option<bool>,
+    /// How it ended (the ending column's value).
+    pub ending: Option<String>,
 }
 
 /// The fields [`Preview::found`] counts: the trajectory's key, and its name on screen.
@@ -566,6 +570,8 @@ pub fn preview(rows: &[Value], mapping: &Mapping) -> Preview {
                 events: body.iter().filter(|r| r.get("type").and_then(Value::as_str) != Some("evaluation")).count(),
                 calls: body.iter().filter(|r| r.get("type").and_then(Value::as_str) == Some("tool_call")).count(),
                 first,
+                passed: passed_of(head),
+                ending: s("exit_status"),
             });
         }
     }
@@ -589,6 +595,19 @@ pub fn preview(rows: &[Value], mapping: &Mapping) -> Preview {
         })
         .collect();
     Preview { mapping: mapping.clone(), rows: rows.len(), trajectories, found }
+}
+
+/// Whether a converted trajectory's head says it passed: its result, else its reward against
+/// the pass line (above 0 with none); None when neither is there.
+fn passed_of(head: &Value) -> Option<bool> {
+    if let Some(r) = head.get("resolved").and_then(Value::as_bool) {
+        return Some(r);
+    }
+    let r = head.get("reward").and_then(Value::as_f64)?;
+    Some(match head.get("pass_at").and_then(Value::as_f64) {
+        Some(p) => r >= p,
+        None => r > 0.0,
+    })
 }
 
 /// The file of `hf:<dataset>#<row>[#<sample>]` in the index at `data`.
