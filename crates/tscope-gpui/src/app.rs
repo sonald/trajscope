@@ -161,6 +161,8 @@ pub struct AppView {
     first_recent_seen: Option<(usize, bool)>,
     /// 统计's costliest sessions, scrolled to the selected one.
     stats_scroll: ScrollHandle,
+    /// 判定列's list under the open judge, scrolled to the chosen row.
+    judge_rows_scroll: ScrollHandle,
     home_row0: std::cell::Cell<usize>,
     /// 全部快捷键 (`?`, `F1` on 会话) over the page.
     pub help: bool,
@@ -403,6 +405,7 @@ impl AppView {
             first_recent_at: None,
             first_recent_seen: None,
             stats_scroll: ScrollHandle::new(),
+            judge_rows_scroll: ScrollHandle::new(),
             home_row0: std::cell::Cell::new(0),
             help: false,
             filter: Filter::default(),
@@ -1091,6 +1094,11 @@ impl AppView {
             }
             window.focus(&self.focus, cx);
             cx.notify();
+        } else if self.back_to == Screen::Judges && self.judges.is_some() {
+            // 判定列 as it was: the same column, the same row of its list.
+            self.screen = Screen::Judges;
+            window.focus(&self.focus, cx);
+            cx.notify();
         } else if self.back_to == Screen::Sessions {
             self.screen = Screen::Sessions;
             self.query.update(cx, |s, cx| s.focus(window, cx));
@@ -1140,9 +1148,13 @@ impl AppView {
         });
         self.reader = Some(reader);
         self.back_to = match self.screen {
-            Screen::Sessions | Screen::Tasks | Screen::Group | Screen::Compare | Screen::Stats | Screen::Review => {
-                self.screen
-            }
+            Screen::Sessions
+            | Screen::Tasks
+            | Screen::Group
+            | Screen::Compare
+            | Screen::Stats
+            | Screen::Review
+            | Screen::Judges => self.screen,
             _ => Screen::Home,
         };
         self.screen = Screen::Reader;
@@ -1246,6 +1258,7 @@ impl AppView {
         }
         if self.screen == Screen::Judges && self.judge_key(key, cx) {
             self.judge_focus(window, cx);
+            self.judge_open(window, cx);
             return true;
         }
         // 全部快捷键: over the page until a key closes it.
@@ -1833,7 +1846,7 @@ impl Render for AppView {
                 div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.settings_page(p, cx))
             }
             Screen::Judges => {
-                div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.judges_page(p, cx))
+                div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.judges_page(p, window, cx))
             }
             Screen::Review => {
                 div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.review_page(p, cx))

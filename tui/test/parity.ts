@@ -107,9 +107,12 @@ function state(vm: any, rows: any[]): any {
       s.cursor = vm.cursor
       s.review = p
       break
-    case "judges":
-      s.judges = p
+    case "judges": {
+      // The hint keys are the terminal's own (the window reads the key table itself).
+      const { keys: _, ...page } = p ?? {}
+      s.judges = p ? page : null
       break
+    }
     case "compare":
       s.cursor = vm.cursor
       s.compare = p ? [p.title, p.said, p.folded_span, p.rows.map((r: any) => r.mark), p.summary] : null

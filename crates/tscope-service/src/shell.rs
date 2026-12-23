@@ -697,9 +697,7 @@ impl Shell {
             .and_then(|e| crate::llm::Settings::load(&e.config).ok())
             .filter(crate::llm::Settings::ready);
         let at = self.judges.as_ref().map_or(0, |j| j.at);
-        let mut page = crate::judge::JudgePage::open(&self.data, settings);
-        page.at = at.min(page.judges.len().saturating_sub(1));
-        self.judges = Some(page);
+        self.judges = Some(crate::judge::JudgePage::open(&self.data, settings, self.tz_offset_min, at));
         self.screen = Screen::Judges;
         self.notice = None;
     }
@@ -1342,7 +1340,17 @@ impl Shell {
             && let Some(p) = &mut self.judges
         {
             // The send box is modal; a run going on keeps its keys.
-            if p.key(k) || p.stage != crate::judge::Stage::Idle {
+            let used = p.key(k) || p.stage != crate::judge::Stage::Idle;
+            // Enter on a row of the list: the conversation, at the step the answer cites.
+            if let Some((path, seq)) = p.take_open() {
+                self.open(Path::new(&path));
+                if let (Some(seq), Some(r)) = (seq, self.reader.as_mut()) {
+                    r.show_page(Page::Convo);
+                    r.go_to_seq(seq);
+                }
+                return true;
+            }
+            if used {
                 return true;
             }
         }
@@ -1868,9 +1876,22 @@ impl Shell {
                 }
                 None => Value::Null,
             },
-            Screen::Judges => {
-                self.judges.as_ref().map_or(Value::Null, |p| serde_json::to_value(p.vm()).unwrap_or(Value::Null))
-            }
+            Screen::Judges => match &self.judges {
+                Some(p) => {
+                    let mut v = serde_json::to_value(p.vm()).unwrap_or(Value::Null);
+                    let km = &self.keymap;
+                    v["keys"] = json!({
+                        "down": km.hint("judges.down"), "up": km.hint("judges.up"), "rows": km.hint("judges.rows"),
+                        "start": km.hint("judges.start"), "edit": km.hint("judges.edit"), "new": km.hint("judges.new"),
+                        "tab": km.hint("judges.next_tab"), "back": km.hint("judges.back"),
+                        "row_down": km.hint("judges.rows.down"), "row_up": km.hint("judges.rows.up"),
+                        "open": km.hint("judges.rows.open"), "row_back": km.hint("judges.rows.back"),
+                        "stop": km.hint("judges.running.stop"),
+                    });
+                    v
+                }
+                None => Value::Null,
+            },
             Screen::Review => {
                 self.review.as_ref().map_or(Value::Null, |r| serde_json::to_value(r.vm()).unwrap_or(Value::Null))
             }

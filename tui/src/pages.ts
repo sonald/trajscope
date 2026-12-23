@@ -381,10 +381,17 @@ function hints(vm: Json): string {
       if (p?.stage === "confirm") return "Enter 发送 · Esc 取消"
       if (p?.stage === "running") return "正在运行 · Esc 停下（已有的回答会留着，再运行会接着做）"
       if (p?.stage === "planning") return "正在算要发多少 · Esc 不做了"
-      if (p?.stage === "new")
+      if (p?.stage === "new") {
+        if (p.new?.editing) return "改这一列的问题 · Enter 改好了 · Esc 不改"
         return p.new?.step === "question" ? "写一个是非问题 · Enter 下一步 · Esc 不加了" : "j/k 选标注 · Enter 选定 · Esc 上一步"
-      const next = p?.next ? ` · Enter ${p.next}` : ""
-      return `j/k 换判定列 · Tab 换页签${next} · n 加一列 · Esc 回主页`
+      }
+      const k = p?.keys ?? {}
+      if (!p?.judges?.length) return `${k.new ?? "n"} 加一列   ${k.back ?? "Esc"} 回主页`
+      if (p?.focus === "rows")
+        return `${k.row_down ?? "j"}/${k.row_up ?? "k"} 选   ${k.open ?? "Enter"} 在对话里看那一步   ${k.tab ?? "Tab"} 换页签   ${k.row_back ?? "Esc"} 回到判定列`
+      const go = p?.card?.go ? `${k.start ?? "Enter"} ${p.card.go}   ` : ""
+      const edit = p?.card?.edit ? `${k.edit ?? "e"} 改问题   ` : ""
+      return `${k.down ?? "j"}/${k.up ?? "k"} 换一列   ${go}${k.rows ?? "↓"} 到下面的列表   ${edit}${k.new ?? "n"} 加一列   ${k.back ?? "Esc"} 回主页`
     }
     case "review":
       return vm.editing ? "改查询（要有 traj_id 列）· Enter 运行 · Esc 不改了" : `j/k 移动（往下就是跳过）· Enter 打开去标 · / 改查询${ask} · Ctrl+E 导出 · Esc 回主页`
@@ -465,83 +472,181 @@ function settings(frame: Frame, r: Rect, vm: Json, st: Styles) {
   put(frame, r.x, y, m.ready ? "阅读器里按 a 问这条会话，s 让模型写回合摘要。" : "打开并给了 key 之后，阅读器里才有问这条会话。", r.columns, st.muted)
 }
 
-/** 判定列 (05 M5-7, board Data-judge): the answers beside people's labels, and the three steps. */
+/** 判定列 (design/v4 B3): the columns on the left; on the right the open one's question, its
+ *  three steps, the trial as figures and a 2×2 grid, what 对全部运行 sends, then the items
+ *  the model disagreed on with its reason. */
 function judges(frame: Frame, r: Rect, vm: Json, st: Styles) {
   const p = vm.page
-  let y = r.y
   if (p?.new) {
     newJudge(frame, r, p, st)
     return
   }
+  const keys = p?.keys ?? {}
+  let y = r.y
   if (!p || p.judges.length === 0) {
     title(frame, r, y++, "判定列", st)
     y++
-    put(frame, r.x, y++, "还没有判定列。一列是一个是非问题，先在人工标过的轨迹上试跑，过线才能对全部运行。", r.columns, st.muted)
-    put(frame, r.x, y++, "按 n 加一列", r.columns, st.muted)
+    put(frame, r.x, y++, "还没有判定列。", r.columns)
+    for (const l of wrap(p?.about ?? "", Math.min(r.columns, 90))) put(frame, r.x, y++, l, r.columns, st.muted)
+    y++
+    put(frame, r.x, y++, `${keys.new ?? "n"} 加一列`, r.columns, st.bold)
     if (p?.failed) put(frame, r.x, y++, p.failed, r.columns, st.bad)
     return
   }
-  title(frame, r, y++, `判定列：${p.name}`, st)
-  let x = r.x
-  p.judges.forEach((j: Json, i: number) => {
-    const label = `${j.name} · ${j.state}`
-    put(frame, x, y, label, r.columns - (x - r.x), i === p.at ? st.sel : st.muted)
-    x += widthOf(label) + 3
-  })
+  const LW = Math.min(54, Math.max(36, Math.floor(r.columns * 0.24)))
+  const onJudges = p.focus === "judges"
+  // The columns, and how far each got.
+  const x0 = put2(frame, r.x, y, "判定列", st.bold)
+  put(frame, x0 + 2, y, p.count ?? "", LW - (x0 + 2 - r.x), st.muted)
   y += 2
-  const side = Math.min(44, Math.floor(r.columns * 0.4))
-  const left: Rect = { x: r.x, y, columns: r.columns - side - 3, rows: r.rows - (y - r.y) }
-  const right: Rect = { x: r.x + r.columns - side, y, columns: side, rows: left.rows }
-  // The table.
-  let ly = left.y
-  const names = ["all", "trial", "disagree"]
-  let tx = left.x
-  p.tabs.forEach((t: [string, number], i: number) => {
-    const label = names[i] === "trial" ? t[0] : `${t[0]} ${t[1]}`
-    put(frame, tx, ly, label, left.columns - (tx - left.x), p.tab === names[i] ? st.bold : st.muted)
-    tx += widthOf(label) + 3
+  p.judges.forEach((j: Json, i: number) => {
+    if (y + 2 > r.y + r.rows - 2) return
+    const on = i === p.at
+    if (on) {
+      paint(frame, { x: r.x, y, columns: LW, rows: 2 }, st.sel)
+      for (let k = 0; k < 2; k++) text(frame, r.x, y + k, "▌", onJudges ? st.selBold : st.sel)
+    }
+    put(frame, r.x + 2, y, j.name, LW - 3, on ? st.selBold : undefined)
+    const subStyle = j.failed ? (on && st.pal ? frame.styles.style({ fg: st.pal.bad, bg: st.pal.sel }) : st.bad) : on ? st.sel : st.muted
+    put(frame, r.x + 2, y + 1, j.sub, LW - 3, subStyle)
+    y += 3
   })
-  ly += 2
-  const cw = Math.max(10, left.columns - 34)
-  const head = `${truncate("轨迹", cw).padEnd(cw)}  人工  模型写的          和人工比`
-  put(frame, left.x, ly++, head, left.columns, st.muted)
-  if (p.rows.length === 0) put(frame, left.x, ly++, p.tab === "all" ? "还没有回答" : "没有", left.columns, st.muted)
-  for (const row of p.rows) {
-    if (ly >= left.y + left.rows) break
-    const name = truncate(row.title, cw)
-    const ans = `${row.answer}${row.steps ? " " + row.steps : ""}`
-    const l = `${name}${" ".repeat(Math.max(0, cw - widthOf(name)))}  ${(row.human || "").padEnd(4)}  ${truncate(ans, 16)}${" ".repeat(Math.max(0, 16 - widthOf(truncate(ans, 16))))}  `
-    put(frame, left.x, ly, l, left.columns)
-    put(frame, left.x + widthOf(l), ly++, row.agree, left.columns - widthOf(l), row.agree === "不一致" ? st.bad : st.muted)
+  put(frame, r.x + 2, y, `+ 加一列  ${keys.new ?? "n"}`, LW - 3, st.muted)
+  for (let yy = r.y; yy < r.y + r.rows; yy++) text(frame, r.x + LW + 2, yy, "│", st.kind.track)
+
+  const RX = r.x + LW + 5
+  const RW = r.x + r.columns - RX
+  let ry = r.y
+  put(frame, RX, ry++, p.name, RW, st.bold)
+  for (const l of wrap(p.question, RW).slice(0, 2)) put(frame, RX, ry++, l, RW)
+  ry++
+  // 问题 → 在你标过的上试跑 → 对全部运行.
+  let sx = RX
+  const steps: Json[] = p.steps ?? []
+  steps.forEach((s, i) => {
+    const current = !s.done && steps.slice(0, i).every((x) => x.done)
+    const label = s.done ? `✓ ${s.text}` : `${i + 1} ${s.text}`
+    sx = put2(frame, sx, ry, label, current ? st.bold : s.done ? undefined : st.muted)
+    if (i < steps.length - 1) sx = put2(frame, sx + 2, ry, "────", st.kind.track) + 2
+  })
+  ry += 2
+  // The trial: three figures, then the grid; what 对全部运行 sends on the right.
+  const top = ry
+  let bottom = ry
+  let cardX = RX
+  const tr = p.trial
+  if (tr) {
+    let fy = top
+    for (const f of tr.figures as Json[]) {
+      put(frame, RX, fy++, f.big, 28, st.bold)
+      put(frame, RX, fy++, f.label, 28)
+      put(frame, RX, fy++, f.sub, 28, st.muted)
+      fy++
+    }
+    const GX = RX + 32
+    const CW = 14
+    const LBL = 9
+    const cx = (c: number) => GX + LBL + c * (CW + 2)
+    put(frame, cx(0) + Math.floor((CW - 7) / 2), top, "模型 是", 7, st.muted)
+    put(frame, cx(1) + Math.floor((CW - 7) / 2), top, "模型 否", 7, st.muted)
+    const c = st.pal
+    const agree = c ? frame.styles.style({ fg: c.ink, bg: mix(c.ink, c.bg, 0.68), bold: true }) : frame.styles.style({ inverse: true, bold: true })
+    const differ = c ? frame.styles.style({ fg: c.ink, bg: c.bad_soft ?? mix(c.bad, c.bg, 0.7), bold: true }) : frame.styles.style({ bg: 1, bold: true })
+    const cross = c ? frame.styles.style({ fg: c.bad, bg: c.bad_soft ?? mix(c.bad, c.bg, 0.7) }) : frame.styles.style({ bg: 1 })
+    ;(tr.grid as Json[][]).forEach((row, i) => {
+      const gy = top + 2 + i * 4
+      put(frame, GX, gy + 1, i === 0 ? "人工 是" : "人工 否", LBL, st.muted)
+      row.forEach((cell, j) => {
+        const box: Rect = { x: cx(j), y: gy, columns: CW, rows: 3 }
+        paint(frame, box, cell.agree ? agree : differ)
+        const n = String(cell.n)
+        text(frame, box.x + Math.floor((CW - widthOf(n)) / 2), gy + 1, n, cell.agree ? agree : differ)
+        if (!cell.agree) text(frame, box.x + CW - 2, gy, "✗", cross)
+      })
+    })
+    let ny = top + 2 + 2 * 4
+    put(frame, GX + LBL, ny++, tr.note, cx(1) + CW - GX - LBL + 12, st.muted)
+    if (tr.by) put(frame, GX + LBL, ny++, tr.by, RX + RW - GX - LBL, st.muted)
+    bottom = Math.max(fy - 1, ny)
+    cardX = cx(1) + CW + 8
   }
-  // The steps.
-  let ry = right.y
-  const head2 = (s: string) => put(frame, right.x, ry++, s, right.columns, st.bold)
-  const kv = (k: string, v: string, note = "") =>
-    line(frame, right, ry++, `  ${k}`, note ? `${v}（${note}）` : v, st, undefined, undefined)
-  head2("问题")
-  for (const l of wrap(p.question, right.columns - 2).slice(0, 4)) put(frame, right.x + 2, ry++, l, right.columns - 2)
-  put(frame, right.x + 2, ry++, p.codes, right.columns - 2, st.muted)
+  const card = p.card
+  if (card) {
+    // A narrow terminal: the card under the grid.
+    let cy = top
+    if (RX + RW - cardX < 36) {
+      cardX = RX
+      cy = bottom + 2
+    }
+    const cw = RX + RW - cardX
+    put(frame, cardX, cy++, card.title, cw, st.bold)
+    for (const l of card.lines as string[]) for (const w of wrap(l, cw)) put(frame, cardX, cy++, w, cw, card.warn ? st.bad : st.muted)
+    if (p.stage === "running" && p.progress) {
+      const [done, total] = p.progress as [number, number]
+      const bw = Math.min(40, cw)
+      const fill = total ? Math.round((done / total) * bw) : 0
+      cy++
+      put2(frame, cardX, cy, "█".repeat(fill), st.bold)
+      put2(frame, cardX + fill, cy++, "░".repeat(bw - fill), st.muted)
+      cy++
+      put(frame, cardX, cy++, `${keys.stop ?? "Esc"} 停下`, cw, st.bold)
+    } else if (card.go || card.edit) {
+      cy++
+      let kx = cardX
+      if (card.go) {
+        kx = put2(frame, kx, cy, keys.start ?? "Enter", st.bold)
+        kx = put2(frame, kx + 1, cy, card.go) + 5
+      }
+      if (card.edit) {
+        kx = put2(frame, kx, cy, keys.edit ?? "e", st.bold)
+        put2(frame, kx + 1, cy, "改问题", st.muted)
+      }
+      cy++
+    }
+    // What the last Enter did, or why it could not.
+    for (const [m, style] of [[p.last, undefined], [p.failed, st.bad]] as [string, any][])
+      if (m) for (const w of wrap(m, cw).slice(0, 3)) put(frame, cardX, ++cy, w, cw, style)
+    bottom = Math.max(bottom, cy)
+  }
+  // The items: 不一致 / 试跑的 / 全部.
+  ry = bottom + 2
+  if (ry >= r.y + r.rows - 2) return
+  let tx = RX
+  for (const t of p.tabs as Json[]) {
+    const label = ` ${t.label} `
+    tx = put2(frame, tx, ry, label, t.on ? st.selBold : st.muted) + 2
+  }
+  tx = put2(frame, tx, ry, `${keys.tab ?? "Tab"} 换`, st.muted)
+  const note = p.rows_note ?? ""
+  if (tx + 4 + widthOf(note) <= RX + RW) right(frame, RX, ry, note, RW, st.muted)
   ry++
-  head2("在人工标过的轨迹上试跑")
-  if (p.trial) {
-    kv("一致", p.trial.agree)
-    kv("判“是”的准确率", p.trial.precision, p.trial.precision_bar)
-    kv("“是”的召回率", p.trial.recall, p.trial.recall_bar)
-    for (const l of wrap(`${p.trial.passed ? "✓ " : ""}${p.trial.why}`, right.columns - 2).slice(0, 2))
-      put(frame, right.x + 2, ry++, l, right.columns - 2, p.trial.passed ? undefined : st.bad)
-  } else put(frame, right.x + 2, ry++, "还没试跑", right.columns - 2, st.muted)
+  for (let c = RX; c < RX + RW; c++) text(frame, c, ry, "─", st.kind.track)
   ry++
-  head2("对全部运行")
-  if (p.counts.some((c: [string, number]) => c[1] > 0))
-    put(frame, right.x + 2, ry++, p.counts.map((c: [string, number]) => `${c[0]} ${c[1]}`).join(" · "), right.columns - 2)
-  if (p.model) kv("模型", p.model)
-  if (p.progress) put(frame, right.x + 2, ry++, `正在运行 ${p.progress[0]} / ${p.progress[1]}`, right.columns - 2, st.accent)
-  else if (p.stage === "planning") put(frame, right.x + 2, ry++, "正在算要发多少……", right.columns - 2, st.muted)
-  else if (!p.llm) put(frame, right.x + 2, ry++, "LLM 功能没打开（, 去设置）：只能看", right.columns - 2, st.muted)
-  else if (p.next) put(frame, right.x + 2, ry++, `Enter ${p.next}`, right.columns - 2, st.bold)
-  for (const [m, style] of [[p.last, st.muted], [p.failed, st.bad]] as [string, any][])
-    if (m) for (const l of wrap(m, right.columns - 2).slice(0, 3)) put(frame, right.x + 2, ry++, l, right.columns - 2, style)
+  const rows: Json[] = p.rows ?? []
+  if (!rows.length) put(frame, RX, ry, p.rows_empty ?? "", RW, st.muted)
+  // Two lines a row; the list scrolls to keep the selected row on screen.
+  const room = Math.max(1, Math.floor((r.y + r.rows - ry) / 2))
+  const first = Math.max(0, Math.min(p.row - room + 1, rows.length - room))
+  const TW = Math.min(30, Math.max(18, Math.floor(RW * 0.18)))
+  rows.slice(first, first + room).forEach((row, k) => {
+    const i = first + k
+    const on = i === p.row && !onJudges
+    const style = on ? st.sel : undefined
+    if (on) paint(frame, { x: RX - 1, y: ry, columns: RW + 1, rows: 1 }, st.sel)
+    const muted = on ? st.sel : st.muted
+    put(frame, RX, ry, row.title, TW, style)
+    let x = put2(frame, RX + TW + 2, ry, row.sub, muted) + 3
+    if (row.you) x = put2(frame, x, ry, `你 ${row.you} · `, style)
+    x = put2(frame, x, ry, "模型 ", style)
+    const red = on && st.pal ? frame.styles.style({ fg: st.pal.bad, bg: st.pal.sel }) : st.bad
+    x = put2(frame, x, ry, row.model, row.agree === false ? red : style)
+    if (row.agree === false) x = put2(frame, x + 1, ry, "✗", red)
+    const step = row.step ? `${row.step} ›` : "›"
+    const sw = widthOf(step)
+    put(frame, x + 2, ry, row.why, RX + RW - x - 2 - sw - 3, style)
+    right(frame, RX, ry, step, RW, muted)
+    ry += 2
+  })
   if (p.stage === "confirm" && p.send) judgeBox(frame, r, p.send, st)
 }
 
@@ -549,12 +654,13 @@ function judges(frame: Frame, r: Rect, vm: Json, st: Styles) {
 function newJudge(frame: Frame, r: Rect, p: Json, st: Styles) {
   const n = p.new
   let y = r.y
-  title(frame, r, y++, "加一列判定", st)
+  title(frame, r, y++, n.editing ? `改问题：${p.name}` : "加一列判定", st)
   y++
   put(frame, r.x, y++, "问题", r.columns, st.bold)
   const q = n.step === "question" ? `${n.draft}▏` : n.draft
   for (const l of wrap(q, r.columns - 2).slice(0, 3)) put(frame, r.x + 2, y++, l, r.columns - 2)
   put(frame, r.x + 2, y++, "回答是、否或说不清，并写出依据的步骤。", r.columns - 2, st.muted)
+  if (n.note) for (const l of wrap(n.note, r.columns - 2)) put(frame, r.x + 2, y++, l, r.columns - 2, st.bad)
   y++
   if (n.step !== "question") {
     put(frame, r.x, y++, n.step === "yes" ? "人工标了哪个标注，算“是”" : `“是”= ${n.yes}；哪个标注算“否”`, r.columns, st.bold)

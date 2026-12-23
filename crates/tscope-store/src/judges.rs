@@ -160,6 +160,24 @@ impl Judges {
         Ok(n > 0)
     }
 
+    /// A new question: the calibration and the answers were for the old one, so they go (the
+    /// snapshot follows). How many answers went.
+    pub fn set_question(&self, name: &str, question: &str) -> Result<usize> {
+        let tx = self.conn.unchecked_transaction()?;
+        let n = tx.execute(
+            "UPDATE judges SET question = ?2, cal_model = NULL, cal_version = NULL, cal_passed = NULL, cal_detail = NULL,
+               cal_at = NULL WHERE name = ?1",
+            params![name, question],
+        )?;
+        if n == 0 {
+            bail!("没有叫 {name} 的判定列");
+        }
+        let gone = tx.execute("DELETE FROM verdicts WHERE judge = ?1", [name])?;
+        tx.commit()?;
+        self.snapshot()?;
+        Ok(gone)
+    }
+
     /// Keep a calibration's outcome; the snapshot follows it.
     pub fn set_calibration(&self, name: &str, c: &Calibrated) -> Result<()> {
         let n = self.conn.execute(

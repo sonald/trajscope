@@ -165,13 +165,26 @@ cancel = { keys = ["escape"], name = "不改了" }
 name = "判定列"
 parent = "global"
 [scope.judges.actions]
+down = { keys = ["j"], name = "下一列" }
+up = { keys = ["k"], name = "上一列" }
+rows = { keys = ["down"], name = "到下面的列表" }
+start = { keys = ["enter"], name = "先看要发什么（试跑、对全部运行）" }
+edit = { keys = ["e"], name = "改问题" }
 new = { keys = ["n"], name = "加一列" }
-down = { keys = ["j", "down"], name = "下一列" }
-up = { keys = ["k", "up"], name = "上一列" }
 next_tab = { keys = ["tab", "right"], name = "下一页签" }
 prev_tab = { keys = ["shift+tab", "left"], name = "上一页签" }
-start = { keys = ["enter"], name = "下一步（试跑、对全部运行）" }
 back = { keys = ["escape", "backspace"], name = "回主页" }
+
+[scope."judges.rows"]
+name = "判定列：下面的列表"
+parent = "global"
+[scope."judges.rows".actions]
+down = { keys = ["j", "down"], name = "下一条" }
+up = { keys = ["k", "up"], name = "上一条（到顶回到判定列）" }
+open = { keys = ["enter"], name = "在对话里看引用的那一步" }
+next_tab = { keys = ["tab", "right"], name = "下一页签" }
+prev_tab = { keys = ["shift+tab", "left"], name = "上一页签" }
+back = { keys = ["escape"], name = "回到判定列" }
 
 [scope."judges.confirm"]
 name = "判定列：发给模型之前"

@@ -110,8 +110,13 @@ fn the_judges_page(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Judges);
     let vm = |cx: &mut VisualTestContext| app.read_with(cx, |v, _| v.judges.as_ref().unwrap().vm());
-    assert_eq!(vm(cx).next.as_deref(), Some("试跑"));
-    assert_eq!(vm(cx).tabs[1].0, "试跑的 10 条");
+    // The size of the trial is worked out in the background (design/v4 B3); nothing goes.
+    wait(&app, cx);
+    let c = vm(cx).card.unwrap();
+    assert_eq!(c.title, "在你标过的 10 条上试跑");
+    assert!(c.lines[2].contains("10 次请求"), "{c:?}");
+    assert_eq!(vm(cx).tabs[1].label, "试跑的 10 条");
+    assert!(stub.0.lock().unwrap().is_empty());
 
     // Enter: planned, then the send box; nothing sent. Esc closes it; keys do not leak.
     cx.simulate_keystrokes("enter");
@@ -141,12 +146,37 @@ fn the_judges_page(cx: &mut TestAppContext) {
     let v = vm(cx);
     assert_eq!(v.stage, Stage::Idle);
     let t = v.trial.unwrap();
-    assert!(t.passed && t.agree == "10 / 10", "{t:?}");
-    assert_eq!(v.judges[0].state, "已过线");
-    assert_eq!(v.next.as_deref(), Some("对全部运行"));
-    assert_eq!(v.rows.len(), 10);
-    assert!(v.rows.iter().all(|r| r.agree == "一致"));
+    assert!(t.passed && t.figures[0].big == "100%", "{t:?}");
+    // Every session here was labelled: the trial answered all of them.
+    assert!(v.judges[0].sub.starts_with("本机会话 · 已对 10 条运行 · "), "{}", v.judges[0].sub);
+    assert!(v.steps[1].done && v.steps[2].done);
+    let c = v.card.unwrap();
+    assert_eq!((c.title.as_str(), c.go.is_none()), ("已对全部 10 条运行", true));
+    assert_eq!(c.lines[0], "是 5 · 否 5 · 说不清 0 · 没判定 0");
+    assert_eq!(v.tabs[0].label, "不一致 0");
+    assert!(v.rows.is_empty());
     assert!(stub.0.lock().unwrap().iter().all(|b| !b.contains("test-key-9")));
+    // Tab: the trial's rows; ↓ into the list, j/k there, Enter opens the trajectory.
+    cx.simulate_keystrokes("tab");
+    let v = vm(cx);
+    assert_eq!(v.rows.len(), 10);
+    assert!(v.rows.iter().all(|r| r.agree == Some(true)));
+    cx.simulate_keystrokes("down j");
+    let v = vm(cx);
+    assert_eq!((v.focus, v.row, v.at), (tscope_service::judge::Focus::Rows, 1, 0));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Reader);
+    // Back from the reader: the page as it was, on the same row.
+    cx.simulate_keystrokes("backspace");
+    cx.run_until_parked();
+    assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Judges);
+    let v = vm(cx);
+    assert_eq!((v.focus, v.row), (tscope_service::judge::Focus::Rows, 1));
+    // Esc in the list goes back up to the columns, not away.
+    cx.simulate_keystrokes("escape");
+    assert_eq!(vm(cx).focus, tscope_service::judge::Focus::Judges);
+    assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Judges);
 
     // 加一列: the question box takes the letters (j, h stay text), Enter goes on to the labels.
     cx.simulate_keystrokes("n");

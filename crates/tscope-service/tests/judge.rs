@@ -262,8 +262,9 @@ fn a_column_below_the_line_sends_nothing_more() {
     assert!(q.tql("judged | select traj_id", judge::now()).unwrap().rows.is_empty());
 }
 
-/// The 判定列 page in the terminal app's core: Enter plans, the send box shows what goes,
-/// Esc there sends nothing, Enter sends; the trial's numbers and rows come back.
+/// The 判定列 page in the terminal app's core (design/v4 B3): the size shows before Enter
+/// without sending anything, Enter opens the send box, Esc there sends nothing, Enter sends;
+/// the trial's figures and grid come back, and 对全部运行 then covers the judge's scope.
 #[test]
 fn the_judges_page_in_the_shell() {
     use tscope_service::shell::{LlmEnv, Screen, Shell};
@@ -284,14 +285,28 @@ fn the_judges_page_in_the_shell() {
     sh.key("p");
     assert_eq!(sh.screen, Screen::Judges);
     let vm = sh.vm();
-    assert_eq!(vm["page"]["judges"][0]["state"], "没试跑");
-    assert_eq!(vm["page"]["llm"], false);
+    let p = &vm["page"];
+    assert_eq!(p["count"], "1 列");
+    assert_eq!(p["judges"][0]["sub"], "本机会话 · 还没试跑，你标了“是”5 条、“否”5 条");
+    assert_eq!(p["llm"], false);
+    assert_eq!(p["card"]["title"], "模型功能没打开");
+    assert_eq!(p["steps"][1]["text"], "在你标过的 10 条上试跑");
+    assert_eq!(p["steps"][2]["text"], "对全部 16 条运行");
+    assert!(p["trial"].is_null());
+    assert_eq!(p["keys"]["start"], "Enter");
     sh.key("enter");
-    assert!(sh.vm()["page"]["failed"].as_str().unwrap().contains("LLM 功能没有打开"));
+    assert!(sh.vm()["page"]["failed"].as_str().unwrap().contains("模型功能没有打开"));
     sh.llm = Some(LlmEnv { config, keys, http: stub.clone() });
     sh.key("escape");
     sh.key("p");
-    assert_eq!(sh.vm()["page"]["next"], "试跑");
+    // The size of the next step is worked out in the background; nothing is sent for it.
+    sh.settle();
+    let vm = sh.vm();
+    let card = &vm["page"]["card"];
+    assert_eq!(card["title"], "在你标过的 10 条上试跑");
+    assert_eq!(card["go"], "先看要发什么");
+    assert!(card["lines"][2].as_str().unwrap().contains("10 次请求"), "{card}");
+    assert_eq!(stub.n(), 0);
     sh.key("enter");
     sh.settle();
     let vm = sh.vm();
@@ -314,28 +329,117 @@ fn the_judges_page_in_the_shell() {
     let vm = sh.vm();
     let p = &vm["page"];
     assert_eq!(p["stage"], "idle");
-    assert_eq!(p["trial"]["agree"], "10 / 10");
-    assert_eq!(p["trial"]["passed"], true);
-    assert_eq!(p["judges"][0]["state"], "已过线");
-    assert_eq!(p["next"], "对全部运行");
-    assert_eq!(p["tabs"][1][0], "试跑的 10 条");
-    assert_eq!(p["rows"].as_array().unwrap().len(), 10);
-    assert!(
-        p["rows"].as_array().unwrap().iter().any(|r| r["answer"] == "是" && r["steps"] == "#2" && r["agree"] == "一致")
+    let t = &p["trial"];
+    assert_eq!(t["passed"], true);
+    assert_eq!(
+        (t["figures"][0]["big"].as_str(), t["figures"][0]["sub"].as_str()),
+        (Some("100%"), Some("10 条里 10 条"))
     );
+    assert_eq!(
+        t["grid"],
+        json!([[{"n": 5, "agree": true}, {"n": 0, "agree": false}], [{"n": 0, "agree": false}, {"n": 5, "agree": true}]])
+    );
+    assert_eq!(p["judges"][0]["sub"], "本机会话 · 试跑过，一致 100%，还没对全部运行");
+    assert_eq!(p["steps"][1]["done"], true);
+    assert_eq!(p["tabs"][0]["label"], "不一致 0");
+    assert_eq!(p["tabs"][1]["label"], "试跑的 10 条");
+    assert!(p["rows"].as_array().unwrap().is_empty());
+    assert!(!p["rows_empty"].as_str().unwrap().is_empty());
     assert!(p["last"].as_str().unwrap().contains("这次发了 10 条"), "{p}");
-    // 对全部运行: planned and shown; 10 kept, 6 to send.
+    // 对全部运行: its size, then the send box; the 10 answered are not sent again.
+    sh.settle();
+    let vm = sh.vm();
+    let card = &vm["page"]["card"];
+    assert_eq!(card["title"], "对全部 16 条运行");
+    assert!(card["lines"][1].as_str().unwrap().contains("10 条已经有回答"), "{card}");
     sh.key("enter");
     sh.settle();
     let vm = sh.vm();
     assert_eq!(vm["page"]["send"]["what"], "对全部 16 条运行");
     assert!(vm["page"]["send"]["note"].as_str().unwrap().contains("10 条已经有回答"));
     sh.key("escape");
+    // The trial's rows, and the list's own keys.
     sh.key("tab");
-    assert_eq!(sh.vm()["page"]["tab"], "disagree");
-    assert!(sh.vm()["page"]["rows"].as_array().unwrap().is_empty());
-    sh.key("tab");
-    assert_eq!(sh.vm()["page"]["tab"], "all");
+    let vm = sh.vm();
+    assert_eq!(vm["page"]["tab"], "trial");
+    let rows = vm["page"]["rows"].as_array().unwrap().clone();
+    assert_eq!(rows.len(), 10);
+    assert!(rows.iter().any(|r| r["you"] == "是" && r["model"] == "是" && r["agree"] == true));
+    sh.key("down");
+    assert_eq!(sh.vm()["page"]["focus"], "rows");
+    sh.key("j");
+    assert_eq!(sh.vm()["page"]["row"], 1);
+    assert_eq!(sh.vm()["page"]["at"], 0, "j moves in the list, not between columns");
+    // Enter opens the row's trajectory in the reader.
+    sh.key("enter");
+    assert_eq!(sh.screen, Screen::Reader);
+    assert_eq!(stub.n(), 10);
+}
+
+/// 改问题: the open column's question changes, and its trial and answers go with the old one.
+#[test]
+fn changing_a_question_starts_its_trial_over() {
+    use tscope_service::shell::{LlmEnv, Shell};
+    let dir = tempfile::tempdir().unwrap();
+    let (data, ids) = setup(dir.path());
+    for i in 0..5 {
+        label(&data, &ids, &format!("EDIT_TESTS {i}"), "pass");
+        label(&data, &ids, &format!("plain {i}"), "fail");
+    }
+    // The stub says 是 to EDIT_TESTS: with the labels the other way round the trial fails.
+    judge::new(&data, "改测试", "这条轨迹有没有改动测试文件？", "fail", "pass").unwrap();
+    let config = dir.path().join("config");
+    let keys = std::sync::Arc::new(MemoryKeys::default());
+    settings(&keys).save(&config).unwrap();
+    let stub = std::sync::Arc::new(Stub::default());
+    let mut sh = Shell::new(&data, 0);
+    sh.llm = Some(LlmEnv { config, keys, http: stub.clone() });
+    sh.key("p");
+    sh.settle();
+    sh.key("enter");
+    sh.settle();
+    sh.key("enter");
+    sh.settle();
+    assert_eq!(stub.n(), 10);
+    let vm = sh.vm();
+    let p = &vm["page"];
+    assert_eq!(p["judges"][0]["failed"], true);
+    assert!(p["judges"][0]["sub"].as_str().unwrap().contains("先改问题"), "{p}");
+    assert_eq!(p["card"]["title"], "先改问题，再试跑");
+    assert!(p["card"]["go"].is_null());
+    assert_eq!(p["tabs"][0]["label"], "不一致 10");
+    // Enter does not send the same question again.
+    sh.key("enter");
+    sh.settle();
+    assert_eq!(sh.vm()["page"]["stage"], "idle");
+    assert!(sh.vm()["page"]["failed"].as_str().unwrap().contains("先改问题"));
+    assert_eq!(stub.n(), 10);
+    // e: the question to change, its old text in the box.
+    sh.key("e");
+    let vm = sh.vm();
+    assert_eq!(vm["page"]["stage"], "new");
+    assert_eq!(vm["page"]["new"]["editing"], true);
+    assert_eq!(vm["page"]["new"]["draft"], "这条轨迹有没有改动测试文件？");
+    assert!(vm["page"]["new"]["note"].as_str().unwrap().contains("10 条回答都作废"), "{vm}");
+    // Esc leaves it as it was.
+    sh.key("escape");
+    assert_eq!(judge::trial_rows(&data, &judge::get(&data, "改测试").unwrap(), "claude-opus-5-5").unwrap().len(), 10);
+    sh.key("e");
+    for _ in 0.."这条轨迹有没有改动测试文件？".chars().count() {
+        sh.key("backspace");
+    }
+    sh.type_text("这条轨迹没改测试吗？");
+    sh.key("enter");
+    let vm = sh.vm();
+    let p = &vm["page"];
+    assert_eq!(p["stage"], "idle", "{p}");
+    assert_eq!(p["question"], "这条轨迹没改测试吗？");
+    assert!(p["trial"].is_null());
+    assert_eq!(p["judges"][0]["failed"], false);
+    assert!(p["judges"][0]["sub"].as_str().unwrap().contains("还没试跑"));
+    let j = judge::get(&data, "改测试").unwrap();
+    assert!(j.calibration.is_none());
+    assert!(judge::trial_rows(&data, &j, "claude-opus-5-5").unwrap().iter().all(|r| r.answer.is_empty()));
     assert_eq!(stub.n(), 10);
 }
 
@@ -485,7 +589,7 @@ fn writing_a_judge_on_the_page() {
     assert_eq!(vm["page"]["stage"], "idle", "{vm}");
     assert_eq!(vm["page"]["name"], "hj");
     assert_eq!(vm["page"]["question"], "hj，改过测试吗");
-    assert_eq!(vm["page"]["judges"][0]["state"], "没试跑");
+    assert!(vm["page"]["judges"][0]["sub"].as_str().unwrap().contains("还没试跑"), "{vm}");
     let j = judge::get(&data, "hj").unwrap();
     assert_eq!((j.yes_code.as_str(), j.no_code.as_str()), ("fail", "pass"));
     // Esc while writing goes back a step, then away; nothing made.
