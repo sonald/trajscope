@@ -66,9 +66,9 @@
   },
   "layout": {
     "top_bar": 56,
-    "outline": 264,
-    "body_max": 760,
-    "detail": 440,
+    "outline": 306,
+    "body_max": 900,
+    "detail": 640,
     "row_min": 44,
     "gutter": 24
   },

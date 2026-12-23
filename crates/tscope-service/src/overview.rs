@@ -28,6 +28,32 @@ pub struct Overview {
     pub lines_removed: u32,
     pub time: Vec<TimeShare>,
     pub time_total_ms: i64,
+    /// The four big numbers (design/v4): how long, how many steps, what it cost, lines changed;
+    /// each (number, what it is under it).
+    pub numbers: Vec<Big>,
+    /// Every turn, what came of it (design/v4 每个回合做了什么).
+    pub turns: Vec<TurnRow>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Big {
+    pub value: String,
+    /// Drawn lighter after the value ("−33" after "+193").
+    pub light: String,
+    pub sub: String,
+}
+
+/// A turn on the 概览: what you asked and what came of it.
+#[derive(Clone, Debug, Serialize)]
+pub struct TurnRow {
+    pub turn: usize,
+    pub title: String,
+    /// In red before the rest: "你纠正", "测试失败 3 次".
+    pub tag: String,
+    pub outcome: String,
+    /// "2 分钟 · 6 步".
+    pub size: String,
+    pub seq: Option<u32>,
 }
 
 /// A turn you started, and what came of it.
@@ -107,19 +133,21 @@ pub fn build(m: &ReaderModel, t: &Trajectory) -> Overview {
     let commit = all_steps.iter().rev().find_map(|s| commit_of(s, t));
     let last_of = |tag: &str| all_steps.iter().rev().find(|s| s.tag == tag).copied();
     let mut result = Vec::new();
-    match (&commit, files_sum.len()) {
-        (Some(h), _) => result.push(format!("{}。", committed(h))),
-        (None, 0) => result.push("没有编辑文件的调用。".to_string()),
-        (None, n) => result.push(format!("改了 {n} 个文件，没有提交。")),
-    }
-    if let Some(s) = last_of("测试") {
-        result.push(match s.status {
-            StepStatus::Failed => {
-                format!("最后一次测试没过（{}）。", s.outcome.clone().unwrap_or_else(|| "失败".into()))
-            }
-            StepStatus::Interrupted => "最后一次测试被中断。".into(),
-            _ => "最后一次测试通过。".into(),
-        });
+    let test_fails = all_steps.iter().filter(|s| s.tag == "测试" && s.status == StepStatus::Failed).count();
+    let tests = match last_of("测试") {
+        Some(s) if s.status == StepStatus::Failed => {
+            format!("最后一次测试没过（{}）", s.outcome.clone().unwrap_or_else(|| "失败".into()))
+        }
+        Some(s) if s.status == StepStatus::Interrupted => "最后一次测试被中断".into(),
+        Some(_) if test_fails > 0 => format!("测试失败 {test_fails} 次后全部通过"),
+        Some(_) => "最后一次测试通过".into(),
+        None => String::new(),
+    };
+    match files_sum.len() {
+        0 if tests.is_empty() => result.push("没有编辑文件的调用。".to_string()),
+        0 => result.push(format!("没有编辑文件的调用，{tests}。")),
+        n if tests.is_empty() => result.push(format!("改了 {n} 个文件。")),
+        n => result.push(format!("改了 {n} 个文件，{tests}。")),
     }
     if let Some(s) = last_of("检查") {
         result.push(if s.status == StepStatus::Failed {
@@ -128,24 +156,25 @@ pub fn build(m: &ReaderModel, t: &Trajectory) -> Overview {
             "最后一次检查通过。".into()
         });
     }
+    let corrections = m.highlights.iter().filter(|h| h.kind == HighlightKind::Corrected).count();
+    match corrections {
+        0 => {}
+        1 => result.push("你纠正了一次。".into()),
+        n => result.push(format!("你纠正了 {n} 次。")),
+    }
+    match (&commit, files_sum.len()) {
+        (Some(h), _) => result.push(format!("{}。", committed(h))),
+        (None, 0) => {}
+        (None, _) => result.push("没有提交。".into()),
+    }
     if m.turns.last().is_some_and(|t| t.tags.iter().any(|g| g == "被你中断")) {
         result.push("最后一个回合被你中断。".into());
     }
 
     // Facts.
-    let tz = m.tz_offset_min;
-    let first_ts = t.events.iter().find_map(|e| e.ts);
-    let last_ts = t.events.iter().rev().find_map(|e| e.ts);
     let mut facts = Vec::new();
-    if let (Some(a), Some(b)) = (first_ts, last_ts) {
-        let (_, ma, da) = civil(a, tz);
-        let (_, mb, db) = civil(b, tz);
-        let when = if (ma, da) == (mb, db) {
-            format!("{ma}月{da}日 {}–{}", clock(a, tz), clock(b, tz))
-        } else {
-            format!("{ma}月{da}日 {} – {mb}月{db}日 {}", clock(a, tz), clock(b, tz))
-        };
-        facts.push(("时间", when));
+    if let Some(w) = when(t, m.tz_offset_min) {
+        facts.push(("时间", w));
     }
     if let Some(model) = &m.model {
         facts.push(("模型", model.trim_start_matches("claude-").to_string()));
@@ -230,6 +259,98 @@ pub fn build(m: &ReaderModel, t: &Trajectory) -> Overview {
     let (mut time, time_total_ms) = time_shares(t);
     // Under a second is not worth a bar; it still counts in the total.
     time.retain(|s| s.ms >= 1000);
+
+    // The big numbers.
+    let added: u32 = files_sum.iter().map(|f| f.added).sum();
+    let removed: u32 = files_sum.iter().map(|f| f.removed).sum();
+    let mut numbers = Vec::new();
+    if time_total_ms > 0 {
+        let away = time.iter().find(|s| s.label == "你离开").map_or(0, |s| s.ms);
+        numbers.push(Big {
+            value: duration_text(time_total_ms),
+            light: String::new(),
+            sub: if away > 0 { format!("其中你离开 {}", duration_text(away)) } else { "从头到尾".into() },
+        });
+    }
+    let n_turns = m.turns.iter().filter(|t| t.prompt_seq.is_some()).count();
+    let n_rounds: usize = m.turns.iter().map(|t| t.n_rounds).sum();
+    numbers.push(Big {
+        value: format!("{} 步", m.n_steps),
+        light: String::new(),
+        sub: format!("{n_turns} 个回合 · {n_rounds} 轮"),
+    });
+    let tokens = t.usage.input + t.usage.output + t.usage.cache_read + t.usage.cache_write;
+    match m.cost_usd {
+        Some(c) => numbers.push(Big {
+            value: format!("${c:.2}"),
+            light: String::new(),
+            sub: if tokens > 0 { token_text(tokens) } else { "花费".into() },
+        }),
+        None if tokens > 0 => {
+            numbers.push(Big { value: token_text(tokens), light: String::new(), sub: "没记花费".into() })
+        }
+        None => {}
+    }
+    if !files_sum.is_empty() {
+        numbers.push(Big {
+            value: format!("+{added}"),
+            light: format!("−{removed}"),
+            sub: format!("{} 个文件", files_sum.len()),
+        });
+    }
+
+    // Every turn.
+    let turns = m
+        .turns
+        .iter()
+        .filter(|tv| tv.prompt_seq.is_some() || tv.n_steps > 0)
+        .map(|tv| {
+            let steps = steps_in(tv);
+            let fails = steps.iter().filter(|s| s.tag == "测试" && s.status == StepStatus::Failed).count();
+            let corrected = m.highlights.iter().any(|h| h.turn == tv.index && h.kind == HighlightKind::Corrected);
+            let commit = steps.iter().rev().find_map(|s| commit_of(s, t));
+            let last_test = steps.iter().rev().find(|s| s.tag == "测试");
+            let mut tag = Vec::new();
+            if corrected {
+                tag.push("你纠正".to_string());
+            }
+            let mut outcome = Vec::new();
+            if tv.tags.iter().any(|g| g == "被你中断") {
+                tag.push("被你中断".into());
+            }
+            if fails > 0 {
+                tag.push(format!("测试失败 {fails} 次"));
+                outcome.push(if tv.ends_failed { "最后没过" } else { "最后通过" }.to_string());
+            } else {
+                if tv.files_edited > 0 {
+                    outcome.push(format!("改 {} 个文件", tv.files_edited));
+                } else if tv.n_steps > 0 {
+                    outcome.push("只看没改".into());
+                } else {
+                    outcome.push("只回复".into());
+                }
+                if let Some(s) = last_test {
+                    outcome.push(if s.status == StepStatus::Failed { "测试没过" } else { "测试通过" }.into());
+                }
+            }
+            if let Some(h) = commit {
+                outcome.push(if h.is_empty() { "提交了".to_string() } else { format!("提交 {h}") });
+            }
+            let mut size = Vec::new();
+            if let Some(d) = tv.duration_ms {
+                size.push(duration_text(d));
+            }
+            size.push(format!("{} 步", tv.n_steps));
+            TurnRow {
+                turn: tv.index,
+                title: first_line(&tv.headline, 120),
+                tag: tag.join(" · "),
+                outcome: outcome.join("，"),
+                size: size.join(" · "),
+                seq: tv.prompt_seq,
+            }
+        })
+        .collect();
     Overview {
         result: result.join(""),
         facts,
@@ -240,7 +361,33 @@ pub fn build(m: &ReaderModel, t: &Trajectory) -> Overview {
         files,
         time,
         time_total_ms,
+        numbers,
+        turns,
     }
+}
+
+/// "1.2 M token", "860 K token".
+pub fn token_text(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1} M token", n as f64 / 1e6)
+    } else if n >= 1000 {
+        format!("{} K token", n / 1000)
+    } else {
+        format!("{n} token")
+    }
+}
+
+/// "12月12日 18:02–19:01": from the first record to the last.
+pub fn when(t: &Trajectory, tz: i32) -> Option<String> {
+    let a = t.events.iter().find_map(|e| e.ts)?;
+    let b = t.events.iter().rev().find_map(|e| e.ts)?;
+    let (_, ma, da) = civil(a, tz);
+    let (_, mb, db) = civil(b, tz);
+    Some(if (ma, da) == (mb, db) {
+        format!("{ma}月{da}日 {}–{}", clock(a, tz), clock(b, tz))
+    } else {
+        format!("{ma}月{da}日 {} – {mb}月{db}日 {}", clock(a, tz), clock(b, tz))
+    })
 }
 
 fn at(turn: usize, step: Option<usize>) -> String {

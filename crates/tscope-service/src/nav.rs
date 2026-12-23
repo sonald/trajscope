@@ -507,6 +507,22 @@ impl ReaderNav {
         self.selected_step().map(|s| step_detail(&self.traj, s.seq, more))
     }
 
+    /// What the conversation's detail pane shows when no step is open (design/v4: it is always
+    /// open): the current turn's first highlighted step, else its first step.
+    pub fn preview(&self) -> Option<(usize, StepVm, io::Result<StepDetail>)> {
+        let t = self.current()?;
+        let steps = crate::reader::steps_in(t);
+        let flagged = self
+            .model
+            .highlights
+            .iter()
+            .filter(|h| h.turn == t.index)
+            .find_map(|h| h.step)
+            .and_then(|n| steps.iter().find(|s| s.n == n));
+        let s = flagged.or(steps.first())?;
+        Some((t.index, (*s).clone(), step_detail(&self.traj, s.seq, 0)))
+    }
+
     /// Search this session. The first search reads the tool outputs back from the file.
     pub fn set_query(&mut self, q: &str) {
         let q = q.trim();

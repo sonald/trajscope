@@ -521,7 +521,7 @@ fn overview_tab_and_back() {
     keys(&mut n, "1");
     assert_eq!(n.page, Page::Overview);
     let o = n.overview();
-    assert_eq!(o.result, "已提交 1a2b3c4。最后一次测试通过。");
+    assert_eq!(o.result, "改了 2 个文件，测试失败 1 次后全部通过。已提交 1a2b3c4。");
     assert_eq!(o.asks.len(), 3);
     // The file row: the conversation at its first edit.
     let file = o.files.iter().find(|f| f.path == "src/parser.rs").unwrap();

@@ -26,7 +26,7 @@ out = {
     'light': block('LIGHT', 'rgba(29,28,26,0.28)'),
     'dark': block('DARK', 'rgba(0,0,0,0.5)'),
     'type': {'body': 15, 'line_height': 1.6, 'small': 13, 'title': 20, 'heading': 24, 'mono': 13.5},
-    'layout': {'top_bar': 56, 'outline': 264, 'body_max': 760, 'detail': 440, 'row_min': 44, 'gutter': 24},
+    'layout': {'top_bar': 56, 'outline': 306, 'body_max': 900, 'detail': 640, 'row_min': 44, 'gutter': 24},
     'fonts': {'sans': ['Inter', 'Source Han Sans SC', 'Noto Sans CJK SC', 'Noto Sans SC'],
               'mono': ['JetBrains Mono', 'Source Han Mono SC', 'Source Han Sans SC', 'Noto Sans Mono CJK SC', 'DejaVu Sans Mono']},
 }

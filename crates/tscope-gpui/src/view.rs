@@ -600,6 +600,10 @@ impl ReaderView {
                 let d = self.nav.detail().map(|r| r.map_err(|e| e.to_string())).unwrap_or(Err(String::new()));
                 Some((turn_index, step.clone(), d))
             }
+            // Nothing open: the turn's first highlighted step (design/v4: the pane stays open).
+            _ if self.nav.page == Page::Convo => {
+                self.nav.preview().map(|(ti, s, d)| (ti, s, d.map_err(|e| e.to_string())))
+            }
             _ => None,
         };
         self.outline = Rc::new(self.nav.outline());
@@ -761,6 +765,29 @@ impl ReaderView {
         let trail = self.nav.trail();
         let badge = self.live.then(|| self.live_badge(p, cx));
         let ask = self.ask_button(p, cx);
+        let meta = [
+            Some(tscope_service::sources::label(self.nav.traj.harness).to_string()),
+            tscope_service::overview::when(&self.nav.traj, m.tz_offset_min),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+        let (count, at) = self.nav.hits();
+        let search = div()
+            .flex_none()
+            .w(px(280.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(Input::new(&self.search).cleanable(true).prefix(div().text_color(p.faint).child("/")))
+            .when(!self.nav.query.is_empty(), |d| {
+                d.child(div().flex_none().text_size(px(12.5)).text_color(p.muted).child(match (count, at) {
+                    (0, _) => "没有找到".to_string(),
+                    (c, Some(i)) => format!("{i}/{c}"),
+                    (c, None) => format!("{c} 处"),
+                }))
+            });
         let tab = |name: &'static str, page: Page| {
             let on = self.nav.page == page;
             div()
@@ -826,11 +853,19 @@ impl ReaderView {
                         )
                     })
                     .child(
-                        div().truncate().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(m.title.clone()),
-                    ),
+                        div()
+                            .flex_shrink(1.)
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(m.title.clone()),
+                    )
+                    .child(div().flex_none().text_size(px(13.)).text_color(p.faint).child(meta)),
             )
             .children(badge)
             .children(ask)
+            .child(search)
             .child(
                 div()
                     .h_full()
@@ -917,65 +952,50 @@ impl ReaderView {
         self.nav.following && self.tail
     }
 
+    /// The left pane (design/v4): where to look, listed, then the turns, each with its
+    /// rounds to one scale.
     fn outline(&self, p: Palette, cx: &mut Context<Self>) -> Div {
         let t = &self.theme;
         let m = &self.nav.model;
+        let strip = self.strip.as_ref().map(|s| s.3.clone());
         let mut col = div().flex_none().w(px(t.outline)).h_full().bg(p.side).flex().flex_col().overflow_hidden();
-        let (count, at) = self.nav.hits();
-        col = col.child(
-            div()
-                .mx(px(12.))
-                .mt(px(16.))
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(Input::new(&self.search).cleanable(true).prefix(div().text_color(p.faint).child("/")))
-                .when(!self.nav.query.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .px(px(4.))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .text_size(px(12.5))
-                            .text_color(p.muted)
-                            .child(match (count, at) {
-                                (0, _) => "没有找到".to_string(),
-                                (c, Some(i)) => format!("第 {i} / {c} 处"),
-                                (c, None) => format!("找到 {c} 处"),
-                            })
-                            .when(count > 0, |d| d.child(kbd("n", p)).child(kbd("p", p))),
-                    )
-                }),
-        );
+        let head =
+            |text: String| div().px(px(24.)).pt(px(18.)).pb(px(6.)).text_size(px(13.)).text_color(p.faint).child(text);
         if !m.highlights.is_empty() {
-            col = col.child(
-                div()
-                    .mx(px(12.))
-                    .mt(px(16.))
-                    .mb(px(8.))
-                    .px(px(12.))
-                    .py(px(10.))
-                    .rounded(px(8.))
-                    .bg(p.card)
-                    .border_1()
-                    .border_color(p.line)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .child(div().size(px(7.)).rounded_full().bg(p.bad))
-                            .child(format!("值得看的地方 {} 处", m.highlights.len())),
-                    )
-                    .child(div().flex().gap(px(4.)).child(kbd("n", p)).child(kbd("p", p))),
-            );
+            col = col.child(head(format!("值得看的地方 · {}", m.highlights.len())));
+            let current = self.nav.selected();
+            let mut list = div().id("outline-flags").flex_none().max_h(px(240.)).overflow_y_scroll().flex().flex_col();
+            for (i, h) in m.highlights.iter().enumerate() {
+                let seq = h.seq;
+                let on = h.step.is_some() && current == h.step.map(|n| (h.turn, n));
+                let detail = h.evidence.lines().next().unwrap_or_default().to_string();
+                list = list.child(
+                    div()
+                        .id(("flag", i))
+                        .mx(px(12.))
+                        .px(px(12.))
+                        .h(px(44.))
+                        .flex_none()
+                        .rounded(px(8.))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .cursor_pointer()
+                        .when(on, |d| d.bg(p.sel))
+                        .hover(|s| s.bg(p.sel))
+                        .on_click(cx.listener(move |this, _, _, cx| this.go_seq(seq, cx)))
+                        .child(div().flex_none().text_color(p.fail).child(h.kind.label()))
+                        .child(div().flex_1().min_w_0().truncate().text_size(px(14.)).child(detail))
+                        .child(div().flex_none().text_size(px(12.5)).text_color(p.faint).child(match h.step {
+                            Some(n) => format!("第 {n} 步"),
+                            None => format!("第 {} 回合", h.turn),
+                        })),
+                );
+            }
+            col = col.child(list);
         }
-        col =
-            col.child(div().px(px(24.)).pt(px(8.)).pb(px(4.)).text_size(px(t.small)).text_color(p.faint).child("回合"));
+        col = col.child(head("回合".into()));
+        let longest = strip.as_ref().and_then(|s| s.turns.iter().map(|t| t.b - t.a).max()).unwrap_or(1).max(1);
         let mut turns = div().id("outline-turns").flex_1().min_h_0().overflow_y_scroll().flex().flex_col();
         for (i, it) in self.outline.iter().enumerate() {
             let line = div()
@@ -988,32 +1008,53 @@ impl ReaderView {
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| this.click_outline(i, cx)));
             turns = turns.child(match it.kind {
-                OutlineKind::Turn => line
-                    .py(px(10.))
-                    .when(it.on, |d| d.bg(p.sel))
-                    .child(
-                        div().flex_none().w(px(18.)).text_size(px(t.small)).text_color(p.faint).child(it.lead.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .when(it.on, |d| d.font_weight(FontWeight::MEDIUM))
-                                    .child(it.title.clone()),
-                            )
-                            .child(div().truncate().text_size(px(t.small)).text_color(p.faint).child(it.sub.clone()))
-                            .children(
-                                it.tag
-                                    .clone()
-                                    .map(|tag| div().truncate().text_size(px(t.small)).text_color(p.muted).child(tag)),
-                            ),
-                    )
-                    .when(it.flagged, |d| d.child(div().flex_none().mt(px(9.)).size(px(7.)).rounded_full().bg(p.bad))),
+                OutlineKind::Turn => {
+                    let index = m.turns.get(it.turn).map(|t| t.index);
+                    let st = strip.as_ref().and_then(|s| s.turns.iter().find(|x| Some(x.index) == index).cloned());
+                    let fails = st.as_ref().map_or(0, |s| s.rounds.iter().filter(|r| r.failed()).count());
+                    let dur = m.turns.get(it.turn).and_then(|t| t.duration_ms).map(duration_text);
+                    line.py(px(10.))
+                        .when(it.on, |d| d.bg(p.sel))
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(18.))
+                                .text_size(px(t.small))
+                                .text_color(p.faint)
+                                .child(it.lead.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .line_clamp(2)
+                                        .when(it.on, |d| d.font_weight(FontWeight::MEDIUM))
+                                        .child(it.title.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(10.))
+                                        .text_size(px(12.5))
+                                        .text_color(p.faint)
+                                        .children(st.map(|st| {
+                                            let w = (130.0 * (st.b - st.a) as f32 / longest as f32).max(16.0);
+                                            let own = (st.b - st.a).max(1);
+                                            div().flex_none().w(px(w)).h(px(6.)).child(mini_strip(st, own, p))
+                                        }))
+                                        .children(dur)
+                                        .when(fails > 0, |d| {
+                                            d.child(div().text_color(p.fail).child(format!("✗ {fails}")))
+                                        }),
+                                ),
+                        )
+                }
                 // Subagents, compactions and breaks hang under their turn, smaller.
                 _ => line
                     .py(px(4.))
@@ -1041,9 +1082,16 @@ impl ReaderView {
                 .gap(px(6.))
                 .text_size(px(12.5))
                 .text_color(p.faint)
-                .child(kbd("?", p))
+                .child(kbd(&self.keymap.hint("reader.help"), p))
                 .child("全部快捷键"),
         )
+    }
+
+    /// Go to an event in the conversation (a highlight in the left pane).
+    pub fn go_seq(&mut self, seq: u32, cx: &mut Context<Self>) {
+        self.nav.go_to_seq(seq);
+        self.refresh();
+        cx.notify();
     }
 
     fn convo(&self, p: Palette, cx: &mut Context<Self>) -> Div {
@@ -1051,9 +1099,10 @@ impl ReaderView {
         let rows = self.rows.clone();
         let view = cx.entity().downgrade();
         let header = self.header.clone();
+        let strip = self.strip.as_ref().map(|s| s.3.clone());
         let list = list(self.list.clone(), move |ix, _window, _cx| {
             let r = &rows[ix];
-            row_element(r, ix, &t, p, header.clone(), view.clone()).into_any_element()
+            row_element(r, ix, &t, p, header.clone(), view.clone(), strip.as_deref()).into_any_element()
         })
         .size_full();
         div().flex_1().min_w_0().h_full().flex().justify_center().child(
@@ -1564,245 +1613,308 @@ impl ReaderView {
     /// The 概览 page (board Read-overview).
     fn overview_page(&self, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = &self.theme;
-        let main = div().id("overview").flex_1().min_w_0().h_full().overflow_y_scroll().flex().justify_center();
+        let main = div().id("overview").flex_1().min_w_0().h_full().overflow_y_scroll();
         let Some(o) = self.overview.clone() else { return main };
-        let label =
-            |text: String| div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(p.faint).child(text);
-        let row = |id: (&'static str, usize), seq: Option<u32>| {
-            div().id(id).flex().items_center().gap(px(14.)).min_h(px(48.)).border_b_1().border_color(p.line).when_some(
-                seq,
-                |d, seq| {
-                    d.cursor_pointer()
-                        .hover(|s| s.bg(p.sel))
-                        .on_click(cx.listener(move |this, _, _, cx| this.open_at(seq, cx)))
-                },
-            )
+        let strip = self.strip.as_ref().map(|s| s.3.clone());
+        let head = |title: &'static str, note: String| {
+            div()
+                .flex()
+                .items_baseline()
+                .gap(px(12.))
+                .pb(px(10.))
+                .border_b_1()
+                .border_color(p.line)
+                .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(div().text_size(px(13.)).text_color(p.faint).child(note))
         };
-        let right = |text: String| div().flex_none().text_size(px(13.5)).text_color(p.faint).child(text);
-        let asks: Vec<Stateful<Div>> = o
-            .asks
-            .iter()
-            .enumerate()
-            .map(|(i, a)| {
-                row(("ask", i), a.seq)
-                    .child(
-                        div().flex_none().w(px(16.)).text_size(px(13.)).text_color(p.faint).child(a.turn.to_string()),
-                    )
-                    .child(div().flex_1().min_w_0().truncate().child(a.text.clone()))
-                    .child(right(a.outcome.clone()))
-            })
-            .collect();
-        let moments: Vec<Stateful<Div>> = o
-            .moments
-            .iter()
-            .enumerate()
-            .map(|(i, m)| {
-                row(("moment", i), Some(m.seq))
-                    .child(
-                        div().flex_1().min_w_0().truncate().text_color(if m.minor { p.faint } else { p.ink }).child(
-                            div()
-                                .flex()
-                                .gap(px(8.))
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .text_color(if m.minor { p.faint } else { p.bad })
-                                        .child(m.label.clone()),
-                                )
-                                .child(div().flex_1().min_w_0().truncate().child(m.detail.clone())),
-                        ),
-                    )
-                    .child(right(m.at.clone()))
-            })
-            .collect();
-        let files: Vec<Stateful<Div>> = o
-            .files
-            .iter()
-            .enumerate()
-            .map(|(i, f)| {
-                let path = f.path.clone();
-                row(("file", i), None)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(p.sel))
-                    .on_click(cx.listener(move |this, _, _, cx| this.show_file(&path, cx)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(t.mono.clone())
-                            .text_size(px(14.))
-                            .child(f.path.clone()),
-                    )
-                    .child(right(f.change.clone()))
-            })
-            .collect();
-        let biggest = o.time.iter().map(|s| s.ms).max().unwrap_or(1).max(1);
-        let total = o.time_total_ms.max(1);
-        let bars: Vec<Div> = o
-            .time
-            .iter()
-            .map(|s| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(14.))
-                    .h(px(36.))
-                    .child(div().flex_none().w(px(92.)).text_size(px(14.)).text_color(p.muted).child(s.label))
-                    .child(
-                        div().flex_1().min_w_0().h(px(8.)).rounded(px(4.)).bg(p.side).overflow_hidden().child(
-                            div()
-                                .h_full()
-                                .rounded(px(4.))
-                                .bg(p.muted)
-                                .w(relative((s.ms as f32 / biggest as f32).clamp(0.0, 1.0))),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(110.))
-                            .flex()
-                            .justify_end()
-                            .text_size(px(13.5))
-                            .text_color(p.faint)
-                            .child(format!("{} · {}%", duration_text(s.ms), s.ms * 100 / total)),
-                    )
-            })
-            .collect();
-        let facts: Vec<Div> = o
-            .facts
-            .iter()
-            .map(|(k, v)| {
+        let right = |text: String| div().flex_none().text_size(px(13.)).text_color(p.faint).child(text);
+
+        // The sentence and the four numbers.
+        let numbers = o.numbers.iter().map(|n| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .gap(px(4.))
+                        .text_size(px(30.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(n.value.clone())
+                        .when(!n.light.is_empty(), |d| d.child(div().text_color(p.faint).child(n.light.clone()))),
+                )
+                .child(div().text_size(px(13.)).text_color(p.muted).child(n.sub.clone()))
+        });
+        let top = div()
+            .flex()
+            .items_start()
+            .gap(px(40.))
+            .pb(px(28.))
+            .border_b_1()
+            .border_color(p.line)
+            .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
-                    .child(div().text_size(px(13.)).text_color(p.faint).child(*k))
-                    .child(div().truncate().child(v.clone()))
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .text_size(px(24.))
+                            .line_height(relative(1.45))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(o.result.clone()),
+                    )
+                    .child(div().text_size(px(13.)).text_color(p.faint).child(tscope_service::overview::SOURCE_NOTE)),
+            )
+            .child(div().flex_none().flex().gap(px(56.)).children(numbers));
+
+        // Every turn: what you asked, what came of it, its rounds to one scale.
+        let longest = strip.as_ref().and_then(|s| s.turns.iter().map(|t| t.b - t.a).max()).unwrap_or(1).max(1);
+        let turn_rows: Vec<Stateful<Div>> = o
+            .turns
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let st = strip.as_ref().and_then(|s| s.turns.iter().find(|x| x.index == r.turn).cloned());
+                let seq = r.seq;
+                div()
+                    .id(("turn-row", i))
+                    .flex()
+                    .items_center()
+                    .gap(px(18.))
+                    .min_h(px(84.))
+                    .py(px(10.))
+                    .border_b_1()
+                    .border_color(p.line)
+                    .when_some(seq, |d, seq| {
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(p.sel))
+                            .on_click(cx.listener(move |this, _, _, cx| this.open_at(seq, cx)))
+                    })
+                    .child(div().flex_none().w(px(22.)).text_color(p.muted).child(r.turn.to_string()))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(500.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(div().truncate().text_size(px(16.)).child(r.title.clone()))
+                            .child(
+                                div()
+                                    .flex()
+                                    .text_size(px(13.))
+                                    .when(!r.tag.is_empty(), |d| d.child(div().text_color(p.fail).child(r.tag.clone())))
+                                    .child(div().text_color(p.muted).child(if r.tag.is_empty() {
+                                        r.outcome.clone()
+                                    } else {
+                                        format!("，{}", r.outcome)
+                                    })),
+                            ),
+                    )
+                    .child(div().flex_1().min_w_0().h(px(16.)).children(st.map(|st| mini_strip(st, longest, p))))
+                    .child(right(r.size.clone()).w(px(130.)).flex().justify_end())
             })
             .collect();
-        let section = |head: Div, body: Vec<Stateful<Div>>, empty: &'static str| {
+
+        // Files, two to a row: a bar of lines added (dark) and removed (light).
+        let most = o.files.iter().map(|f| file_lines(&f.change)).map(|(a, r)| a + r).max().unwrap_or(1).max(1);
+        let file_cell = |i: usize, f: &tscope_service::overview::FileRow| {
+            let (a, r) = file_lines(&f.change);
+            let path = f.path.clone();
+            let bar_w = 150.0;
             div()
+                .id(("file", i))
+                .flex_1()
+                .min_w_0()
                 .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(head)
-                .when(body.is_empty(), |d| d.child(div().py(px(10.)).text_color(p.faint).child(empty)))
-                .child(div().flex().flex_col().children(body))
+                .items_center()
+                .gap(px(14.))
+                .h(px(44.))
+                .cursor_pointer()
+                .hover(|s| s.bg(p.sel))
+                .on_click(cx.listener(move |this, _, _, cx| this.show_file(&path, cx)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(t.mono.clone())
+                        .text_size(px(14.5))
+                        .child(f.path.clone()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(bar_w))
+                        .h(px(6.))
+                        .flex()
+                        .child(div().h_full().w(px(bar_w * a as f32 / most as f32)).bg(p.add_bar).rounded_l(px(2.)))
+                        .child(div().h_full().w(px(bar_w * r as f32 / most as f32)).bg(p.del_bar).rounded_r(px(2.))),
+                )
+                .child(right(f.change.clone()).w(px(84.)).flex().justify_end())
         };
+        let mut files = div().flex().flex_col();
+        for (k, pair) in o.files.chunks(2).enumerate() {
+            let mut row = div().flex().gap(px(56.));
+            for (j, f) in pair.iter().enumerate() {
+                row = row.child(file_cell(k * 2 + j, f));
+            }
+            if pair.len() == 1 {
+                row = row.child(div().flex_1());
+            }
+            files = files.child(row);
+        }
+
         let left = div()
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(32.))
-            .child(section(label("你问了什么".into()), asks, "没有你的提问"))
-            .children(self.summaries_section(p, cx))
-            .child(section(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(label("值得看的地方".into()))
-                    .child(div().flex().gap(px(4.)).child(kbd("n", p)).child(kbd("p", p))),
-                moments,
-                "没有",
-            ))
-            .when(!self.flags.is_empty(), |d| {
-                let rows: Vec<Stateful<Div>> = self
-                    .flags
-                    .iter()
-                    .enumerate()
-                    .map(|(i, f)| {
-                        let seq = f.seq;
-                        let detail = if f.hit.detail.is_empty() {
-                            f.hit.title.to_string()
-                        } else {
-                            format!("{}：{}", f.hit.title, f.hit.detail)
-                        };
-                        div()
-                            .id(("flag", i))
-                            .flex()
-                            .items_center()
-                            .gap(px(14.))
-                            .min_h(px(48.))
-                            .border_b_1()
-                            .border_color(p.line)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(p.sel))
-                            .on_click(cx.listener(move |this, _, _, cx| this.open_at(seq, cx)))
-                            .child(div().flex_1().min_w_0().truncate().child(detail))
-                            .child(div().flex_none().text_size(px(13.5)).text_color(p.faint).child(f.at.clone()))
-                    })
-                    .collect();
-                d.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .child(label("规则检测到的（只说看到了什么，要你看证据）".into()))
-                        .child(div().flex().flex_col().children(rows)),
-                )
-            });
-        let right_col = div()
-            .flex_none()
-            .w(px(380.))
-            .flex()
-            .flex_col()
-            .gap(px(32.))
-            .child(section(
-                label(format!("改了哪些文件 · +{} −{}", o.lines_added, o.lines_removed)),
-                files,
-                "没有编辑文件的调用",
-            ))
+            .gap(px(40.))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(6.))
-                    .child(label(format!("时间花在哪 · {}", duration_text(o.time_total_ms))))
-                    .when(bars.is_empty(), |d| d.child(div().py(px(10.)).text_color(p.faint).child("记录里没有时间")))
-                    .child(div().flex().flex_col().children(bars)),
+                    .child(head(
+                        "每个回合做了什么",
+                        "一段是一轮（看 → 改 → 验证），宽度是用时；蓝 = 模型，青 = 工具，红 = 没通过".into(),
+                    ))
+                    .when(turn_rows.is_empty(), |d| d.child(div().py(px(12.)).text_color(p.faint).child("没有回合")))
+                    .children(turn_rows),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(head("改了哪些文件", "深色是加的行，浅色是删的行".into()))
+                    .when(o.files.is_empty(), |d| {
+                        d.child(div().py(px(12.)).text_color(p.faint).child("没有编辑文件的调用"))
+                    })
+                    .child(files),
+            );
+
+        // Where to look, the rules' findings, the model's summaries, where the time went.
+        let moments: Vec<Stateful<Div>> = o
+            .moments
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                let seq = m.seq;
+                div()
+                    .id(("moment", i))
+                    .flex()
+                    .items_center()
+                    .gap(px(14.))
+                    .h(px(44.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.sel))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_at(seq, cx)))
+                    .child(div().flex_none().text_color(if m.minor { p.faint } else { p.fail }).child(m.label.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(if m.minor { p.faint } else { p.ink })
+                            .child(m.detail.clone()),
+                    )
+                    .child(right(m.at.clone()))
+            })
+            .collect();
+        let flags: Vec<Stateful<Div>> = self
+            .flags
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let seq = f.seq;
+                let detail = if f.hit.detail.is_empty() {
+                    f.hit.title.to_string()
+                } else {
+                    format!("{}：{}", f.hit.title, f.hit.detail)
+                };
+                div()
+                    .id(("flag", i))
+                    .flex()
+                    .items_center()
+                    .gap(px(14.))
+                    .h(px(44.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.sel))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_at(seq, cx)))
+                    .child(div().flex_1().min_w_0().truncate().child(detail))
+                    .child(right(f.at.clone()))
+            })
+            .collect();
+        let total = o.time_total_ms.max(1);
+        let mut shares: Vec<&tscope_service::overview::TimeShare> = o.time.iter().collect();
+        shares.sort_by_key(|s| time_order(s.label));
+        let bar =
+            div().h(px(16.)).w_full().flex().gap(px(2.)).children(shares.iter().map(|s| {
+                div().h_full().w(relative(s.ms as f32 / total as f32)).rounded(px(3.)).bg(time_bg(s.label, p))
+            }));
+        let legend = shares.iter().map(|s| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .h(px(44.))
+                .child(div().flex_none().size(px(12.)).rounded(px(3.)).bg(time_bg(s.label, p)))
+                .child(div().flex_1().child(s.label))
+                .child(right(duration_text(s.ms)))
+                .child(right(format!("{}%", s.ms * 100 / total)).w(px(50.)).flex().justify_end())
+        });
+        let right_col = div()
+            .flex_none()
+            .w(px(560.))
+            .flex()
+            .flex_col()
+            .gap(px(40.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(head("值得看的地方", "n / p 逐个跳".into()))
+                    .when(moments.is_empty(), |d| d.child(div().py(px(12.)).text_color(p.faint).child("没有")))
+                    .children(moments),
+            )
+            .when(!flags.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(head("规则检测到的", "只说看到了什么，要你看证据".into()))
+                        .children(flags),
+                )
+            })
+            .children(self.summaries_section(p, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(head("时间花在哪", format!("共 {}", duration_text(o.time_total_ms))))
+                    .when(shares.is_empty(), |d| d.child(div().text_color(p.faint).child("记录里没有时间")))
+                    .when(!shares.is_empty(), |d| d.child(bar).child(div().flex().flex_col().children(legend))),
             );
         main.child(
             div()
                 .w_full()
-                .max_w(px(1040.))
-                .px(px(48.))
-                .py(px(36.))
+                .px(px(40.))
+                .pt(px(32.))
+                .pb(px(48.))
                 .flex()
                 .flex_col()
                 .gap(px(32.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(20.))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(4.))
-                                .child(
-                                    div()
-                                        .text_size(px(18.))
-                                        .line_height(relative(1.55))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child(o.result.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(13.))
-                                        .text_color(p.faint)
-                                        .child(tscope_service::overview::SOURCE_NOTE),
-                                ),
-                        )
-                        .child(div().flex().gap(px(24.)).children(facts)),
-                )
-                .child(div().flex().items_start().gap(px(56.)).child(left).child(right_col)),
+                .child(top)
+                .child(div().flex().items_start().gap(px(64.)).child(left).child(right_col)),
         )
     }
 
@@ -1929,6 +2041,7 @@ fn row_element(
     p: Palette,
     header: Option<(String, String)>,
     view: WeakEntity<ReaderView>,
+    strip: Option<&tscope_service::strip::Strip>,
 ) -> Stateful<Div> {
     // 20 px of gutter on the left of every row hold the search mark; the list clips anything
     // drawn outside it.
@@ -1974,7 +2087,17 @@ fn row_element(
             .gap(px(14.))
             .child(div().flex_none().w(px(52.)).text_size(px(14.)).text_color(p.faint).child(r.lead.clone()))
             .child(failure_text(&r.title, p).flex_1().when(r.open == Some(true), |d| d.font_weight(FontWeight::MEDIUM)))
-            .child(div().flex_none().text_size(px(13.)).text_color(p.faint).child(r.right.clone())),
+            .children(strip.and_then(|s| round_track(s, &r.key, p)))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(84.))
+                    .flex()
+                    .justify_end()
+                    .text_size(px(13.))
+                    .text_color(p.faint)
+                    .child(r.right.clone()),
+            ),
         RowKind::Segment => base
             .py(px(9.))
             .flex()
@@ -2116,7 +2239,14 @@ impl Render for ReaderView {
         let mut panel = self.ask_panel(p, cx);
         let mut body = match self.nav.page {
             Page::Convo => {
-                let mut b = div().flex_1().flex().min_h_0().child(self.outline(p, cx)).child(self.convo(p, cx));
+                // Narrower than about 1600 px the left pane goes; the strip picks turns then.
+                let wide = window.viewport_size().width.as_f32() >= 1600.;
+                let mut b = div()
+                    .flex_1()
+                    .flex()
+                    .min_h_0()
+                    .when(wide, |d| d.child(self.outline(p, cx)))
+                    .child(self.convo(p, cx));
                 if let Some(a) = panel.take() {
                     b = b.child(a);
                 } else if let Some(d) = self.detail(p, cx) {
@@ -2125,9 +2255,7 @@ impl Render for ReaderView {
                 b
             }
             Page::Raw => div().flex_1().flex().min_h_0().child(self.outline(p, cx)).child(self.raw(p)),
-            Page::Overview => {
-                div().flex_1().flex().min_h_0().child(self.outline(p, cx)).child(self.overview_page(p, cx))
-            }
+            Page::Overview => div().flex_1().flex().min_h_0().child(self.overview_page(p, cx)),
             Page::Changes => self.changes_page(p, cx),
         };
         if let Some(a) = panel {
@@ -2262,4 +2390,86 @@ fn card_element(c: &tscope_service::sample::Card, p: Palette) -> Div {
                 )
                 .child(c.detail.clone()),
         )
+}
+
+/// A turn's rounds on the 概览, to the scale of the longest turn (design/v4).
+fn mini_strip(st: tscope_service::strip::Turn, longest: i64, p: Palette) -> impl IntoElement {
+    use tscope_service::strip::Kind;
+    canvas(
+        |_, _, _| (),
+        move |b, _, window, _| {
+            let (x0, y0, w) = (b.origin.x.as_f32(), b.origin.y.as_f32(), b.size.width.as_f32());
+            let k = w / longest as f32;
+            for r in &st.rounds {
+                let rx0 = x0 + (r.a - st.a) as f32 * k;
+                let rx1 = (x0 + (r.b - st.a) as f32 * k - 3.0).max(rx0 + 2.0);
+                for (i, part) in r.parts.iter().enumerate() {
+                    let a = (x0 + (part.a - st.a) as f32 * k).max(rx0);
+                    let z = (x0 + (part.b - st.a) as f32 * k).min(rx1);
+                    if z <= a {
+                        continue;
+                    }
+                    let bg: Background = match part.kind {
+                        Kind::Model => p.model.into(),
+                        Kind::Tool => p.tool.into(),
+                        Kind::Subagent => pattern_slash(p.tool, 1.5, 3.0),
+                        Kind::Fail => p.fail.into(),
+                    };
+                    let mut q =
+                        fill(Bounds::new(point(px(a), px(y0)), size(px(z - a), px(b.size.height.as_f32()))), bg);
+                    let l = if i == 0 { px(3.) } else { px(0.) };
+                    let rr = if i + 1 == r.parts.len() || z >= rx1 - 0.5 { px(3.) } else { px(0.) };
+                    q.corner_radii = Corners { top_left: l, bottom_left: l, top_right: rr, bottom_right: rr };
+                    window.paint_quad(q);
+                }
+            }
+        },
+    )
+    .size_full()
+}
+
+/// (+added, −removed) of a file row's "+96 −21" / "新文件 +22".
+fn file_lines(change: &str) -> (u32, u32) {
+    let num = |sign: char| {
+        change.split_whitespace().find_map(|w| w.strip_prefix(sign).and_then(|n| n.parse::<u32>().ok())).unwrap_or(0)
+    };
+    (num('+'), num('−'))
+}
+
+/// 时间花在哪 in the strip's order: the model, the tools, then waiting and away.
+fn time_order(label: &str) -> usize {
+    ["模型", "跑命令", "读写文件", "子代理", "其他", "等后台任务", "等你", "你离开"]
+        .iter()
+        .position(|l| *l == label)
+        .unwrap_or(9)
+}
+
+fn time_bg(label: &str, p: Palette) -> Background {
+    match label {
+        "模型" => p.model.into(),
+        "跑命令" => p.tool.into(),
+        "读写文件" => p.tool2.into(),
+        "子代理" => pattern_slash(p.tool, 1.5, 3.0),
+        "等后台任务" => p.bgtask.into(),
+        "等你" => p.line2.into(),
+        "你离开" => p.away.into(),
+        _ => p.faint.into(),
+    }
+}
+
+/// Where a round is in its turn, and how long (design/v4): the turn's whole time as a grey
+/// track, the round in its colours on it. `key` is the round row's (`t3.r2`).
+fn round_track(s: &tscope_service::strip::Strip, key: &str, p: Palette) -> Option<Div> {
+    let (turn, round) = key.strip_prefix('t')?.split_once(".r")?;
+    let (turn, round): (usize, usize) = (turn.parse().ok()?, round.parse().ok()?);
+    let t = s.turns.iter().find(|t| t.index == turn)?;
+    let r = t.rounds.iter().find(|r| r.index + 1 == round)?.clone();
+    let span = (t.b - t.a).max(1) as f32;
+    let w = 200.0;
+    let (x0, x1) =
+        ((r.a - t.a) as f32 / span * w, ((r.b - t.a) as f32 / span * w).max((r.a - t.a) as f32 / span * w + 4.0));
+    let one = tscope_service::strip::Turn { a: r.a, b: r.b, rounds: vec![r.clone()], ..t.clone() };
+    Some(div().flex_none().w(px(w)).h(px(8.)).relative().rounded(px(4.)).bg(p.track).child(
+        div().absolute().top_0().left(px(x0)).w(px(x1 - x0)).h_full().child(mini_strip(one, (r.b - r.a).max(1), p)),
+    ))
 }
