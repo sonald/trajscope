@@ -1878,8 +1878,11 @@ impl Render for AppView {
                 this.reload_keys(cx);
                 // 快捷键 waiting for a new key: the key as pressed, not as the table has it.
                 if this.screen == Screen::Settings && this.key_center.as_ref().is_some_and(|c| c.raw()) {
-                    if let Some(k) = key_name(&ev.keystroke) {
-                        this.center_key(&tscope_service::keymap::normalize(&k), window, cx);
+                    match key_name(&ev.keystroke) {
+                        Some(k) => {
+                            this.center_key(&tscope_service::keymap::normalize(&k), window, cx);
+                        }
+                        None => this.center_unnamed(&ev.keystroke, cx),
                     }
                     cx.stop_propagation();
                     return;

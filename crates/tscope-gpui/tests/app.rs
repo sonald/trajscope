@@ -535,6 +535,17 @@ fn the_key_table_changes_a_key_and_the_reader_takes_it(cx: &mut TestAppContext) 
     assert_eq!(app.read_with(cx, |v, _| v.keymap.keys("reader.next_turn").to_vec()), vec!["x".to_string()]);
     let saved = fs::read_to_string(config.join("keys.json")).unwrap();
     assert!(saved.contains("reader.next_turn") && saved.contains("\"x\""), "{saved}");
+    // A key the terminal app never gets is taken, and said; Alt with a key is no key at all.
+    cx.simulate_keystrokes("enter alt-x");
+    let (st, _, note) = stage(cx);
+    assert_eq!(st, "capture");
+    assert!(note.unwrap_or_default().contains("留给系统"));
+    cx.simulate_keystrokes("ctrl-i");
+    let (st, _, note) = stage(cx);
+    assert_eq!(st, "browse");
+    assert!(note.unwrap_or_default().contains("终端版收不到这个键"));
+    assert_eq!(app.read_with(cx, |v, _| v.keymap.keys("reader.next_turn").to_vec()), vec!["ctrl+i".to_string()]);
+    cx.simulate_keystrokes("enter x");
     // Esc clears the search, Esc again is back on 设置's 快捷键 row.
     cx.simulate_keystrokes("escape escape");
     assert!(app.read_with(cx, |v, _| v.key_center.is_none()));

@@ -118,6 +118,23 @@ pub fn is_fixed(id: &str) -> bool {
     id.starts_with("settings.keys.") || id.starts_with("fixed:")
 }
 
+/// Why the action a new key clashes with can't take the row's key in a swap (None: it can):
+/// typing, a fixed key, or the way into 设置 given a key the terminal app never gets.
+fn swap_blocked(other: &str, old: &str) -> Option<String> {
+    if other == "输入框里打字" {
+        return Some("输入框里打的字对换不了".into());
+    }
+    if is_fixed(other) {
+        return Some("那个键是固定的，对换不了".into());
+    }
+    if other == "global.settings"
+        && let Some(why) = terminal_cannot(old)
+    {
+        return Some(format!("进设置的键两端都要按得到，换成 {} 终端版收不到（{why}）", label(old)));
+    }
+    None
+}
+
 fn group_rows(km: &Keymap, g: &Group, book: &[Code]) -> Vec<Row> {
     if g.id == LABELS {
         let defaults = default_codebook();
@@ -613,10 +630,6 @@ impl Center {
             return cant(self, "它和不止一个键冲突，对换不了".into());
         }
         let other = others[0].clone();
-        if other == "输入框里打字" {
-            let w = self.who(&other, &row.id, cx.km);
-            return cant(self, format!("{w}对换不了"));
-        }
         let label_code = |name: &str| book.iter().find(|c| format!("标注 {}", c.name) == name).map(|c| c.code.clone());
         // The row's key now (what the other side gets).
         let (old, mut cand) = match row.id.strip_prefix("label:") {
@@ -625,6 +638,9 @@ impl Center {
             }
             None => (cx.km.keys(&row.id).first().cloned().unwrap_or_default(), book.to_vec()),
         };
+        if let Some(why) = swap_blocked(&other, &old) {
+            return cant(self, why);
+        }
         let mut binds: Vec<(String, Vec<String>)> = Vec::new();
         // The row's side.
         match row.id.strip_prefix("label:") {
@@ -804,7 +820,11 @@ impl Center {
                 format!("{} 已经是{w}的键", label(key))
             });
             let others = Self::others(with, &us);
-            let swappable = others.len() == 1 && others[0] != "输入框里打字";
+            let now = match r.id.strip_prefix("label:") {
+                Some(code) => book.iter().find(|c| c.code == code).map(|c| c.key.clone()).unwrap_or_default(),
+                None => km.keys(&r.id).first().cloned().unwrap_or_default(),
+            };
+            let swappable = others.len() == 1 && swap_blocked(&others[0], &now).is_none();
             conflict_sub = Some(if swappable {
                 format!(
                     "Enter 两个对换：{}用 {}，{w}改用 {was}　·　或者按另一个键　·　Esc 放弃，还是 {was}",
@@ -1059,6 +1079,24 @@ mod tests {
         assert!(c.note.as_ref().unwrap().1.contains("两端都要按得到"), "{:?}", c.note);
         press(&mut c, &mut km, dir.path(), &["escape"]);
         assert_eq!(km.keys("global.settings"), [",".to_string()]);
+        // Nor by a swap: 上一个 on Ctrl+I, then , for it; Enter can't give , 's place Ctrl+I.
+        row_at(&mut c, &km, dir.path(), "list.up");
+        press(&mut c, &mut km, dir.path(), &["enter", "ctrl+i", "enter", ","]);
+        assert!(matches!(c.stage, Stage::Conflict { .. }), "{:?}", c.stage);
+        assert!(!c.vm(&km, &default_codebook()).conflict_sub.unwrap().starts_with("Enter 两个对换"));
+        press(&mut c, &mut km, dir.path(), &["enter"]);
+        assert!(c.note.as_ref().unwrap().1.contains("两端都要按得到"), "{:?}", c.note);
+        assert_eq!(km.keys("global.settings"), [",".to_string()]);
+        press(&mut c, &mut km, dir.path(), &["escape", "delete"]);
+        // A fixed key does not move in a swap either: R is the table's 全部恢复默认.
+        row_at(&mut c, &km, dir.path(), "global.datasets");
+        press(&mut c, &mut km, dir.path(), &["enter", "R"]);
+        assert!(matches!(c.stage, Stage::Conflict { .. }), "{:?}", c.stage);
+        press(&mut c, &mut km, dir.path(), &["enter"]);
+        assert!(c.note.as_ref().unwrap().1.contains("固定"), "{:?}", c.note);
+        assert_eq!(km.keys("settings.keys.reset_all"), ["R".to_string()]);
+        assert_eq!(km.keys("global.datasets"), ["d".to_string()]);
+        press(&mut c, &mut km, dir.path(), &["escape"]);
         // A letter in a text box is typing: a conflict that can't be swapped.
         let mut c = Center::on_group(&km, "sessions");
         row_at(&mut c, &km, dir.path(), "sessions.clear");

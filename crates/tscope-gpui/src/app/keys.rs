@@ -99,6 +99,22 @@ impl AppView {
         }
     }
 
+    /// A key with no name here (Alt with anything, Ctrl with a key that is not a letter: the
+    /// system's) pressed while the table waits for a new key: said, and it keeps waiting.
+    pub(super) fn center_unnamed(&mut self, k: &Keystroke, cx: &mut Context<Self>) {
+        const ALONE: [&str; 9] = ["shift", "control", "ctrl", "alt", "platform", "super", "cmd", "function", "fn"];
+        if ALONE.contains(&k.key.as_str()) {
+            return;
+        }
+        if let Some(c) = &mut self.key_center {
+            c.note = Some((
+                true,
+                "这个组合键两端都不当快捷键（Alt 加任何键、Ctrl 加非字母键留给系统）；换一个，或 Esc 放弃".into(),
+            ));
+            cx.notify();
+        }
+    }
+
     /// The table changed (here or in the other app): every view keys with it now.
     pub fn set_keymap(&mut self, km: tscope_service::keymap::Keymap, cx: &mut Context<Self>) {
         self.keys_stamp = tscope_service::keymap::Keymap::stamp(self.o.config.as_deref());
@@ -203,13 +219,18 @@ impl AppView {
                             .text_color(p.faint)
                             .child(g.count.to_string()),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(c) = &mut this.key_center {
                             c.group = i;
                             c.row = 0;
                             c.query.clear();
                             c.stage = tscope_service::key_center::Stage::Browse;
                         }
+                        // The search is gone with it, box and keys.
+                        if let Some(b) = &this.key_search {
+                            b.update(cx, |b, cx| b.set_value("", window, cx));
+                        }
+                        window.focus(&this.focus, cx);
                         this.keys_scroll.scroll_to_item(0);
                         cx.notify();
                     }))
@@ -269,7 +290,7 @@ impl AppView {
                 Some(n) => {
                     div().min_w_0().truncate().text_color(if n.bad { p.bad } else { p.ink }).child(n.text.clone())
                 }
-                None => div().text_color(p.faint).child("终端收不到的组合键（Ctrl+I、Shift+Enter…）按了会当场说"),
+                None => div().text_color(p.faint).child("终端收不到的组合键（Ctrl+I、Ctrl+M…）按了会当场说"),
             });
         div()
             .flex_1()
