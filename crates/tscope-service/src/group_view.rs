@@ -293,6 +293,11 @@ pub struct PairPage {
 }
 
 impl PairPage {
+    /// Where the cursor starts: the first row the left one did (b3-compare.png), else the first.
+    pub fn start(&self) -> usize {
+        self.rows.iter().position(|r| r.left.is_some()).unwrap_or(0)
+    }
+
     /// Where row `i` opens: the sample's file and the step's seq (the left's, else the right's).
     pub fn open_at(&self, i: usize) -> Option<(PathBuf, u32)> {
         let r = self.rows.get(i)?;

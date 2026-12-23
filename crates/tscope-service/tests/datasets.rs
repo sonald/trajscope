@@ -476,6 +476,8 @@ fn the_group_and_pair_pages() {
     // Enter on a row: the left's step, else the right's.
     assert_eq!(pair.open_at(0).map(|(p, _)| p), Some(std::path::PathBuf::from(&pair.right.path)));
     assert_eq!(pair.open_at(1).map(|(p, _)| p), Some(std::path::PathBuf::from(&pair.left.path)));
+    // The cursor starts on the first row the left one did (the › row before it is the right's).
+    assert_eq!(pair.start(), 1);
 
     // All passed: the one with the fewest steps.
     let (g2, _) = group_page(&data, "g", "demo__b-2", None).unwrap();
@@ -488,6 +490,10 @@ fn the_group_and_pair_pages() {
     }
     assert_eq!(sh.vm()["screen"], "compare");
     assert_eq!(sh.vm()["page"]["title"], "采样 3 和采样 2");
+    assert_eq!(
+        sh.vm()["cursor"].as_u64(),
+        sh.vm()["page"]["rows"].as_array().unwrap().iter().position(|r| !r["left"].is_null()).map(|i| i as u64)
+    );
     sh.key("x");
     assert_eq!(sh.vm()["page"]["title"], "采样 3 和采样 1");
     sh.key("escape");

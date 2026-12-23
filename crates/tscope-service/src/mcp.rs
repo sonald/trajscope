@@ -206,7 +206,7 @@ impl Mcp {
             json!({
                 "name": "compare",
                 "title": "对比两条轨迹",
-                "description": "两条轨迹的工具调用按顺序对齐：= 一样，~ 不同，< 只有左边，> 只有右边。",
+                "description": "两条轨迹的工具调用按命令对齐（命令完全一样才对上）：= 同一条命令同样的结果，~ 同一条命令结果不同，< 只有左边，> 只有右边。",
                 "inputSchema": {
                     "type": "object",
                     "properties": {"left": id, "right": id},

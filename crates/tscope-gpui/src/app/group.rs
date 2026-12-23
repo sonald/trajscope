@@ -67,10 +67,10 @@ impl AppView {
         let Some(other) = tscope_service::group_view::compare_with(g, self.cursor) else { return };
         match tscope_service::group_view::pair_page(g, self.cursor, other) {
             Ok(c) => {
+                self.cursor = c.start();
                 self.compare = Some(c);
                 self.screen = Screen::Compare;
-                self.cursor = 0;
-                self.pair_scroll.scroll_to_item(0);
+                self.pair_scroll.scroll_to_item(self.cursor);
             }
             Err(e) => self.notice = Some(format!("{e:#}")),
         }
@@ -83,9 +83,9 @@ impl AppView {
         let Some(next) = tscope_service::group_view::next_right(g, c.left.i, c.right.i) else { return };
         match tscope_service::group_view::pair_page(g, c.left.i, next) {
             Ok(c) => {
+                self.cursor = c.start();
                 self.compare = Some(c);
-                self.cursor = 0;
-                self.pair_scroll.scroll_to_item(0);
+                self.pair_scroll.scroll_to_item(self.cursor);
             }
             Err(e) => self.notice = Some(format!("{e:#}")),
         }
@@ -136,11 +136,11 @@ impl AppView {
             .flex_1()
             .min_h_0()
             .flex()
-            .child(self.group_left(&g, w - right_w, p, cx))
+            .child(self.group_left(&g, w - right_w, window.viewport_size().height.as_f32() < 950.0, p, cx))
             .child(self.group_right(&g, right_w, p, cx))
     }
 
-    fn group_left(&self, g: &GroupPage, width: f32, p: Palette, cx: &mut Context<Self>) -> Div {
+    fn group_left(&self, g: &GroupPage, width: f32, short: bool, p: Palette, cx: &mut Context<Self>) -> Div {
         let t = &self.o.theme;
         let km = &self.keymap;
         let pad = 48.0;
@@ -177,14 +177,15 @@ impl AppView {
                     ),
             );
         let title = div()
-            .mt(px(12.))
+            .mt(px(if short { 8. } else { 12. }))
             .font_family(t.mono.clone())
             .text_size(px(26.))
             .font_weight(FontWeight::SEMIBOLD)
             .child(g.title.clone());
-        let prompt = div().mt(px(12.)).text_size(px(16.)).line_height(px(27.)).child(g.prompt.clone());
+        let prompt =
+            div().mt(px(if short { 8. } else { 12. })).text_size(px(16.)).line_height(px(27.)).child(g.prompt.clone());
         let head = div()
-            .mt(px(26.))
+            .mt(px(if short { 18. } else { 26. }))
             .flex()
             .items_baseline()
             .gap(px(14.))
@@ -300,15 +301,17 @@ impl AppView {
                     cx.notify();
                 }))
         });
-        let strip =
-            div().relative().mt(px(16.)).flex().flex_col().children(above).child(ticks).children(rows).when(
-                parted,
-                |d| {
-                    d.child(
-                        div().absolute().left(px(label_w + split_x)).top(px(22.)).bottom(px(0.)).w(px(2.)).bg(p.ink),
-                    )
-                },
-            );
+        let strip = div()
+            .relative()
+            .mt(px(if short { 10. } else { 16. }))
+            .flex()
+            .flex_col()
+            .children(above)
+            .child(ticks)
+            .children(rows)
+            .when(parted, |d| {
+                d.child(div().absolute().left(px(label_w + split_x)).top(px(22.)).bottom(px(0.)).w(px(2.)).bg(p.ink))
+            });
         let reward_note = rewarded.then(|| {
             div()
                 .mt(px(4.))
@@ -328,7 +331,7 @@ impl AppView {
         let after = (!g.after_title.is_empty()).then(|| {
             let mono = t.mono.clone();
             div()
-                .mt(px(24.))
+                .mt(px(if short { 16. } else { 24. }))
                 .flex()
                 .flex_col()
                 .gap(px(12.))
@@ -365,7 +368,12 @@ impl AppView {
                                 .child(s.label.clone())
                                 .child(mark),
                         )
-                        .children(s.after.iter().take(if one { 1 } else { 3 }).map(|l| after_step(l, mono.clone(), p)))
+                        .children(
+                            s.after
+                                .iter()
+                                .take(if one { 1 } else { 3 })
+                                .map(|l| after_step(l, mono.clone(), if one { 13.5 } else { 14.5 }, p)),
+                        )
                         .when(s.after.is_empty(), |d| {
                             d.child(div().text_size(px(13.)).text_color(p.faint).child(g.after_none.clone()))
                         })
@@ -393,7 +401,7 @@ impl AppView {
             .w(px(width))
             .h_full()
             .px(px(pad))
-            .pt(px(30.))
+            .pt(px(if short { 22. } else { 30. }))
             .pb(px(18.))
             .border_r_1()
             .border_color(p.line)
@@ -759,7 +767,7 @@ fn result_text(l: &StepLine, p: Palette) -> Div {
 }
 
 /// A step in an 走岔之后 card: its number, the command (wrapping), what came back.
-fn after_step(l: &StepLine, mono: SharedString, p: Palette) -> Div {
+fn after_step(l: &StepLine, mono: SharedString, size: f32, p: Palette) -> Div {
     div()
         .flex()
         .gap(px(10.))
@@ -774,7 +782,7 @@ fn after_step(l: &StepLine, mono: SharedString, p: Palette) -> Div {
                 .child(
                     div()
                         .font_family(mono)
-                        .text_size(px(14.5))
+                        .text_size(px(size))
                         .font_weight(FontWeight::MEDIUM)
                         .child(l.command.clone()),
                 )

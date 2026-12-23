@@ -644,9 +644,9 @@ impl Shell {
         let Some(other) = crate::group_view::compare_with(g, self.cursor) else { return };
         match crate::group_view::pair_page(g, self.cursor, other) {
             Ok(c) => {
+                self.cursor = c.start();
                 self.compare = Some(c);
                 self.screen = Screen::Compare;
-                self.cursor = 0;
             }
             Err(e) => self.fail(e),
         }
@@ -658,8 +658,8 @@ impl Shell {
         let Some(next) = crate::group_view::next_right(g, c.left.i, c.right.i) else { return };
         match crate::group_view::pair_page(g, c.left.i, next) {
             Ok(c) => {
+                self.cursor = c.start();
                 self.compare = Some(c);
-                self.cursor = 0;
             }
             Err(e) => self.fail(e),
         }
