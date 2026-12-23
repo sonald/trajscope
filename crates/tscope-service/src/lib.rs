@@ -27,6 +27,7 @@ pub mod mcp;
 pub mod nav;
 pub mod outcome;
 pub mod overview;
+pub mod raw;
 pub mod reader;
 pub mod redact;
 pub mod remote;

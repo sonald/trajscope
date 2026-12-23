@@ -17,6 +17,10 @@ export interface Ui {
   /** The reader's session strip, laid out for `stripCols` columns; the width last drawn. */
   strip?: Json
   stripCols?: number
+  /** The 原文 page's lines on screen, `{from, rows, column}`. */
+  raw?: Json
+  /** The 原文 page's list rows and column cells, as last drawn. */
+  rawSize?: [number, number]
   columns?: number
   error?: string
   /** How many colours the terminal shows: a theme is used at 256 and true colour only. */
@@ -87,6 +91,24 @@ export function createApp(core: Backend, redraw: () => void = () => {}, colors: 
     ui.total = r.total
   }
 
+  // The 原文 page's lines around the picked one, and the whole file as a column.
+  const fetchRaw = async () => {
+    const c = ui.vm?.page?.content
+    if (ui.vm?.screen !== "reader" || ui.vm.page?.page !== "raw" || !c?.total) {
+      ui.raw = undefined
+      return
+    }
+    // As many as the page last drew; before that, a guess from the conversation's height.
+    const [h, cells] = ui.rawSize ?? [Math.max(1, Math.floor((ui.height - 2) / 2)), Math.max(3, ui.height - 1)]
+    rawAsked = `${h}x${cells}`
+    const line: number = c.line ?? 1
+    let from: number = ui.raw?.from ?? 1
+    if (line < from || line >= from + h) from = Math.max(1, line - Math.floor(h / 2))
+    from = Math.max(1, Math.min(from, c.total - h + 1))
+    ui.raw = await core.call("raw_rows", { from, count: h, cells })
+  }
+  let rawAsked = ""
+
   // The session strip at the terminal's width (design/v4): asked for again when it changes.
   const fetchStrip = async () => {
     if (ui.vm?.screen !== "reader") {
@@ -118,6 +140,7 @@ export function createApp(core: Backend, redraw: () => void = () => {}, colors: 
       ui.offset = 0
     }
     await fetchRows()
+    await fetchRaw()
     await fetchStrip()
     poll(vm)
   }
@@ -135,6 +158,11 @@ export function createApp(core: Backend, redraw: () => void = () => {}, colors: 
         })
       }
       draw(frame, ui)
+      // The 原文 page drawn at another size than its lines were asked for: ask again.
+      if (ui.vm?.page?.page === "raw" && ui.rawSize && `${ui.rawSize[0]}x${ui.rawSize[1]}` !== rawAsked) {
+        rawAsked = `${ui.rawSize[0]}x${ui.rawSize[1]}`
+        run(fetchRaw)
+      }
     },
     keys(key: Key) {
       // A file dropped on the terminal arrives as its path, pasted (06 M6-10): opened by what is

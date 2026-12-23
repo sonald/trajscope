@@ -69,6 +69,18 @@ pub struct Strip {
     pub turns: Vec<Turn>,
     /// Absences cut out of the track, (from, to).
     pub gaps: Vec<(Millis, Millis)>,
+    /// When each event happened on this strip's axis, (seq, time), by seq: clock times, or
+    /// the step axis's place.
+    #[serde(skip)]
+    pub at: Vec<(u32, Millis)>,
+}
+
+impl Strip {
+    /// Where an event is on the strip's axis: its own time, else the last one before it.
+    pub fn time_of(&self, seq: u32) -> Option<Millis> {
+        let i = self.at.partition_point(|&(s, _)| s <= seq);
+        i.checked_sub(1).map(|i| self.at[i].1)
+    }
 }
 
 /// One step's width on a step axis.
@@ -78,7 +90,10 @@ const STEP: Millis = 1000;
 pub fn build(m: &ReaderModel, t: &Trajectory) -> Strip {
     let tl = crate::lanes::timeline(m, t, 1.0);
     if tl.spans.iter().any(|s| matches!(s.2, Some(Lane::Model | Lane::Tools | Lane::Subagents))) {
-        timed(m, &tl)
+        let mut s = timed(m, &tl);
+        s.at = t.events.iter().filter_map(|e| Some((e.seq, e.ts?))).collect();
+        s.at.sort();
+        s
     } else {
         steps(m, t)
     }
@@ -172,7 +187,7 @@ fn timed(m: &ReaderModel, tl: &crate::lanes::Timeline) -> Strip {
             turns[i].a = prev_end;
         }
     }
-    Strip { timed: true, turns, gaps: tl.gaps.clone() }
+    Strip { timed: true, turns, gaps: tl.gaps.clone(), at: Vec::new() }
 }
 
 /// Add a stretch to a turn's round (rounds kept in order; neighbours of one kind joined).
@@ -200,6 +215,7 @@ fn steps(m: &ReaderModel, t: &Trajectory) -> Strip {
     let places = Places::new(m);
     let mut turns: Vec<Option<Turn>> = vec![None; m.turns.len()];
     let mut at: Millis = 0;
+    let mut times = Vec::new();
     for e in &t.events {
         let (kind, place) = match &e.kind {
             EventKind::ToolCall(c) => {
@@ -225,9 +241,10 @@ fn steps(m: &ReaderModel, t: &Trajectory) -> Strip {
         });
         turn.b = at + STEP;
         add(turn, round, kind, at, at + STEP, e.seq);
+        times.push((e.seq, at + STEP / 2));
         at += STEP;
     }
-    Strip { timed: false, turns: turns.into_iter().flatten().collect(), gaps: Vec::new() }
+    Strip { timed: false, turns: turns.into_iter().flatten().collect(), gaps: Vec::new(), at: times }
 }
 
 // ---- laid out at a width --------------------------------------------------------------------

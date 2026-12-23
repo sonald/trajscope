@@ -275,6 +275,32 @@ pub struct RawView {
     pub focus: Option<usize>,
     /// The line itself, up to 64 KiB.
     pub source: String,
+    /// Per row: its value as the tree shows it (`"user"`, `{2}`, `23 行，2.1 KB`), and
+    /// whether it says something went wrong (`is_error: true`).
+    pub values: Vec<(String, bool)>,
+}
+
+/// A tree row's value as the 原文 page shows it: strings quoted, a long text by its size.
+fn value_text(bytes: &[u8], r: &tscope_payload::record::RawNode) -> (String, bool) {
+    let raw = bytes.get(r.start..r.end).unwrap_or_default();
+    let text = match r.kind {
+        "string" if raw.len() > 160 => {
+            let lines = raw.windows(2).filter(|w| w == b"\\n").count() + 1;
+            let size = crate::raw::size_text(raw.len() as u64);
+            if lines > 1 { format!("{lines} 行，{size}") } else { size }
+        }
+        "string" => format!("\"{}\"", r.preview),
+        _ => r.preview.clone(),
+    };
+    let key = r.label.as_str();
+    let bad = match r.kind {
+        "bool" => {
+            r.preview == "true" && matches!(key, "is_error" | "isError" | "isApiErrorMessage" | "interrupted" | "error")
+        }
+        "string" | "object" => matches!(key, "error" | "stderr") && !raw.is_empty() && raw != b"\"\"" && raw != b"{}",
+        _ => false,
+    };
+    (text, bad)
 }
 
 pub const RAW_MAX_ROWS: usize = 2000;
@@ -292,7 +318,18 @@ pub fn raw_view(t: &Trajectory, seq: u32) -> io::Result<RawView> {
         _ => None,
     };
     let source = String::from_utf8_lossy(&bytes[..bytes.len().min(64 * 1024)]).into_owned();
-    Ok(RawView { path: t.path.clone(), span: ev.span, status, rows, cut, focus, source })
+    let values = rows.iter().map(|r| value_text(&bytes, r)).collect();
+    Ok(RawView { path: t.path.clone(), span: ev.span, status, rows, cut, focus, source, values })
+}
+
+/// The 原文 page for one line of the file (design/v4 B1: any line, events or not).
+pub fn raw_line_view(path: &str, span: Span) -> io::Result<RawView> {
+    let bytes = read_at(Path::new(path), span.offset, span.len)?;
+    let status = status_label(&bytes);
+    let (rows, cut) = record_tree(&bytes, RAW_MAX_ROWS, 120).unwrap_or_default();
+    let source = String::from_utf8_lossy(&bytes[..bytes.len().min(64 * 1024)]).into_owned();
+    let values = rows.iter().map(|r| value_text(&bytes, r)).collect();
+    Ok(RawView { path: path.to_string(), span, status, rows, cut, focus: None, source, values })
 }
 
 fn parent_row(rows: &[RawNode], i: usize) -> usize {

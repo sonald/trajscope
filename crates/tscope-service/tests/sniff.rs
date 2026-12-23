@@ -213,7 +213,7 @@ fn the_shell_opens_what_is_dropped_by_what_it_is() {
     let page = sh.vm()["page"].clone();
     assert_eq!(page["page"], "raw");
     let tree = page["content"].to_string();
-    assert!(tree.contains("\"level\"") && tree.contains("\"warn\""), "{tree}");
+    assert!(tree.contains("\"level\"") && page["content"]["tree"][1]["value"] == "\"warn\"", "{tree}");
     sh.key("escape");
     sh.key("backspace");
 

@@ -169,6 +169,32 @@ test("the reader: overview, conversation, a step's detail", async () => {
   assert.equal(a.ui.vm.screen, "home")
 })
 
+test("改动 and 原文: the files and their changes, then every line of the file as a row", async () => {
+  const a = await start()
+  await a.press("j", "j", "enter", "3")
+  assert.equal(a.ui.vm.page.page, "changes")
+  const c = a.ui.vm.page.content
+  if (c.files?.length) {
+    assert.match(a.screen(), /改了 \d+ 个文件/)
+    await a.press("tab")
+    assert.equal(a.ui.vm.page.content.col, 1)
+  } else assert.match(a.screen(), /没有编辑文件/)
+  await a.press("4")
+  assert.equal(a.ui.vm.page.page, "raw")
+  const r = a.ui.vm.page.content
+  assert.ok(r.total > 0)
+  assert.match(a.screen(), new RegExp(`${r.total} 行`))
+  // The list holds the picked line, rows two lines apart.
+  assert.ok(a.ui.raw.rows.some((x: any) => x.line === r.line))
+  assert.ok(a.ui.raw.column.length > 3)
+  const line = r.line
+  await a.press("j")
+  assert.equal(a.ui.vm.page.content.line, Math.min(r.total, line + 1))
+  assert.match(a.screen(), new RegExp(`第 ${a.ui.vm.page.content.line} 行`))
+  await a.press("tab")
+  assert.equal(a.ui.vm.page.content.source_mode, true)
+})
+
 test("datasets: the task table, a task's samples, one sample and its card", async () => {
   const a = await start()
   await a.press("d")

@@ -13,15 +13,16 @@
 //!   output.
 //! - pi: the call's `oldText` / `newText` (or `edits`) and `content`; no line numbers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::Path;
 
+use serde::Serialize;
 use serde_json::Value;
-use tscope_model::{EventKind, Harness, ToolCall, ToolKind, Trajectory};
+use tscope_model::{EventKind, Harness, Millis, ToolCall, ToolKind, Trajectory};
 use tscope_payload::record::read_at;
 
-use crate::reader::{ReaderModel, rel, steps_in};
+use crate::reader::{ReaderModel, StepStatus, StepVm, rel, step_text, steps_in};
 
 /// A change a subagent made: shown at the step that started it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -222,16 +223,95 @@ pub const MAX_HUNK_LINES: usize = 400;
 pub struct ChangeView {
     pub change: FileChange,
     pub hunks: Vec<Hunk>,
+    /// When the call was made.
+    pub ts: Option<Millis>,
+    /// What came right after it (design/v4 B1 "之后"); None: not checked right away.
+    pub after: Option<After>,
+    /// Where in the file it changed lines: fractions of the file's length after it, one per
+    /// hunk; empty when the record has no line numbers.
+    pub places: Vec<(f32, f32)>,
+}
+
+/// The first check after a change: the next test, or a build or check that failed, before the
+/// same file is changed again in that turn.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct After {
+    pub seq: u32,
+    /// The command ("cargo test -p config").
+    pub what: String,
+    /// "通过", "1 项失败", "编译不过".
+    pub result: String,
+    pub failed: bool,
+}
+
+/// A diff drawn side by side or one above the other: the same blocks either way.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DiffBlock {
+    /// Lines on both sides, from these line numbers (None: the record has none).
+    Same { old: Option<u32>, new: Option<u32>, lines: Vec<String> },
+    /// Lines removed, and lines added in their place.
+    Change { old: Option<u32>, new: Option<u32>, removed: Vec<String>, added: Vec<String> },
+    /// Unchanged lines left out ("没变的 34 行"); 0: not known how many.
+    Fold { n: u32 },
+    /// Lines the record has that are not shown (a long new file's tail).
+    Cut { n: u32 },
+}
+
+/// The file as the session left it against the file before its first change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Net {
+    pub added: u32,
+    pub removed: u32,
+    pub blocks: Vec<DiffBlock>,
 }
 
 /// One file on the 改动 page.
 #[derive(Clone, Debug)]
 pub struct FileView {
     pub sum: FileSum,
+    /// "src/config/" and "mod.rs"; a file in the working folder itself is in "./".
+    pub dir: String,
+    pub name: String,
     pub changes: Vec<ChangeView>,
     /// The file is back as it was before the first change, provably: the records hold the
     /// file before the first change and after the last (Claude Code only).
     pub undone: bool,
+    /// The changes taken together (合起来看): only when every change's "before" is the one
+    /// before's "after" in the record, so nothing else wrote the file between them (Claude
+    /// Code; Codex and pi record each change's diff only).
+    pub net: Option<Net>,
+}
+
+impl FileView {
+    /// +/− as the page shows them: taken together when known, else summed over the changes.
+    pub fn counts(&self) -> (u32, u32) {
+        match &self.net {
+            Some(n) => (n.added, n.removed),
+            None => (self.sum.added, self.sum.removed),
+        }
+    }
+}
+
+/// "src/config/" and "mod.rs" of "src/config/mod.rs"; "./" for a file without a folder.
+pub fn split_path(path: &str) -> (String, String) {
+    match path.rsplit_once('/') {
+        Some((d, n)) => (format!("{d}/"), n.to_string()),
+        None => ("./".to_string(), path.to_string()),
+    }
+}
+
+/// The 改动 page's order: folders in the order their most changed file comes, and in each
+/// folder the most changed first.
+pub fn page_order(sums: Vec<FileSum>) -> Vec<FileSum> {
+    let mut dirs: Vec<String> = Vec::new();
+    for f in &sums {
+        let d = split_path(&f.path).0;
+        if !dirs.contains(&d) {
+            dirs.push(d);
+        }
+    }
+    dirs.iter().flat_map(|d| sums.iter().filter(|f| split_path(&f.path).0 == *d).cloned()).collect::<Vec<_>>()
 }
 
 /// The 改动 page (03 §3.3): files most changed first, each with its changes in order.
@@ -262,7 +342,8 @@ struct ReadBack {
 /// Read every change's hunks back from the files.
 pub fn changes(m: &ReaderModel, t: &Trajectory) -> Changes {
     let all = file_changes(m, t);
-    let sums = by_file(&all);
+    let sums = page_order(by_file(&all));
+    let steps: HashMap<usize, Vec<&StepVm>> = m.turns.iter().map(|turn| (turn.index, steps_in(turn))).collect();
     let mut unread = 0;
     let (mut patches_applied, mut patches_not_matching) = (0, 0);
     let mut files = Vec::new();
@@ -270,7 +351,11 @@ pub fn changes(m: &ReaderModel, t: &Trajectory) -> Changes {
         let mut views = Vec::new();
         let mut first_before: Option<Option<String>> = None;
         let mut last_after: Option<String> = None;
-        for c in all.iter().filter(|c| c.path == sum.path) {
+        let mut chained = true;
+        let mut lengths = Vec::new();
+        let mine: Vec<&FileChange> = all.iter().filter(|c| c.path == sum.path).collect();
+        let seqs: HashSet<u32> = mine.iter().map(|c| c.seq).collect();
+        for (i, c) in mine.iter().enumerate() {
             let rb = read_back(t, c).unwrap_or_else(|_| ReadBack {
                 hunks: Vec::new(),
                 before: None,
@@ -285,19 +370,212 @@ pub fn changes(m: &ReaderModel, t: &Trajectory) -> Changes {
                 Some(false) => patches_not_matching += 1,
                 None => {}
             }
-            if first_before.is_none() {
-                first_before = Some(if c.created { Some(String::new()) } else { rb.before.clone() });
+            let before = if c.created && i == 0 { Some(String::new()) } else { rb.before.clone() };
+            if i == 0 {
+                first_before = Some(before);
+            } else if !matches!((&last_after, &before), (Some(a), Some(b)) if a.lines().eq(b.lines())) {
+                chained = false;
             }
+            lengths.push(rb.after.as_ref().map(|a| a.lines().count()));
             last_after = rb.after;
-            views.push(ChangeView { change: c.clone(), hunks: rb.hunks });
+            let after = steps.get(&c.turn).and_then(|s| after_change(s, c.seq, &seqs));
+            let ts = t.event(c.seq).and_then(|e| e.ts);
+            views.push(ChangeView { change: (*c).clone(), hunks: rb.hunks, ts, after, places: Vec::new() });
+        }
+        // Where each change is in the file: against its length after the change when the
+        // record has the file, else against the furthest line any change reached.
+        let furthest = views.iter().flat_map(|v| spots(&v.hunks)).map(|(_, b)| b).max().unwrap_or(0) as usize;
+        for (v, len) in views.iter_mut().zip(lengths) {
+            let len = len.unwrap_or(furthest).max(1) as f32;
+            v.places = spots(&v.hunks)
+                .into_iter()
+                .map(|(a, b)| (((a - 1) as f32 / len).clamp(0., 1.), (b as f32 / len).clamp(0., 1.)))
+                .collect();
         }
         let undone = views.len() > 1
             && matches!((&first_before, &last_after), (Some(Some(a)), Some(b)) if a.lines().eq(b.lines()));
-        files.push(FileView { sum, changes: views, undone });
+        let net = match (chained, first_before, &last_after) {
+            (true, Some(Some(b)), Some(a)) => Some(net(&b, a)),
+            _ => None,
+        };
+        let (dir, name) = split_path(&sum.path);
+        files.push(FileView { sum, dir, name, changes: views, undone, net });
     }
     let added = files.iter().map(|f| f.sum.added).sum();
     let removed = files.iter().map(|f| f.sum.removed).sum();
     Changes { files, added, removed, unread, patches_applied, patches_not_matching }
+}
+
+/// The first check after the change at `seq` in its turn's steps: the next test, or a build
+/// or check that failed; None when the file is changed again first, or nothing checks it.
+fn after_change(steps: &[&StepVm], seq: u32, same_file: &HashSet<u32>) -> Option<After> {
+    let i = steps.iter().position(|s| s.seq == seq)?;
+    for s in &steps[i + 1..] {
+        if same_file.contains(&s.seq) {
+            return None;
+        }
+        if !matches!(s.tag, "测试" | "构建" | "检查") {
+            continue;
+        }
+        let failed = s.status == StepStatus::Failed;
+        if s.tag != "测试" && !failed {
+            continue;
+        }
+        let result = match (&s.status, s.outcome.as_deref()) {
+            (StepStatus::Ok | StepStatus::Minor, _) => "通过".to_string(),
+            (_, Some(o)) if o.contains("编译错误") => "编译不过".to_string(),
+            (_, Some(o)) => o.trim_start_matches('✗').trim().to_string(),
+            (_, None) => "没有结果".to_string(),
+        };
+        return Some(After { seq: s.seq, what: step_text(s).1, result, failed });
+    }
+    None
+}
+
+/// The changed lines of each hunk with line numbers, as (first, last) in the file after it.
+fn spots(hunks: &[Hunk]) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    for h in hunks {
+        let Some(mut n) = h.new_start else { continue };
+        let mut span: Option<(u32, u32)> = None;
+        for (mark, _) in &h.lines {
+            match mark {
+                Mark::Same => n += 1,
+                Mark::Added => {
+                    span = Some(span.map_or((n, n), |(a, _)| (a, n)));
+                    n += 1;
+                }
+                Mark::Removed => span = Some(span.map_or((n.max(1), n.max(1)), |(a, _)| (a, n.max(1)))),
+            }
+        }
+        out.extend(span);
+    }
+    out
+}
+
+/// Context kept around each change when the unchanged lines are folded.
+const CONTEXT: usize = 3;
+/// Lines drawn of a net diff; a huge new file shows its head.
+const MAX_NET_LINES: usize = 3000;
+
+/// The whole file before against after: changes with three lines around them, the rest folded.
+pub fn net(before: &str, after: &str) -> Net {
+    use ::similar::{DiffTag, TextDiff};
+    let old: Vec<&str> = before.lines().collect();
+    let new: Vec<&str> = after.lines().collect();
+    let diff = TextDiff::from_slices(&old, &new);
+    let (mut added, mut removed) = (0u32, 0u32);
+    let mut blocks: Vec<DiffBlock> = Vec::new();
+    let mut shown = 0usize;
+    let mut at = 0usize;
+    let groups = diff.grouped_ops(CONTEXT);
+    let own = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    for g in &groups {
+        let Some(first) = g.first() else { continue };
+        if first.old_range().start > at {
+            blocks.push(DiffBlock::Fold { n: (first.old_range().start - at) as u32 });
+        }
+        for op in g {
+            let (o, n) = (op.old_range(), op.new_range());
+            at = o.end;
+            if op.tag() != DiffTag::Equal {
+                added += n.len() as u32;
+                removed += o.len() as u32;
+            }
+            if shown >= MAX_NET_LINES {
+                continue;
+            }
+            shown += o.len().max(n.len());
+            let (on, nn) = (Some(o.start as u32 + 1), Some(n.start as u32 + 1));
+            match op.tag() {
+                DiffTag::Equal => blocks.push(DiffBlock::Same { old: on, new: nn, lines: own(&old[o]) }),
+                _ => match blocks.last_mut() {
+                    // A delete then an insert at the same place is one change.
+                    Some(DiffBlock::Change { removed: r, added: a, .. })
+                        if r.len() + a.len() > 0 && op.tag() == DiffTag::Insert && a.is_empty() =>
+                    {
+                        a.extend(own(&new[n]));
+                    }
+                    _ => {
+                        blocks.push(DiffBlock::Change { old: on, new: nn, removed: own(&old[o]), added: own(&new[n]) })
+                    }
+                },
+            }
+        }
+    }
+    if !groups.is_empty() && at < old.len() {
+        blocks.push(DiffBlock::Fold { n: (old.len() - at) as u32 });
+    }
+    if shown >= MAX_NET_LINES {
+        blocks.push(DiffBlock::Cut {
+            n: (old.len().max(new.len()) - MAX_NET_LINES.min(old.len().max(new.len()))) as u32,
+        });
+    }
+    Net { added, removed, blocks }
+}
+
+/// One change's hunks as diff blocks: unchanged runs, changes, and folds between hunks.
+pub fn hunk_blocks(hunks: &[Hunk]) -> Vec<DiffBlock> {
+    let mut out = Vec::new();
+    let mut prev_end: Option<u32> = None;
+    for (i, h) in hunks.iter().enumerate() {
+        if i > 0 {
+            let n = match (prev_end, h.old_start) {
+                (Some(e), Some(s)) if s > e => s - e,
+                _ => 0,
+            };
+            out.push(DiffBlock::Fold { n });
+        }
+        let (mut o, mut n) = (h.old_start.filter(|&x| x > 0), h.new_start);
+        let mut j = 0;
+        while j < h.lines.len() {
+            let (so, sn) = (o, n);
+            if h.lines[j].0 == Mark::Same {
+                let mut v = Vec::new();
+                while j < h.lines.len() && h.lines[j].0 == Mark::Same {
+                    v.push(h.lines[j].1.clone());
+                    j += 1;
+                }
+                let k = v.len() as u32;
+                (o, n) = (o.map(|x| x + k), n.map(|x| x + k));
+                out.push(DiffBlock::Same { old: so, new: sn, lines: v });
+            } else {
+                let (mut rm, mut ad) = (Vec::new(), Vec::new());
+                while j < h.lines.len() && h.lines[j].0 != Mark::Same {
+                    match h.lines[j].0 {
+                        Mark::Removed => rm.push(h.lines[j].1.clone()),
+                        _ => ad.push(h.lines[j].1.clone()),
+                    }
+                    j += 1;
+                }
+                (o, n) = (o.map(|x| x + rm.len() as u32), n.map(|x| x + ad.len() as u32));
+                out.push(DiffBlock::Change { old: so, new: sn, removed: rm, added: ad });
+            }
+        }
+        prev_end = o;
+        if h.hidden > 0 {
+            out.push(DiffBlock::Cut { n: h.hidden as u32 });
+        }
+    }
+    out
+}
+
+/// A diff as unified text (what `c` copies on the 改动 page).
+pub fn unified_text(path: &str, blocks: &[DiffBlock]) -> String {
+    let mut s = format!("--- a/{path}\n+++ b/{path}\n");
+    for b in blocks {
+        match b {
+            DiffBlock::Same { lines, .. } => lines.iter().for_each(|l| s.push_str(&format!(" {l}\n"))),
+            DiffBlock::Change { removed, added, .. } => {
+                removed.iter().for_each(|l| s.push_str(&format!("-{l}\n")));
+                added.iter().for_each(|l| s.push_str(&format!("+{l}\n")));
+            }
+            DiffBlock::Fold { n } if *n > 0 => s.push_str(&format!("@@ 没变的 {n} 行 @@\n")),
+            DiffBlock::Fold { .. } => s.push_str("@@ … @@\n"),
+            DiffBlock::Cut { n } => s.push_str(&format!("@@ 还有 {n} 行没显示 @@\n")),
+        }
+    }
+    s
 }
 
 /// The trajectory and the call a change was made by (the subagent's own for its changes).

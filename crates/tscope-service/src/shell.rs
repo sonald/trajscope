@@ -1289,30 +1289,7 @@ impl Shell {
     /// The reader's hint line and the detail pane's keys, from the key table.
     fn reader_keys(&self, r: &ReaderNav) -> Value {
         let k = &self.keymap;
-        let foot: Vec<(&str, &str)> = if r.replay.is_some() {
-            vec![
-                ("reader.replay", "暂停或接着"),
-                ("reader.replay.replay_faster reader.replay.replay_slower", "快慢"),
-                ("reader.replay.here", "停在这一步"),
-                ("reader.replay.stop", "停下回原处"),
-            ]
-        } else {
-            let mut v = vec![
-                ("reader.down/reader.up", "移动"),
-                ("reader.enter", "展开"),
-                ("reader.prev_turn reader.next_turn", "回合"),
-                ("reader.next_highlight/reader.prev_highlight", "值得看的地方"),
-                ("reader.show_overview–reader.show_raw", "换页"),
-                ("reader.search", "搜索"),
-                ("reader.replay", "回放"),
-                ("reader.open_raw", "原文"),
-            ];
-            if r.llm_ready() {
-                v.push(("reader.ask", "问这条会话"));
-            }
-            v.push(("reader.help", "全部快捷键"));
-            v
-        };
+        let foot = r.foot();
         json!({
             "foot": k.hints(&foot),
             "close": k.hint("reader.close"), "copy": k.hint("reader.copy_menu"),
@@ -1345,12 +1322,24 @@ impl Shell {
         }
         let l = strip.layout_in(columns.clamp(10, 2000) as f64, r.model.tz_offset_min, &crate::strip::CELLS);
         let playhead = r.replay_moment(1.0).map(|m| (l.x(m.at).floor() as usize).min(columns.saturating_sub(1)));
+        let marks: Vec<usize> =
+            r.strip_marks().into_iter().map(|t| (l.x(t).floor() as usize).min(columns.saturating_sub(1))).collect();
         json!({
-            "cells": l.cells(), "playhead": playhead,
+            "cells": l.cells(), "playhead": playhead, "marks": marks, "changes": r.page == Page::Changes,
             // The 概览 is the whole session: no turn stands out there.
             "on": r.current().map(|t| t.index).filter(|_| r.page != Page::Overview),
             "dim": r.page == Page::Convo,
         })
+    }
+
+    /// Rows `from..from + count` of the 原文 page (lines from 1, at most 200), and the whole
+    /// file in `cells` pieces for the column beside them.
+    pub fn raw_rows(&self, from: u32, count: u32, cells: usize) -> Value {
+        let Some(r) = &self.reader else { return json!({"total": 0, "rows": []}) };
+        let Some(lines) = r.raw_lines() else { return json!({"total": 0, "rows": []}) };
+        let column: Vec<Value> =
+            lines.column(&r.traj, cells.min(2000)).into_iter().map(|(k, t)| json!([k, t])).collect();
+        json!({"total": lines.len(), "from": from, "rows": r.raw_rows(from, count.min(200)), "column": column})
     }
 
     /// Rows `from..from + count` of the reader's conversation (at most 100, 02 §7.2).
@@ -1360,6 +1349,71 @@ impl Shell {
         let to = (from + count.min(100)).min(rows.len());
         json!({"total": rows.len(), "from": from, "rows": rows.get(from.min(to)..to).unwrap_or_default()})
     }
+}
+
+/// The 改动 page (design/v4 B1): the files by folder, the picked file's changes, the diff on
+/// the right.
+fn changes_vm(r: &ReaderNav) -> Value {
+    let c = r.changes_shared();
+    let Some((at, shown)) = r.changes_pick(&c) else { return json!({"files": []}) };
+    let tz = r.opts.tz_offset_min;
+    let files: Vec<Value> = c
+        .files
+        .iter()
+        .map(|f| {
+            let (added, removed) = f.counts();
+            json!({"dir": f.dir, "name": f.name, "path": f.sum.path, "added": added, "removed": removed,
+                "calls": f.changes.len(), "undone": f.undone, "net": f.net.is_some()})
+        })
+        .collect();
+    let f = &c.files[at];
+    let changes: Vec<Value> = f
+        .changes
+        .iter()
+        .map(|v| {
+            json!({"place": v.change.place(), "clock": v.ts.map(|t| crate::reader::clock(t, tz)),
+                "added": v.change.added, "removed": v.change.removed, "after": v.after, "places": v.places,
+                "seq": v.change.seq})
+        })
+        .collect();
+    let (added, removed) = c.files.iter().map(|f| f.counts()).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+    let shown_vm = r.changes_shown().map(|(path, what, blocks)| json!({"path": path, "what": what, "blocks": blocks}));
+    json!({
+        "files": files, "added": added, "removed": removed, "file": at, "col": r.changes_col,
+        "item": r.changes_item, "net": f.net.as_ref().map(|n| json!({"added": n.added, "removed": n.removed})),
+        "change": shown, "changes": changes, "shown": shown_vm, "undone": f.undone,
+    })
+}
+
+/// The 原文 page: the picked line and its record (the rows come with `raw_rows`).
+fn raw_vm(r: &ReaderNav) -> Value {
+    let Some(lines) = r.raw_lines() else {
+        return Value::Null;
+    };
+    let file =
+        std::path::Path::new(&r.traj.path).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+    let view = r.raw().and_then(|x| x.ok());
+    let tree: Vec<Value> = view
+        .as_ref()
+        .map(|v| {
+            v.rows
+                .iter()
+                .zip(&v.values)
+                .enumerate()
+                .map(|(i, (x, (value, bad)))| {
+                    json!({"depth": x.depth, "label": x.label, "kind": x.kind, "value": value, "bad": bad,
+                        "focus": v.focus == Some(i)})
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({
+        "file": file, "size": r.raw_size(), "total": lines.len(), "line": r.raw_line, "what": r.raw_what(),
+        "source_mode": r.raw_source, "status": view.as_ref().map(|v| v.status),
+        "span": view.as_ref().map(|v| json!({"from": v.span.offset, "to": v.span.offset + v.span.len as u64})),
+        "tree": tree, "cut": view.as_ref().is_some_and(|v| v.cut),
+        "source": view.as_ref().map(|v| v.source.chars().take(8000).collect::<String>()),
+    })
 }
 
 /// The reader's page without its rows: header, tabs, outline, what is selected, and the page's
@@ -1411,10 +1465,8 @@ fn reader_vm(r: &ReaderNav) -> Value {
             v["source"] = crate::overview::SOURCE_NOTE.into();
             v
         }
-        Page::Changes => crate::changes::dump(&r.changes()).into(),
-        Page::Raw => r.raw().and_then(|x| x.ok()).map_or(Value::Null, |v| {
-            json!({"status": v.status, "rows": v.rows.iter().map(|x| json!({"depth": x.depth, "label": x.label, "kind": x.kind, "preview": x.preview})).collect::<Vec<_>>()})
-        }),
+        Page::Changes => changes_vm(r),
+        Page::Raw => raw_vm(r),
         Page::Convo => Value::Null,
     };
     let (hits, at) = r.hits();

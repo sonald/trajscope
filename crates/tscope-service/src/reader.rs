@@ -530,6 +530,25 @@ pub fn steps_in(turn: &TurnVm) -> Vec<&StepVm> {
     out
 }
 
+/// A step's tag and title as its row shows them (design/v4): the command itself when there
+/// is one ("测试 cargo test -p config"), else the path or pattern after its verb ("读
+/// src/config/mod.rs", "新建 src/config/layers.rs").
+pub fn step_text(s: &StepVm) -> (String, String, bool) {
+    if let Some(cmd) = s.detail.as_deref().and_then(|d| d.lines().map(str::trim).find(|l| !l.is_empty())) {
+        return (s.tag.to_string(), cmd.to_string(), true);
+    }
+    for verb in ["读", "改", "新建", "搜索", "列出"] {
+        if let Some(rest) = s.title.strip_prefix(verb).and_then(|r| r.strip_prefix(' '))
+            && !rest.is_empty()
+        {
+            return (verb.to_string(), rest.to_string(), true);
+        }
+    }
+    // A shell step without a description: its title is already the command.
+    let shell = matches!(s.tag, "测试" | "检查" | "构建" | "命令");
+    (s.tag.to_string(), s.title.clone(), shell)
+}
+
 /// Check a built model against the cheap counts: every turn lists its steps exactly once as
 /// 1..n, and its segment and round counts equal [`turn_counts`]. Returns the turns that differ.
 pub fn verify(t: &Trajectory, rules: &Rules, opts: &ReaderOpts) -> (usize, Vec<usize>) {

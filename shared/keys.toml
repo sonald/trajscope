@@ -279,6 +279,18 @@ replay_slower = { keys = ["-"], name = "放慢" }
 stop = { keys = ["escape"], name = "停止回放", over = true }
 here = { keys = ["enter"], name = "停在这一步", over = true }
 
+[scope."reader.changes"]
+name = "阅读器：改动页"
+parent = "reader"
+[scope."reader.changes".actions]
+next_column = { keys = ["tab"], name = "在文件和改动次数之间换栏" }
+
+[scope."reader.raw"]
+name = "阅读器：原文页"
+parent = "reader"
+[scope."reader.raw".actions]
+view_mode = { keys = ["tab"], name = "结构 / 源文本" }
+
 [scope."reader.search"]
 name = "阅读器（搜索框里）"
 typing = true

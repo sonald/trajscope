@@ -6,6 +6,8 @@
   {"name": "back-from-group", "steps": [{"keys": ["d", "enter", "enter", "j", "enter", "backspace", "backspace"]}]},
   {"name": "compare", "steps": [{"keys": ["d", "enter", "enter", "j", "c"]}]},
   {"name": "raw-is-4", "steps": [{"keys": ["j", "enter", "4", "n"]}]},
+  {"name": "changes-tab", "steps": [{"keys": ["j", "enter", "3", "j", "tab", "j", "enter", "backspace"]}]},
+  {"name": "raw-lines", "steps": [{"keys": ["j", "enter", "4", "j", "j", "]", "tab", "[", "enter"]}]},
   {"name": "stats", "steps": [{"keys": ["t", "j", "escape"]}]},
   {"name": "labels", "steps": [{"keys": ["j", "enter", "2", "[", "b", "enter", "j", "u", "G"]}]},
   {"name": "notes", "steps": [{"keys": ["j", "enter", "2", "j", "m"]}, {"type": "jb 没重试"}, {"keys": ["enter", "M"]}, {"type": "整条"}, {"keys": ["enter", "m"]}, {"type": "！"}]},

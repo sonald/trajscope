@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde::Serialize;
-use tscope_model::{Trajectory, TurnOrigin};
+use tscope_model::{EventKind, Millis, Trajectory, TurnOrigin};
 
 use crate::activity::Rules;
 use crate::detail::{CopyItem, RawView, StepDetail, copy_items, raw_view, step_detail};
@@ -63,6 +63,10 @@ pub enum Action {
     Replay,
     ReplayFaster,
     ReplaySlower,
+    /// 改动 page: between the files and one file's changes (design/v4 B1).
+    NextColumn,
+    /// 原文 page: the record's structure or its source text.
+    ViewMode,
 }
 
 impl Action {
@@ -90,6 +94,8 @@ impl Action {
             "replay" => Action::Replay,
             "replay_faster" => Action::ReplayFaster,
             "replay_slower" => Action::ReplaySlower,
+            "next_column" => Action::NextColumn,
+            "view_mode" => Action::ViewMode,
             _ => return None,
         })
     }
@@ -101,13 +107,19 @@ pub fn keymap(toml_text: &str) -> Result<HashMap<String, Action>, String> {
     // A key you changed reaches the reader as the action's first default (keymap::translate).
     let km = crate::keymap::Keymap::parse(toml_text)?;
     let mut out = HashMap::new();
-    for scope in ["reader", "reader.replay"] {
+    for scope in ["reader", "reader.replay", "reader.changes", "reader.raw"] {
         let s = km.scope(scope).ok_or_else(|| format!("keymap: no {scope} scope"))?;
         for a in &s.actions {
             let short = a.id.rsplit('.').next().unwrap_or_default();
             if let Some(action) = Action::parse(short) {
                 for k in &a.defaults {
-                    out.insert(k.clone(), action);
+                    // A page's own keys are looked up as "reader.raw:tab" first (ReaderNav::key).
+                    let k = if scope.contains('.') && scope != "reader.replay" {
+                        format!("{scope}:{k}")
+                    } else {
+                        k.clone()
+                    };
+                    out.insert(k, action);
                 }
             }
         }
@@ -184,6 +196,8 @@ pub struct Row {
     pub right: String,
     /// Command text shown faint after a step title.
     pub detail: Option<String>,
+    /// The title is a command, a path or a pattern: drawn in the monospace face.
+    pub mono: bool,
     pub failed: bool,
     /// `Some` for rows that fold.
     pub open: Option<bool>,
@@ -241,6 +255,14 @@ pub struct ReaderNav {
     pub page: Page,
     /// The file picked on the 改动 page (its place in [`ReaderNav::changed_files`]).
     pub changes_file: usize,
+    /// 改动 page: which column has the keys (0 the files, 1 the picked file's changes), and
+    /// the entry picked in the second (0 is 合起来看 when the file has it).
+    pub changes_col: usize,
+    pub changes_item: usize,
+    /// 原文 page: the line picked (from 1), and whether the record is shown as its source text.
+    pub raw_line: Option<u32>,
+    pub raw_source: bool,
+    raw_cache: std::cell::RefCell<Option<(CacheKey, Arc<crate::raw::Lines>)>>,
     pub help: bool,
     focus: Option<String>,
     highlight: Option<usize>,
@@ -322,6 +344,11 @@ impl ReaderNav {
             turn,
             page: Page::Convo,
             changes_file: 0,
+            changes_col: 0,
+            changes_item: 0,
+            raw_line: None,
+            raw_source: false,
+            raw_cache: Default::default(),
             help: false,
             focus: None,
             highlight: None,
@@ -488,7 +515,14 @@ impl ReaderNav {
         if self.copy_menu {
             return vec!["reader.copy"];
         }
-        vec![if self.replay.is_some() { "reader.replay" } else { "reader" }]
+        if self.replay.is_some() {
+            return vec!["reader.replay"];
+        }
+        vec![match self.page {
+            Page::Changes => "reader.changes",
+            Page::Raw => "reader.raw",
+            _ => "reader",
+        }]
     }
 
     pub fn is_back_key(&self, key: &str) -> bool {
@@ -767,6 +801,8 @@ impl ReaderNav {
             (_, Page::Raw) => {
                 self.push();
                 self.page = Page::Raw;
+                self.raw_line = self.raw_target().and_then(|s| self.traj.event(s)).map(|e| e.span.line);
+                self.raw_source = false;
             }
             (_, p) => self.page = p,
         }
@@ -930,7 +966,7 @@ impl ReaderNav {
 
     /// The changed files in the order the 改动 page lists them (no reading).
     pub fn changed_files(&self) -> Vec<crate::changes::FileSum> {
-        crate::changes::by_file(&crate::changes::file_changes(&self.model, &self.traj))
+        crate::changes::page_order(crate::changes::by_file(&crate::changes::file_changes(&self.model, &self.traj)))
     }
 
     /// From a file row of the 概览: that file on the 改动 page; Backspace comes back.
@@ -939,23 +975,316 @@ impl ReaderNav {
             self.push();
             self.page = Page::Changes;
             self.changes_file = i;
+            self.changes_item = 0;
         }
     }
 
     /// Pick a file on the 改动 page (a click on the list).
     pub fn pick_file(&mut self, i: usize) {
         self.changes_file = i.min(self.changed_files().len().saturating_sub(1));
+        self.changes_item = 0;
+        self.changes_col = 0;
+    }
+
+    /// Pick an entry of the 改动 page's second column (a click): 0 is 合起来看 when there is one.
+    pub fn pick_change(&mut self, i: usize) {
+        self.changes_item = i;
+        self.changes_col = 1;
+    }
+
+    /// The 改动 page's picks: the file, and the change shown (None: 合起来看).
+    pub fn changes_pick(&self, c: &crate::changes::Changes) -> Option<(usize, Option<usize>)> {
+        let at = self.changes_file.min(c.files.len().checked_sub(1)?);
+        let f = &c.files[at];
+        let n = f.changes.len() + f.net.is_some() as usize;
+        let item = self.changes_item.min(n.saturating_sub(1));
+        Some((at, if f.net.is_some() { item.checked_sub(1) } else { Some(item) }))
+    }
+
+    /// What the 改动 page shows on the right: the file, (title, diff).
+    pub fn changes_shown(&self) -> Option<(String, String, Vec<crate::changes::DiffBlock>)> {
+        let c = self.changes_shared();
+        let (at, ch) = self.changes_pick(&c)?;
+        let f = &c.files[at];
+        match (ch, &f.net) {
+            (None, Some(net)) => Some((f.sum.path.clone(), "合起来看".into(), net.blocks.clone())),
+            (Some(i), _) => {
+                let v = f.changes.get(i)?;
+                Some((f.sum.path.clone(), v.change.place(), crate::changes::hunk_blocks(&v.hunks)))
+            }
+            (None, None) => None,
+        }
     }
 
     /// The 原文 page: the selected step, else the focused step, else the turn's prompt.
     pub fn raw(&self) -> Option<io::Result<RawView>> {
-        let seq = self
-            .selected_step()
+        let target = self.raw_target();
+        let line = self.raw_line.or_else(|| target.and_then(|s| self.traj.event(s)).map(|e| e.span.line))?;
+        // The step you came from keeps its place in the record (the tool_use block).
+        if let Some(seq) = target.filter(|&s| self.traj.event(s).is_some_and(|e| e.span.line == line)) {
+            return Some(raw_view(&self.traj, seq));
+        }
+        let lines = self.raw_lines()?;
+        let &(offset, len) = lines.index.lines.get(line as usize - 1)?;
+        Some(crate::detail::raw_line_view(&self.traj.path, tscope_model::Span { line, offset, len }))
+    }
+
+    /// The event the 原文 page opens at: the selected step, else the focused one, else the
+    /// turn's prompt.
+    fn raw_target(&self) -> Option<u32> {
+        self.selected_step()
             .map(|s| s.seq)
             .or_else(|| self.focused_step().map(|s| s.seq))
             .or_else(|| self.focused_row().filter(|r| r.kind == RowKind::Note).and_then(|r| r.seq))
-            .or_else(|| self.current().and_then(|t| t.prompt_seq))?;
-        Some(raw_view(&self.traj, seq))
+            .or_else(|| self.current().and_then(|t| t.prompt_seq))
+    }
+
+    /// The file's lines, indexed once per session state; None when the file cannot be read.
+    pub fn raw_lines(&self) -> Option<Arc<crate::raw::Lines>> {
+        let key = self.cache_key();
+        let mut c = self.raw_cache.borrow_mut();
+        match &*c {
+            Some((k, s)) if *k == key => Some(s.clone()),
+            _ => {
+                let s = Arc::new(crate::raw::Lines::new(&self.traj, &self.model).ok()?);
+                *c = Some((key, s.clone()));
+                Some(s)
+            }
+        }
+    }
+
+    /// 原文 page rows `from..from + count`.
+    pub fn raw_rows(&self, from: u32, count: u32) -> Vec<crate::raw::RawRow> {
+        self.raw_lines().map(|l| l.rows(&self.traj, from, count, self.opts.tz_offset_min)).unwrap_or_default()
+    }
+
+    /// "402 行 · 1.8 MB".
+    pub fn raw_size(&self) -> String {
+        self.raw_lines()
+            .map(|l| format!("{} 行 · {}", l.len(), crate::raw::size_text(l.index.size)))
+            .unwrap_or_default()
+    }
+
+    /// What the picked line is in the session: "第 2 回合第 12 步的结果".
+    pub fn raw_what(&self) -> String {
+        let Some(line) = self.raw_line else { return String::new() };
+        let Some(lines) = self.raw_lines() else { return String::new() };
+        let Some(seq) = lines.events_on(line).next() else {
+            return lines.turn_of_line(line).map(|t| format!("第 {t} 回合里")).unwrap_or_default();
+        };
+        let (call, result) = match self.traj.event(seq).map(|e| &e.kind) {
+            Some(EventKind::ToolResult { call_seq }) => (*call_seq, true),
+            _ => (seq, false),
+        };
+        for t in &self.model.turns {
+            if let Some(s) = crate::reader::steps_in(t).into_iter().find(|s| s.seq == call) {
+                return format!("第 {} 回合第 {} 步{}", t.index, s.n, if result { "的结果" } else { "" });
+            }
+        }
+        match lines.turn_of_seq(seq) {
+            Some(t) if self.model.turns.iter().any(|x| x.index == t && x.prompt_seq == Some(seq)) => {
+                format!("第 {t} 回合你说的话")
+            }
+            Some(t) => format!("第 {t} 回合里"),
+            None => String::new(),
+        }
+    }
+
+    /// Keys of the 原文 page: j k move a line, [ ] go to a turn's first line, Enter opens the
+    /// line's step in the conversation, Tab structure / source, c copies the line.
+    fn raw_key(&mut self, a: Action) -> bool {
+        let Some(lines) = self.raw_lines() else { return false };
+        let n = lines.len();
+        if n == 0 {
+            return false;
+        }
+        let line = self.raw_line.unwrap_or(1).clamp(1, n);
+        match a {
+            Action::Down | Action::Up => {
+                let to = if a == Action::Down { (line + 1).min(n) } else { line.saturating_sub(1).max(1) };
+                self.raw_go(to, &lines);
+            }
+            Action::PrevTurn | Action::NextTurn => {
+                let here = lines.turn_of_line(line).and_then(|t| self.model.turns.iter().position(|x| x.index == t));
+                let to = match (here, a) {
+                    (Some(p), Action::PrevTurn) => p.checked_sub(1),
+                    (Some(p), _) => Some(p + 1),
+                    (None, _) => Some(0),
+                };
+                let first = to
+                    .and_then(|p| self.model.turns.get(p))
+                    .and_then(|t| t.prompt_seq.or_else(|| t.calls.first().map(|c| c.seq)))
+                    .and_then(|s| self.traj.event(s))
+                    .map(|e| e.span.line);
+                if let Some(l) = first {
+                    self.raw_go(l, &lines);
+                }
+            }
+            Action::Enter => {
+                if let Some(seq) = lines.event_at_or_before(line) {
+                    let seq = match self.traj.event(seq).map(|e| &e.kind) {
+                        Some(EventKind::ToolResult { call_seq }) => *call_seq,
+                        _ => seq,
+                    };
+                    self.open_at(seq);
+                }
+            }
+            Action::ViewMode => self.raw_source = !self.raw_source,
+            Action::CopyMenu => {
+                if let Some(&(offset, len)) = lines.index.lines.get(line as usize - 1)
+                    && let Ok(b) = tscope_payload::record::read_at(std::path::Path::new(&self.traj.path), offset, len)
+                {
+                    self.copied = Some(CopyItem {
+                        label: format!("第 {line} 行原样"),
+                        text: String::from_utf8_lossy(&b).into_owned(),
+                    });
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Pick a line on the 原文 page (a click).
+    pub fn pick_raw_line(&mut self, line: u32) {
+        if let Some(l) = self.raw_lines() {
+            self.raw_go(line.clamp(1, l.len().max(1)), &l);
+        }
+    }
+
+    /// Pick a line; the turn on screen follows it, so the strip shows where it is, and a step's
+    /// call or result selects that step: back on the 对话 page it is open (03 §8 C3).
+    fn raw_go(&mut self, line: u32, lines: &crate::raw::Lines) {
+        self.raw_line = Some(line);
+        if let Some(pos) = lines.turn_of_line(line).and_then(|t| self.model.turns.iter().position(|x| x.index == t))
+            && pos != self.turn
+        {
+            self.turn = pos;
+            self.opts.selected = None;
+            self.rebuild();
+            self.focus_first();
+        }
+        let call = lines.events_on(line).find_map(|s| match self.traj.event(s).map(|e| &e.kind) {
+            Some(EventKind::ToolCall(_)) => Some(s),
+            Some(EventKind::ToolResult { call_seq }) => Some(*call_seq),
+            _ => None,
+        });
+        let Some(call) = call else { return };
+        let Some(t) = self.current() else { return };
+        let index = t.index;
+        if let Some(n) = crate::reader::steps_in(t).into_iter().find(|s| s.seq == call).map(|s| s.n)
+            && self.opts.selected != Some((index, n))
+        {
+            self.select(index, n);
+        }
+    }
+
+    /// Keys of the 改动 page: Tab between the columns, j k in the one with the keys, Enter
+    /// opens the change in the conversation, c copies the diff on the right.
+    fn changes_key(&mut self, a: Action) -> bool {
+        let c = self.changes_shared();
+        let Some((at, _)) = self.changes_pick(&c) else { return false };
+        let f = &c.files[at];
+        let items = f.changes.len() + f.net.is_some() as usize;
+        match a {
+            Action::NextColumn => self.changes_col = 1 - self.changes_col.min(1),
+            Action::Down | Action::Up => {
+                let d: isize = if a == Action::Down { 1 } else { -1 };
+                if self.changes_col == 0 {
+                    let i = (at as isize + d).clamp(0, c.files.len() as isize - 1) as usize;
+                    if i != at {
+                        self.changes_file = i;
+                        self.changes_item = 0;
+                    }
+                } else {
+                    let item = self.changes_item.min(items.saturating_sub(1));
+                    self.changes_item = (item as isize + d).clamp(0, items as isize - 1) as usize;
+                }
+            }
+            Action::Enter => {
+                let ch = self.changes_pick(&c).and_then(|(_, ch)| ch).unwrap_or(0);
+                if let Some(v) = f.changes.get(if self.changes_col == 0 { 0 } else { ch }) {
+                    self.open_at(v.change.seq);
+                }
+            }
+            Action::CopyMenu => {
+                if let Some((path, what, blocks)) = self.changes_shown() {
+                    self.copied = Some(CopyItem {
+                        label: format!("{path} {what}"),
+                        text: crate::changes::unified_text(&path, &blocks),
+                    });
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The keys under the page, as (actions, what they do) for [`crate::keymap::Keymap::hints`].
+    pub fn foot(&self) -> Vec<(&'static str, &'static str)> {
+        if self.replay.is_some() {
+            return vec![
+                ("reader.replay", "暂停或接着"),
+                ("reader.replay.replay_faster reader.replay.replay_slower", "快慢"),
+                ("reader.replay.here", "停在这一步"),
+                ("reader.replay.stop", "停下回原处"),
+            ];
+        }
+        let mut v = match self.page {
+            Page::Changes => vec![
+                ("reader.changes.next_column", "换栏"),
+                ("reader.down reader.up", "上下"),
+                ("reader.enter", "在对话里看这一步"),
+                ("reader.copy_menu", "复制"),
+                ("reader.back", "返回"),
+            ],
+            Page::Raw => vec![
+                ("reader.down reader.up", "上下"),
+                ("reader.prev_turn reader.next_turn", "回合"),
+                ("reader.enter", "在对话里看这一步"),
+                ("reader.raw.view_mode", "结构 / 源文本"),
+                ("reader.copy_menu", "复制"),
+                ("reader.back", "返回"),
+            ],
+            _ => vec![
+                ("reader.down/reader.up", "移动"),
+                ("reader.enter", "展开"),
+                ("reader.prev_turn reader.next_turn", "回合"),
+                ("reader.next_highlight/reader.prev_highlight", "值得看的地方"),
+                ("reader.show_overview–reader.show_raw", "换页"),
+                ("reader.search", "搜索"),
+                ("reader.replay", "回放"),
+                ("reader.open_raw", "原文"),
+            ],
+        };
+        if self.llm_ready() && matches!(self.page, Page::Convo | Page::Overview) {
+            v.push(("reader.ask", "问这条会话"));
+        }
+        v.push(("reader.help", "全部快捷键"));
+        v
+    }
+
+    /// Short marks under the session strip (design/v4 B1), as times on it: the picked file's
+    /// changes on the 改动 page, the picked line on the 原文 page, else the search's hits.
+    pub fn strip_marks(&self) -> Vec<Millis> {
+        let strip = self.strip();
+        let seqs: Vec<u32> = match self.page {
+            Page::Changes => {
+                let c = self.changes_shared();
+                self.changes_pick(&c)
+                    .map(|(at, _)| c.files[at].changes.iter().map(|v| v.change.seq).collect())
+                    .unwrap_or_default()
+            }
+            Page::Raw => self
+                .raw_line
+                .and_then(|l| self.raw_lines().and_then(|ls| ls.event_at_or_before(l)))
+                .into_iter()
+                .collect(),
+            _ => self.hits.clone(),
+        };
+        let mut out: Vec<Millis> = seqs.into_iter().filter_map(|s| strip.time_of(s)).collect();
+        out.dedup();
+        out
     }
 
     /// What `tscope read --dump` prints for the same state: same options, this turn only.
@@ -1026,7 +1355,14 @@ impl ReaderNav {
         if matches!(key, "m" | "M") && self.ask.is_none() && self.open_note(key == "M") {
             return true;
         }
-        match self.keys.get(key).copied() {
+        let own = match self.page {
+            Page::Changes => Some("reader.changes"),
+            Page::Raw => Some("reader.raw"),
+            _ => None,
+        }
+        .filter(|_| self.replay.is_none())
+        .and_then(|scope| self.keys.get(&format!("{scope}:{key}")).copied());
+        match own.or_else(|| self.keys.get(key).copied()) {
             // Faster and slower only mean something while a replay is on.
             Some(Action::ReplayFaster | Action::ReplaySlower) if self.replay.is_none() => self.mark(key),
             Some(a) => {
@@ -1501,23 +1837,11 @@ impl ReaderNav {
             self.switch_sample(if a == Action::NextTurn { 1 } else { -1 });
             return;
         }
-        if self.page == Page::Changes {
-            match a {
-                // j and k pick the file; Enter shows its first change in the conversation.
-                Action::Down | Action::Up => {
-                    let n = self.changed_files().len();
-                    let i = self.changes_file as isize + if a == Action::Down { 1 } else { -1 };
-                    self.changes_file = i.clamp(0, n.saturating_sub(1) as isize) as usize;
-                    return;
-                }
-                Action::Enter => {
-                    if let Some(f) = self.changed_files().get(self.changes_file) {
-                        self.open_at(f.seq);
-                    }
-                    return;
-                }
-                _ => {}
-            }
+        if self.page == Page::Changes && self.changes_key(a) {
+            return;
+        }
+        if self.page == Page::Raw && self.raw_key(a) {
+            return;
         }
         if self.page.sums_up() {
             match a {
@@ -1577,6 +1901,8 @@ impl ReaderNav {
             Action::CopyMenu => self.copy_menu = self.selected().is_some() && self.page == Page::Convo,
             // Taken above, on the 时间线 page only.
             Action::Replay | Action::ReplayFaster | Action::ReplaySlower => {}
+            // Taken above, on their pages.
+            Action::NextColumn | Action::ViewMode => {}
         }
     }
 
@@ -2142,6 +2468,7 @@ fn row(kind: RowKind, depth: u8, key: String, lead: &str, title: String) -> Row 
         fact: String::new(),
         right: String::new(),
         detail: None,
+        mono: false,
         failed: false,
         open: None,
         selected: false,
@@ -2155,9 +2482,10 @@ fn row(kind: RowKind, depth: u8, key: String, lead: &str, title: String) -> Row 
 }
 
 fn step_row(turn: usize, s: &StepVm, depth: u8) -> Row {
-    let mut r = row(RowKind::Step, depth, format!("t{turn}.n{}", s.n), &s.n.to_string(), s.title.clone());
-    r.tag = s.tag.to_string();
-    r.detail = s.detail.clone();
+    let (tag, title, mono) = crate::reader::step_text(s);
+    let mut r = row(RowKind::Step, depth, format!("t{turn}.n{}", s.n), &s.n.to_string(), title);
+    r.tag = tag;
+    r.mono = mono;
     r.fact = s.outcome.clone().unwrap_or_default();
     r.right = s.duration_ms.map(duration_text).unwrap_or_default();
     r.failed = s.status == StepStatus::Failed;

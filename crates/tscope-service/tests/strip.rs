@@ -138,7 +138,7 @@ fn three_hundred_turns_in_two_hundred_cells() {
         .collect();
     // An absence every 10 turns.
     let gaps = (1..30).map(|g| (g * 600_000 - 10_000 + 50_000, g * 600_000)).collect();
-    let s = strip::Strip { timed: true, turns, gaps };
+    let s = strip::Strip { timed: true, turns, gaps, at: Vec::new() };
     for width in [200.0, 120.0, 40.0] {
         let c = s.layout_in(width, 0, &strip::CELLS).cells();
         let w = width as usize;

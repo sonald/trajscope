@@ -816,15 +816,109 @@ pub fn strip() -> Vec<Fixture> {
         )
         .map(|l| l + "\n")
         .collect();
+    // layers.rs as it is written, and each later change to it (design/v4 B1: the 改动 page
+    // reads the file back from the records, so the changes chain).
+    let layers_v1: String = [
+        "//! Config in three layers: defaults, then the file, then the environment.",
+        "",
+        "use std::collections::HashMap;",
+        "use std::path::Path;",
+        "",
+        "use super::{Config, Error, Result};",
+        "",
+        "/// The largest port number accepted.",
+        "pub const MAX_PORT: u32 = 65535;",
+        "",
+        "/// Where a value came from, for `config --explain`.",
+        "#[derive(Clone, Copy, Debug, PartialEq, Eq)]",
+        "pub enum Source {",
+        "    Default,",
+        "    File,",
+        "    Env,",
+        "}",
+        "",
+        "#[derive(Clone, Debug, Default)]",
+        "pub struct Explained {",
+        "    pub values: HashMap<String, Source>,",
+        "}",
+        "",
+        "pub fn defaults() -> Config {",
+        "    Config {",
+    ]
+    .iter()
+    .map(|l| l.to_string())
+    .chain((0..41).map(|i| format!("        field_{i}: None,")))
+    .chain(
+        [
+            "    }",
+            "}",
+            "",
+            "pub fn apply_file(cfg: &mut Config, path: &Path) -> Result<()> {",
+            "    let _ = (cfg, path);",
+            "    Ok(())",
+            "}",
+            "",
+            "pub fn apply_env(cfg: &mut Config, vars: impl Iterator<Item = (String, String)>) -> Result<()> {",
+            "    for (key, value) in vars {",
+            "        match key.as_str() {",
+            "            \"APP_PORT\" => cfg.field_0 = Some(value),",
+            "            \"APP_DB_URL\" => cfg.field_1 = Some(value),",
+            "            \"APP_LOG_LEVEL\" => cfg.field_2 = Some(value),",
+            "            _ => {}",
+            "        }",
+            "    }",
+            "    Ok(())",
+            "}",
+            "",
+            "#[cfg(test)]",
+            "mod tests {",
+            "    use super::*;",
+            "",
+            "    #[test]",
+            "    fn defaults_only() {",
+            "        let cfg = defaults();",
+            "        assert!(cfg.field_0.is_none());",
+            "    }",
+            "",
+            "    #[test]",
+            "    fn env_overrides_file() {",
+            "        let mut cfg = defaults();",
+            "        apply_env(&mut cfg, [(\"APP_PORT\".into(), \"9000\".into())].into_iter()).unwrap();",
+            "        assert_eq!(cfg.field_0.as_deref(), Some(\"9000\"));",
+            "    }",
+            "",
+            "    #[test]",
+            "    fn empty_env_is_ignored() {",
+            "        let mut cfg = defaults();",
+            "        apply_env(&mut cfg, std::iter::empty()).unwrap();",
+            "        assert!(cfg.field_0.is_none());",
+            "    }",
+            "",
+            "    #[test]",
+            "    fn file_overrides_default() {",
+            "        let mut cfg = defaults();",
+            "        apply_file(&mut cfg, Path::new(\"tests/data/port.toml\")).unwrap();",
+            "        assert_eq!(cfg.field_0.as_deref(), Some(\"8080\"));",
+            "    }",
+            "}",
+        ]
+        .iter()
+        .map(|l| l.to_string()),
+    )
+    .map(|l| l + "\n")
+    .collect();
     // 1: a look around.
     s.advance(25_000).text("先看现在的加载路径。");
     s.read("src/config/mod.rs", 98).read("src/config/defaults.rs", 40).read("config.toml", 30);
     s.grep("APP_", 6).advance(20_000).read("src/main.rs", 60).advance(15_000);
     // 2: the layers, and a test that fails.
     s.advance(20_000).text("现在是一次性读 config.toml 再整体覆盖。我先把三层拆开：默认值、文件、环境变量。");
-    s.read("src/config/mod.rs", 98).advance(10_000).write("src/config/layers.rs", 118).advance(12_000);
+    s.read("src/config/mod.rs", 98)
+        .advance(10_000)
+        .write_text("src/config/layers.rs", None, &layers_v1)
+        .advance(12_000);
     s.edit("src/main.rs", 3, 5).advance(8_000);
-    s.edit_text(
+    let mod_v2 = s.edit_text(
         "src/config/mod.rs",
         &mod_rs,
         "    let text = fs::read_to_string(path)?;\n    let mut cfg: Config = toml::from_str(&text)?;\n",
@@ -846,10 +940,23 @@ pub fn strip() -> Vec<Fixture> {
     s.advance(25_000)
         .text("有一项失败：file_overrides_default 期望 port=8080，拿到 3000。文件层没合进来。先找全读环境变量的地方。");
     s.agent("Find env var reads", "c9d8e7f6", "6 places read APP_ variables: src/main.rs, src/config/mod.rs, …");
-    s.advance(10_000).edit("src/config/layers.rs", 8, 2).edit("src/main.rs", 2, 2).advance(15_000);
+    s.advance(10_000);
+    let layers_v2 = s.edit_text(
+        "src/config/layers.rs",
+        &layers_v1,
+        "    let _ = (cfg, path);\n    Ok(())\n",
+        "    let text = std::fs::read_to_string(path)?;\n    let file: toml::Table = toml::from_str(&text)?;\n    for (key, value) in file {\n        if let Some(v) = value.as_str() {\n            set(cfg, &key, v.to_string());\n        }\n    }\n    Ok(())\n",
+    );
+    s.edit("src/main.rs", 2, 2).advance(15_000);
     // 4: two fail.
     s.advance(15_000).text("把文件层接到默认值之后。");
-    s.edit("src/config/layers.rs", 12, 4).advance(8_000);
+    let layers_v3 = s.edit_text(
+        "src/config/layers.rs",
+        &layers_v2,
+        "            \"APP_PORT\" => cfg.field_0 = Some(value),\n            \"APP_DB_URL\" => cfg.field_1 = Some(value),\n            \"APP_LOG_LEVEL\" => cfg.field_2 = Some(value),\n            _ => {}\n",
+        "            k if k.starts_with(\"APP_\") => set(cfg, &k[4..].to_lowercase(), value),\n            _ => {}\n        }\n    }\n    Ok(())\n}\n\n/// One value by its key, from any layer.\nfn set(cfg: &mut Config, key: &str, value: String) {\n    match key {\n        \"port\" => cfg.field_0 = Some(value),\n        \"db_url\" => cfg.field_1 = Some(value),\n        \"log_level\" => cfg.field_2 = Some(value),\n        _ => {}\n",
+    );
+    s.advance(8_000);
     run(&mut s, "cargo test -p config", "Run tests", &tests(&with(&[1, 3]), 9), 101, 22_000);
     // 5: the tests do not build.
     s.advance(20_000).text("测试里的期望值也要跟着改。");
@@ -864,10 +971,23 @@ pub fn strip() -> Vec<Fixture> {
     );
     // 6–8: green.
     s.advance(20_000).text("类型写错了，改回 u16。");
-    s.edit("src/config/layers.rs", 2, 2).advance(6_000);
+    let layers_v4 = s.edit_text(
+        "src/config/layers.rs",
+        &layers_v3,
+        "pub const MAX_PORT: u32 = 65535;\n",
+        "pub const MAX_PORT: u16 = 65535;\n",
+    );
+    s.advance(6_000);
     run(&mut s, "cargo test -p config", "Run tests", &tests(&with(&[]), 9), 0, 40_000);
     s.advance(15_000).text("再跑一遍 clippy。");
-    s.edit("src/config/layers.rs", 1, 1).edit("src/config/mod.rs", 1, 1).advance(5_000);
+    s.edit_text(
+        "src/config/layers.rs",
+        &layers_v4,
+        "        if let Some(v) = value.as_str() {\n",
+        "        if let Some(v) = value.as_str().map(str::to_string) {\n",
+    );
+    s.edit_text("src/config/mod.rs", &mod_v2, "use std::{env, fs, path::Path};\n", "use std::{env, path::Path};\n");
+    s.advance(5_000);
     run(&mut s, "cargo clippy -p config", "Lint", "    Finished `dev` profile in 3.1s\n", 0, 55_000);
     s.advance(10_000);
     run(&mut s, "cargo test --all", "Run all tests", &tests(&with(&[]), 47), 0, 40_000);

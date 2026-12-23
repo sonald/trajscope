@@ -9025,6 +9025,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "similar",
  "tempfile",
  "toml 0.8.23",
  "tscope-adapters",
