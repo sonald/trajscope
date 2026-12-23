@@ -33,6 +33,7 @@ pub const SPANS: [Option<u32>; 4] = [Some(7), Some(30), Some(90), None];
 
 pub fn span_text(days: Option<u32>) -> String {
     match days {
+        Some(7) => "这一周".into(),
         Some(d) => format!("最近 {d} 天"),
         None => "全部".into(),
     }
@@ -40,19 +41,19 @@ pub fn span_text(days: Option<u32>) -> String {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Filter {
-    /// The working folder's last part, as the list shows it.
-    pub project: Option<String>,
+    /// The working folders' last parts, as the list shows them; none is 全部.
+    pub projects: Vec<String>,
     /// Active in the last this many days.
     pub days: Option<u32>,
-    /// `claude_code`, `codex`, `pi`.
-    pub harness: Option<String>,
+    /// `claude_code`, `codex`, `pi`; none is 全部.
+    pub harnesses: Vec<String>,
     pub outcome: Outcome,
 }
 
 impl Default for Filter {
-    /// The board's default: the last 30 days, everything else 全部.
+    /// design/v4 B2: this week, everything else 全部.
     fn default() -> Self {
-        Filter { project: None, days: Some(30), harness: None, outcome: Outcome::All }
+        Filter { projects: Vec::new(), days: Some(7), harnesses: Vec::new(), outcome: Outcome::All }
     }
 }
 
@@ -60,6 +61,117 @@ impl Filter {
     /// Nothing filtered out.
     pub fn everything() -> Self {
         Filter { days: None, ..Filter::default() }
+    }
+
+    /// Anything filtered out (清掉筛选 has something to clear).
+    pub fn is_on(&self) -> bool {
+        *self != Filter::everything()
+    }
+}
+
+/// One of the four menus as a front end draws it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Menu {
+    /// 项目, 时间, 来源, 结果.
+    pub name: &'static str,
+    /// What is chosen: 全部, shop-api, 2 个, 这一周.
+    pub value: String,
+    /// Several can be ticked (space ticks one; Enter is done).
+    pub multi: bool,
+    pub items: Vec<MenuItem>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuItem {
+    pub label: String,
+    /// Sessions with it (项目, 来源).
+    pub count: Option<usize>,
+    pub on: bool,
+}
+
+/// The four menus for `f`, their items from `c`.
+pub fn menus(f: &Filter, c: &Choices) -> Vec<Menu> {
+    let many = |on: &[String], name: &dyn Fn(&str) -> String| match on {
+        [] => "全部".to_string(),
+        [one] => name(one),
+        _ => format!("{} 个", on.len()),
+    };
+    vec![
+        Menu {
+            name: "项目",
+            value: many(&f.projects, &|p| p.to_string()),
+            multi: true,
+            items: c
+                .projects
+                .iter()
+                .map(|(p, n)| MenuItem { label: p.clone(), count: Some(*n), on: f.projects.contains(p) })
+                .collect(),
+        },
+        Menu {
+            name: "时间",
+            value: span_text(f.days),
+            multi: false,
+            items: SPANS.iter().map(|d| MenuItem { label: span_text(*d), count: None, on: f.days == *d }).collect(),
+        },
+        Menu {
+            name: "来源",
+            value: many(&f.harnesses, &|h| harness_name(h).to_string()),
+            multi: true,
+            items: c
+                .harnesses
+                .iter()
+                .map(|(id, name, n)| MenuItem {
+                    label: name.to_string(),
+                    count: Some(*n),
+                    on: f.harnesses.contains(id),
+                })
+                .collect(),
+        },
+        Menu {
+            name: "结果",
+            value: f.outcome.text().into(),
+            multi: false,
+            items: OUTCOMES
+                .iter()
+                .map(|o| MenuItem { label: o.text().into(), count: None, on: f.outcome == *o })
+                .collect(),
+        },
+    ]
+}
+
+pub const OUTCOMES: [Outcome; 3] = [Outcome::All, Outcome::Errors, Outcome::Interrupted];
+
+/// Item `item` of menu `menu` picked (space or a click): a multi menu ticks or unticks it, the
+/// others choose it.
+pub fn pick(f: &mut Filter, c: &Choices, menu: usize, item: usize) {
+    let flip = |on: &mut Vec<String>, v: &str| match on.iter().position(|x| x == v) {
+        Some(i) => {
+            on.remove(i);
+        }
+        None => on.push(v.to_string()),
+    };
+    match menu {
+        0 => {
+            if let Some((p, _)) = c.projects.get(item) {
+                flip(&mut f.projects, p);
+            }
+        }
+        1 => {
+            if let Some(d) = SPANS.get(item) {
+                f.days = *d;
+            }
+        }
+        2 => {
+            if let Some((id, _, _)) = c.harnesses.get(item) {
+                flip(&mut f.harnesses, id);
+            }
+        }
+        3 => {
+            if let Some(o) = OUTCOMES.get(item) {
+                f.outcome = *o;
+            }
+        }
+        _ => {}
     }
 }
 
@@ -112,14 +224,15 @@ fn quote(s: &str) -> String {
 /// The paths of the sessions the filter keeps, at `now` (milliseconds since the epoch).
 pub fn matching(q: &Query, f: &Filter, now: i64) -> Result<HashSet<String>> {
     let mut cond = vec![MAIN.to_string()];
-    if let Some(p) = &f.project {
-        cond.push(format!("{PROJECT} = {}", quote(p)));
+    let any_of = |v: &[String]| v.iter().map(|x| quote(x)).collect::<Vec<_>>().join(", ");
+    if !f.projects.is_empty() {
+        cond.push(format!("{PROJECT} IN ({})", any_of(&f.projects)));
     }
     if let Some(d) = f.days {
         cond.push(format!("coalesce(ended, started) > {}", now - d as i64 * 86_400_000));
     }
-    if let Some(h) = &f.harness {
-        cond.push(format!("harness = {}", quote(h)));
+    if !f.harnesses.is_empty() {
+        cond.push(format!("harness IN ({})", any_of(&f.harnesses)));
     }
     match f.outcome {
         Outcome::All => {}

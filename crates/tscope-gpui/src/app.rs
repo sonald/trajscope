@@ -8,6 +8,7 @@ mod home;
 mod judges;
 mod mapping;
 mod review;
+mod sessions;
 mod settings;
 mod tql_ask;
 pub use settings::SettingsUi;
@@ -17,16 +18,13 @@ use std::time::Duration;
 
 use gpui_kit::base::input::InputEvent;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{Icon, IconName};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::HashSet;
 
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use tscope_service::filter::{Choices, Filter, Outcome};
+use tscope_service::filter::{Choices, Filter};
 use tscope_service::find::{Hit, SessionHits};
-use tscope_service::home::{HomeVm, RecentRow};
+use tscope_service::home::{HomeRow, HomeVm};
 use tscope_service::index::{Job, JobState, SourceState};
 use tscope_service::nav::ReaderNav;
 use tscope_service::sources;
@@ -135,13 +133,29 @@ pub struct AppView {
     /// The bar's search box: narrower in a narrow window.
     search_w: f32,
     /// The sessions the filter keeps, for the search page before anything is typed.
-    pub all: Vec<RecentRow>,
+    pub all: Vec<HomeRow>,
     /// Every session in the index.
-    every: Vec<RecentRow>,
+    every: Vec<HomeRow>,
+    /// `all` by day (design/v4 B2).
+    pub groups: Vec<tscope_service::sessions::DayGroup>,
+    /// Tab put the keys on filter `i` (None: the search box has them); its menu is open with
+    /// the cursor on this item.
+    pub filter_at: Option<usize>,
+    pub menu: Option<usize>,
+    /// The selected session's preview and the last few read; the one being read.
+    previews: Vec<std::sync::Arc<tscope_service::sessions::Preview>>,
+    preview_job: Option<(String, Task<()>)>,
+    sessions_scroll: ScrollHandle,
+    /// 主页's column, and where its first session row is among the column's children (drawn
+    /// last), so j/k can bring the selected one into view.
+    home_scroll: ScrollHandle,
+    home_row0: std::cell::Cell<usize>,
+    /// 全部快捷键 (`?`, `F1` on 会话) over the page.
+    pub help: bool,
     /// The session list's filter, what its menus offer, and the sessions it keeps (None: the
     /// index could not be asked, so nothing is filtered out).
     pub filter: Filter,
-    choices: Choices,
+    pub choices: Choices,
     kept: Option<HashSet<String>>,
     /// The index changed since `kept` was asked for.
     kept_stale: bool,
@@ -253,8 +267,10 @@ impl AppView {
         let job = Job::start(o.data.clone(), list, o.hold_at);
         let query =
             cx.new(|cx| InputState::new(window, cx).placeholder("搜索全部会话：提问、回复、命令、文件名、输出"));
-        cx.subscribe_in(&query, window, |this, input, ev: &InputEvent, window, cx| match ev {
-            InputEvent::Change => {
+        // Enter is the page's (sessions_press), which sees it too: opening on PressEnter as well
+        // would open twice, and the reader's back would lead home.
+        cx.subscribe_in(&query, window, |this, input, ev: &InputEvent, _window, cx| {
+            if let InputEvent::Change = ev {
                 let q = input.read(cx).value().to_string();
                 // Typing in the home page's box goes on in the search page.
                 if this.screen == Screen::Home && !q.trim().is_empty() {
@@ -265,8 +281,6 @@ impl AppView {
                 }
                 this.search(&q, cx);
             }
-            InputEvent::PressEnter { .. } => this.open_hit_at(this.hit_cursor, window, cx),
-            _ => {}
         })
         .detach();
         let ds_input = cx.new(|cx| {
@@ -343,6 +357,15 @@ impl AppView {
             search_w: 460.,
             all: Vec::new(),
             every: Vec::new(),
+            groups: Vec::new(),
+            filter_at: None,
+            menu: None,
+            previews: Vec::new(),
+            preview_job: None,
+            sessions_scroll: ScrollHandle::new(),
+            home_scroll: ScrollHandle::new(),
+            home_row0: std::cell::Cell::new(0),
+            help: false,
             filter: Filter::default(),
             choices: Choices::default(),
             kept: None,
@@ -477,7 +500,7 @@ impl AppView {
         self.home =
             tscope_service::home::home(&self.o.data, now, tscope_service::home::HOME_ROWS, self.o.tz_offset_min)
                 .unwrap_or_default();
-        self.every = tscope_service::home::recent(&self.o.data, 500, self.o.tz_offset_min).unwrap_or_default();
+        self.every = tscope_service::sessions::rows(&self.o.data, now, self.o.tz_offset_min).unwrap_or_default();
         // The filter asks the index (~80 ms): only when the list is looked at.
         self.kept_stale = true;
         if self.screen == Screen::Sessions {
@@ -508,6 +531,7 @@ impl AppView {
                 }
                 v.show_kept();
                 v.filtering = None;
+                v.fetch_preview(cx);
                 cx.notify();
             });
         }));
@@ -520,16 +544,24 @@ impl AppView {
 
     /// The list and the search results, cut to the sessions the filter keeps.
     fn show_kept(&mut self) {
+        // The selected session stays selected when the filters keep it.
+        let was = self.selected_session().map(|r| r.path.clone());
         let keep = |p: &str| self.kept.as_ref().is_none_or(|k| k.contains(p));
         self.all = self.every.iter().filter(|r| keep(&r.path)).cloned().collect();
+        self.groups = tscope_service::sessions::groups(&self.all);
         self.found = self.found_every.iter().filter(|s| keep(&s.session.path)).cloned().collect();
-        self.hit_cursor = 0;
+        self.hit_cursor = was.and_then(|p| self.all.iter().position(|r| r.path == p)).unwrap_or(0);
     }
 
     pub fn set_filter(&mut self, f: Filter, cx: &mut Context<Self>) {
         self.filter = f;
         self.refilter(cx);
         cx.notify();
+    }
+
+    /// Whether the selected session's preview is still being read (tests wait for it).
+    pub fn is_previewing(&self) -> bool {
+        self.preview_job.is_some()
     }
 
     /// Remember where the reader is in its session (接着看 on the home page). Inside a
@@ -894,6 +926,8 @@ impl AppView {
             self.refilter(cx);
         }
         self.query.update(cx, |s, cx| s.focus(window, cx));
+        (self.filter_at, self.menu) = (None, None);
+        self.fetch_preview(cx);
         // Indexed since the last search: look again.
         let q = self.found_for.clone();
         self.found_for.clear();
@@ -1079,6 +1113,8 @@ impl AppView {
             Screen::First => vec!["first"],
             Screen::Home if focused(&self.query) => vec!["sessions"],
             Screen::Home => vec!["home"],
+            Screen::Sessions if self.menu.is_some() => vec!["sessions.menu"],
+            Screen::Sessions if self.filter_at.is_some() => vec!["sessions.filters"],
             Screen::Sessions => vec!["sessions"],
             Screen::Datasets => vec!["datasets"],
             Screen::Tasks => vec!["tasks"],
@@ -1136,6 +1172,14 @@ impl AppView {
             self.judge_focus(window, cx);
             return true;
         }
+        // 全部快捷键: over the page until a key closes it.
+        if self.help {
+            if matches!(key, "escape" | "?" | "f1" | "enter") {
+                self.help = false;
+                cx.notify();
+            }
+            return true;
+        }
         let no_box = matches!(
             self.screen,
             Screen::Home
@@ -1160,6 +1204,11 @@ impl AppView {
             Screen::Review => self.review.as_ref().map_or(0, |r| r.len()),
             _ => 0,
         };
+        if key == "?" && no_box && !self.query.read(cx).focus_handle(cx).is_focused(window) {
+            self.help = true;
+            cx.notify();
+            return true;
+        }
         match (self.screen, key) {
             // Pages by letter, where no box takes the keys (as the terminal app).
             (_, "h") if no_box => self.enter_home(window, cx),
@@ -1249,24 +1298,15 @@ impl AppView {
                 self.cursor =
                     if self.keyed { (self.cursor + 1).min(self.home.recent.len().saturating_sub(1)) } else { 0 };
                 self.keyed = true;
+                self.home_scroll.scroll_to_item(self.home_row0.get() + self.cursor);
             }
             (Screen::Home, "k" | "up") => {
                 self.cursor = self.cursor.saturating_sub(1);
                 self.keyed = true;
+                self.home_scroll.scroll_to_item(self.home_row0.get() + self.cursor);
             }
             (Screen::Home, "/") => self.query.update(cx, |s, cx| s.focus(window, cx)),
-            (Screen::Sessions, "down") => {
-                self.hit_cursor = (self.hit_cursor + 1).min(self.hits_shown().len().saturating_sub(1));
-            }
-            (Screen::Sessions, "up") => self.hit_cursor = self.hit_cursor.saturating_sub(1),
-            (Screen::Sessions, "escape") => {
-                if self.found_for.is_empty() && self.query.read(cx).value().is_empty() {
-                    self.enter_home(window, cx);
-                } else {
-                    self.query.update(cx, |s, cx| s.set_value("", window, cx));
-                    self.search("", cx);
-                }
-            }
+            (Screen::Sessions, _) => return self.sessions_press(key, window, cx),
             (Screen::Home, "enter") => self.home_enter(window, cx),
             (Screen::Home, "escape") if self.keyed => self.keyed = false,
             (Screen::Home, "o") => {
@@ -1527,8 +1567,25 @@ impl AppView {
                     .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
                     .when(!on, |d| d.hover(|s| s.text_color(p.ink)))
                     .child(name)
-                    .child(div().text_size(px(12.)).text_color(p.faint).font_weight(FontWeight::NORMAL).child(key))
+                    // On 会话 letters are typed into the box: no page keys there.
+                    .when(self.screen != Screen::Sessions, |d| {
+                        d.child(div().text_size(px(12.)).text_color(p.faint).font_weight(FontWeight::NORMAL).child(key))
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| go(this, window, cx))),
+            );
+        }
+        if self.screen == Screen::Sessions {
+            let t = &self.o.theme;
+            row = row.child(div().flex_1()).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(13.))
+                    .text_color(p.faint)
+                    .child("打字就是搜索 ·")
+                    .child(kbd(self.keymap.hint("sessions.clear"), p, t))
+                    .child("清空，再按回主页"),
             );
         }
         // 主页: the search box at the right of the bar (typing in it goes on in 会话).
@@ -1554,31 +1611,12 @@ impl AppView {
         row
     }
 
-    /// The search box, big, as on both pages.
-    fn search_box(&self, p: Palette) -> Div {
-        let t = &self.o.theme;
-        div()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .h(px(48.))
-            .px(px(14.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(p.line2)
-            .bg(p.card)
-            .child(Icon::new(IconName::Search).size(px(18.)).text_color(p.faint))
-            .child(div().flex_1().min_w_0().text_size(px(16.)).child(Input::new(&self.query).appearance(false)))
-            .child(kbd("/", p, t))
-    }
-
     /// The content column of a page: centred, with generous room.
     fn column(max_w: f32) -> Stateful<Div> {
         div().id("page").w_full().max_w(px(max_w)).px(px(56.)).py(px(40.)).flex().flex_col().overflow_y_scroll()
     }
 
     fn sessions(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let t = &self.o.theme;
         let total = self.found_total;
         let mut flat = 0usize;
         let groups: Vec<Div> = self
@@ -1674,118 +1712,12 @@ impl AppView {
         } else {
             format!("{} 个会话 · {total} 处", self.found.len())
         };
-        // Nothing typed: every session, newest first.
-        let all: Vec<Stateful<Div>> = if self.found_for.is_empty() {
-            self.all
-                .iter()
-                .enumerate()
-                .map(|(i, r)| {
-                    let path = PathBuf::from(&r.path);
-                    let sub =
-                        [r.harness.to_string(), r.project.clone(), format!("{} 个回合 · {} 步", r.turns, r.steps)]
-                            .into_iter()
-                            .filter(|x| !x.is_empty())
-                            .collect::<Vec<_>>()
-                            .join(" · ");
-                    list_row(("all", i), None, &r.title, &sub, &r.when, r.errors > 0, false, p, t)
-                        .on_click(cx.listener(move |this, _, window, cx| this.open_session(&path, window, cx)))
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        div().flex_1().min_h_0().flex().justify_center().child(
-            Self::column(1080.)
-                .gap(px(28.))
-                .child(
-                    div().text_size(px(24.)).font_weight(FontWeight::SEMIBOLD).line_height(relative(1.3)).child("会话"),
-                )
-                .child(self.search_box(p))
-                .child(
-                    div()
-                        .mt(px(-12.))
-                        .mb(px(-8.))
-                        .ml(px(-10.))
-                        .flex()
-                        .items_center()
-                        .child(self.filters(p, cx))
-                        .child(div().flex_1())
-                        .child(div().text_size(px(13.5)).text_color(p.faint).child(status)),
-                )
-                .when_some(self.notice.clone(), |d, n| d.child(div().text_color(p.bad).child(n)))
-                .child(div().flex().flex_col().children(groups).children(all)),
-        )
-    }
-}
-
-impl AppView {
-    /// The session list's filters (board Sessions): 项目, 时间, 来源, 结果, each a menu.
-    fn filters(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let view = cx.entity().downgrade();
-        let f = self.filter.clone();
-        // One menu: its name, the value shown, and (label, the filter it sets, chosen).
-        let menu = |id: &'static str, name: &'static str, value: String, items: Vec<(String, Filter, bool)>| {
-            let view = view.clone();
-            Button::new(id)
-                .ghost()
-                .compact()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .text_size(px(14.))
-                        .text_color(p.muted)
-                        .child(name)
-                        .child(div().text_color(p.ink).child(value))
-                        .child(Icon::new(IconName::ChevronDown).size(px(14.)).text_color(p.faint)),
-                )
-                .dropdown_menu(move |mut m, _, _| {
-                    for (label, to, on) in items.clone() {
-                        let view = view.clone();
-                        m = m.item(PopupMenuItem::new(label).checked(on).on_click(move |_, _, cx| {
-                            let _ = view.update(cx, |v, cx| v.set_filter(to.clone(), cx));
-                        }));
-                    }
-                    m
-                })
-        };
-        let with = |g: &dyn Fn(&mut Filter)| {
-            let mut x = f.clone();
-            g(&mut x);
-            x
-        };
-        let mut projects = vec![("全部".to_string(), with(&|x| x.project = None), f.project.is_none())];
-        projects.extend(self.choices.projects.iter().map(|(name, n)| {
-            let n2 = name.clone();
-            (format!("{name}（{n}）"), with(&|x| x.project = Some(n2.clone())), f.project.as_deref() == Some(name))
-        }));
-        let spans = tscope_service::filter::SPANS
-            .iter()
-            .map(|d| (tscope_service::filter::span_text(*d), with(&|x| x.days = *d), f.days == *d))
-            .collect();
-        let mut sources = vec![("全部".to_string(), with(&|x| x.harness = None), f.harness.is_none())];
-        sources.extend(self.choices.harnesses.iter().map(|(id, name, n)| {
-            let id2 = id.clone();
-            (format!("{name}（{n}）"), with(&|x| x.harness = Some(id2.clone())), f.harness.as_deref() == Some(id))
-        }));
-        let outcomes = [Outcome::All, Outcome::Errors, Outcome::Interrupted]
-            .into_iter()
-            .map(|o| (o.text().to_string(), with(&|x| x.outcome = o), f.outcome == o))
-            .collect();
-        let source_name = f
-            .harness
-            .as_deref()
-            .map(|h| tscope_service::filter::harness_name(h).to_string())
-            .unwrap_or_else(|| "全部".into());
+        // The hits by session (design/v4 b2-search comes with 4c).
         div()
             .flex()
-            .items_center()
-            .gap(px(4.))
-            .child(menu("filter-project", "项目", f.project.clone().unwrap_or_else(|| "全部".into()), projects))
-            .child(menu("filter-time", "时间", tscope_service::filter::span_text(f.days), spans))
-            .child(menu("filter-source", "来源", source_name, sources))
-            .child(menu("filter-outcome", "结果", f.outcome.text().to_string(), outcomes))
+            .flex_col()
+            .child(div().pb(px(6.)).text_size(px(13.5)).text_color(p.faint).child(status))
+            .children(groups)
     }
 }
 
@@ -2556,9 +2488,13 @@ impl Render for AppView {
         let t = self.o.theme.clone();
         let body = match self.screen {
             Screen::First => self.first_open(p, cx),
-            Screen::Sessions => {
-                div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.sessions(p, cx))
-            }
+            Screen::Sessions => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(self.nav(p, cx))
+                .child(self.sessions_page(p, window, cx)),
             Screen::Datasets => {
                 div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.datasets_page(p, cx))
             }
@@ -2585,6 +2521,11 @@ impl Render for AppView {
             }
             _ => div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.home_page(p, window, cx)),
         };
+        let body = if self.help && self.screen != Screen::Sessions {
+            div().flex_1().min_h_0().flex().relative().child(body).child(self.help_card(p))
+        } else {
+            body
+        };
         let body = match self.opening.clone() {
             Some(o) => div().flex_1().min_h_0().flex().relative().child(body).child(self.dialog(&o, p, cx)),
             None => body,
@@ -2603,7 +2544,7 @@ impl Render for AppView {
             // On the search page the box has the keys; these are the page's before it sees them.
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let Some(k) = this.key_of(&ev.keystroke, window, cx) else { return };
-                let page_key = this.screen == Screen::Sessions && matches!(k.as_str(), "up" | "down" | "escape");
+                let page_key = this.screen == Screen::Sessions && this.sessions_takes(&k);
                 let dialog_key = this.opening.is_some() && k == "escape" || this.export.is_some() || k == "ctrl+e";
                 if this.editing_map && matches!(k.as_str(), "tab" | "shift+tab") {
                     this.map_tab(k == "tab", window, cx);

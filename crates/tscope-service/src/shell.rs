@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::filter::Filter;
 use crate::find::SessionHits;
-use crate::home::{HomeVm, RecentRow};
+use crate::home::{HomeRow, HomeVm};
 use crate::nav::{Page, ReaderNav};
 use crate::stats::Span;
 use crate::tasks::Verdict;
@@ -42,6 +42,9 @@ pub enum Screen {
 
 pub use crate::llm::SETTING_ROWS;
 
+/// Rows of the 会话 list sent each side of the cursor.
+pub const LIST_WINDOW: usize = 80;
+
 pub struct Shell {
     pub data: PathBuf,
     pub tz_offset_min: i32,
@@ -58,9 +61,21 @@ pub struct Shell {
     /// The cursor shows once a key has moved it; the first j/k only shows it where it is.
     pub keyed: bool,
     // 会话
-    every: Vec<RecentRow>,
+    every: Vec<HomeRow>,
     pub filter: Filter,
-    pub all: Vec<RecentRow>,
+    pub all: Vec<HomeRow>,
+    /// `all` by day (design/v4 B2).
+    pub groups: Vec<crate::sessions::DayGroup>,
+    /// What the filter menus list.
+    pub choices: crate::filter::Choices,
+    /// Tab put the keys on filter `i` (None: the search box has them).
+    pub filter_at: Option<usize>,
+    /// That filter's menu is open, the cursor on this item.
+    pub menu: Option<usize>,
+    /// 全部快捷键 (`?`, `F1` on 会话) shows over the page.
+    pub help: bool,
+    /// The selected session's preview, and the last few looked at.
+    previews: Vec<std::sync::Arc<crate::sessions::Preview>>,
     pub query: String,
     pub found: Vec<SessionHits>,
     pub found_total: usize,
@@ -169,6 +184,12 @@ impl Shell {
             every: Vec::new(),
             filter: Filter::default(),
             all: Vec::new(),
+            groups: Vec::new(),
+            choices: Default::default(),
+            filter_at: None,
+            menu: None,
+            help: false,
+            previews: Vec::new(),
             query: String::new(),
             found: Vec::new(),
             found_total: 0,
@@ -264,22 +285,117 @@ impl Shell {
 
     pub fn enter_sessions(&mut self) {
         self.screen = Screen::Sessions;
-        self.every = crate::home::recent(&self.data, 500, self.tz_offset_min).unwrap_or_default();
+        self.every = crate::sessions::rows(&self.data, self.now(), self.tz_offset_min).unwrap_or_default();
+        (self.filter_at, self.menu) = (None, None);
         self.refilter();
         self.cursor = 0;
+        self.update_preview();
+    }
+
+    /// The session under the cursor on the 会话 page (nothing typed).
+    pub fn selected_session(&self) -> Option<&HomeRow> {
+        (self.screen == Screen::Sessions && self.query.trim().is_empty()).then(|| self.all.get(self.cursor)).flatten()
+    }
+
+    /// The preview of the selected session: read once, the last few kept.
+    fn update_preview(&mut self) {
+        let Some(path) = self.selected_session().map(|r| r.path.clone()) else { return };
+        if let Some(i) = self.previews.iter().position(|p| p.path == path) {
+            let p = self.previews.remove(i);
+            self.previews.insert(0, p);
+            return;
+        }
+        if let Some(p) = crate::sessions::preview(&path, self.tz_offset_min) {
+            self.previews.insert(0, std::sync::Arc::new(p));
+            self.previews.truncate(6);
+        }
+    }
+
+    /// The preview shown: the selected session's, once read.
+    pub fn preview(&self) -> Option<&crate::sessions::Preview> {
+        let path = &self.selected_session()?.path;
+        self.previews.first().filter(|p| &p.path == path).map(|p| p.as_ref())
     }
 
     /// Ask the index which sessions the filter keeps.
     pub fn set_filter(&mut self, f: Filter) {
         self.filter = f;
         self.refilter();
+        self.update_preview();
     }
 
     fn refilter(&mut self) {
-        let kept = crate::filter::apply(&self.data, &self.filter, self.now()).ok().map(|(_, k)| k);
-        let keep = |p: &str| kept.as_ref().is_none_or(|k| k.contains(p));
+        // The selected session stays selected when the filters keep it.
+        let was = self.selected_session().map(|r| r.path.clone());
+        let applied = crate::filter::apply(&self.data, &self.filter, self.now()).ok();
+        let kept = applied.as_ref().map(|(_, k)| k);
+        let keep = |p: &str| kept.is_none_or(|k| k.contains(p));
         self.all = self.every.iter().filter(|r| keep(&r.path)).cloned().collect();
+        self.groups = crate::sessions::groups(&self.all);
         self.found.retain(|s| keep(&s.session.path));
+        if let Some((c, _)) = applied {
+            self.choices = c;
+        }
+        self.cursor = match was {
+            Some(p) => self.all.iter().position(|r| r.path == p).unwrap_or(0),
+            None => self.cursor.min(self.list_len().saturating_sub(1)),
+        };
+    }
+
+    /// The 会话 page's keys while Tab has them on the filters (design/v4 b3-states): ←/→ and
+    /// Tab between them, Enter opens one's menu; in it j/k, space ticks, Enter is done.
+    fn filter_key(&mut self, k: &str) -> bool {
+        let Some(at) = self.filter_at else { return false };
+        let menu = crate::filter::menus(&self.filter, &self.choices).into_iter().nth(at);
+        let n = menu.as_ref().map_or(0, |m| m.items.len());
+        let multi = menu.as_ref().is_some_and(|m| m.multi);
+        if let Some(i) = self.menu {
+            match k {
+                "j" | "down" => self.menu = Some((i + 1).min(n.saturating_sub(1))),
+                "k" | "up" => self.menu = Some(i.saturating_sub(1)),
+                "space" | " " => {
+                    let mut f = self.filter.clone();
+                    crate::filter::pick(&mut f, &self.choices, at, i);
+                    self.set_filter(f);
+                }
+                // A menu of one choice takes the one under the cursor.
+                "enter" => {
+                    if !multi && n > 0 {
+                        let mut f = self.filter.clone();
+                        crate::filter::pick(&mut f, &self.choices, at, i);
+                        self.set_filter(f);
+                    }
+                    self.menu = None;
+                }
+                "escape" => self.menu = None,
+                "tab" => {
+                    self.menu = None;
+                    self.filter_at = (at + 1 < 4).then_some(at + 1);
+                }
+                "shift+tab" => {
+                    self.menu = None;
+                    self.filter_at = at.checked_sub(1);
+                }
+                "ctrl+r" => {
+                    self.menu = None;
+                    self.set_filter(Filter::everything());
+                }
+                _ => return false,
+            }
+            return true;
+        }
+        match k {
+            "tab" | "right" => self.filter_at = (at + 1 < 4).then_some(at + 1),
+            "shift+tab" | "left" => self.filter_at = at.checked_sub(1),
+            "enter" | "down" => {
+                let on = menu.as_ref().and_then(|m| m.items.iter().position(|x| x.on)).filter(|_| !multi);
+                self.menu = Some(on.unwrap_or(0));
+            }
+            "escape" => self.filter_at = None,
+            "ctrl+r" => self.set_filter(Filter::everything()),
+            _ => return false,
+        }
+        true
     }
 
     /// The search page's query: search every session for it (empty: list them all).
@@ -547,6 +663,9 @@ impl Shell {
     pub fn type_text(&mut self, text: &str) {
         self.type_inner(text);
         self.pump();
+        if self.screen == Screen::Sessions {
+            self.update_preview();
+        }
     }
 
     fn type_inner(&mut self, text: &str) {
@@ -596,6 +715,9 @@ impl Shell {
         let Some(k) = self.keymap.translate(&self.scopes(), k) else { return false };
         let used = self.key_inner(&k);
         self.pump();
+        if self.screen == Screen::Sessions {
+            self.update_preview();
+        }
         used
     }
 
@@ -965,6 +1087,8 @@ impl Shell {
             Screen::Stats if self.editing => vec!["stats.query"],
             Screen::Review if self.editing => vec!["review.query"],
             Screen::Home => vec!["home"],
+            Screen::Sessions if self.menu.is_some() => vec!["sessions.menu"],
+            Screen::Sessions if self.filter_at.is_some() => vec!["sessions.filters"],
             Screen::Sessions => vec!["sessions"],
             Screen::Datasets => vec!["datasets"],
             Screen::Tasks => vec!["tasks"],
@@ -1063,6 +1187,36 @@ impl Shell {
                 }
                 _ => return false,
             }
+            return true;
+        }
+        // 全部快捷键: over the page until a key closes it.
+        if self.help {
+            if matches!(k, "escape" | "?" | "f1" | "enter") {
+                self.help = false;
+            }
+            return true;
+        }
+        if self.screen == Screen::Sessions {
+            if self.filter_key(k) {
+                return true;
+            }
+            match k {
+                "tab" => {
+                    self.filter_at = Some(0);
+                    return true;
+                }
+                "ctrl+r" => {
+                    self.set_filter(Filter::everything());
+                    return true;
+                }
+                "f1" => {
+                    self.help = true;
+                    return true;
+                }
+                _ => {}
+            }
+        } else if k == "?" {
+            self.help = true;
             return true;
         }
         // Page switches, on pages without a text box.
@@ -1314,12 +1468,7 @@ impl Shell {
                     "resume": self.home.resume.as_ref().map(|(p, line)| json!({
                         "path": p.path, "title": p.title, "place": line, "meta": self.home.resume_meta, "turn": p.turn,
                     })),
-                    "recent": self.home.recent.iter().map(|r| json!({
-                        "path": r.path, "title": r.title, "sub": r.sub, "when": r.when, "live": r.live, "errors": r.errors > 0,
-                        "day": r.day, "clock": r.clock, "meta": r.meta, "fails": r.track.failed(), "active": r.active,
-                        "money": r.money, "has_cost": r.has_cost, "corrected": r.corrected,
-                        "track": crate::track::json(&r.track), "long": r.track.ms > crate::home::TRACK_FULL,
-                    })).collect::<Vec<_>>(),
+                    "recent": self.home.recent.iter().map(crate::sessions::row_json).collect::<Vec<_>>(),
                     "week": {
                         "text": crate::home::week_text(w), "range": w.range, "sessions": w.sessions,
                         "work": crate::reader::duration_text(w.work_ms()), "cost": crate::home::money_text(w.cost_usd),
@@ -1342,10 +1491,26 @@ impl Shell {
             }
             Screen::Sessions => json!({
                 "query": self.query,
-                "filter": {"project": self.filter.project, "days": self.filter.days, "harness": self.filter.harness, "outcome": self.filter.outcome.text()},
-                "all": if self.query.trim().is_empty() {
-                    self.all.iter().map(|r| json!({"path": r.path, "title": r.title, "harness": r.harness, "project": r.project, "when": r.when, "turns": r.turns, "steps": r.steps, "errors": r.errors > 0})).collect::<Vec<_>>()
-                } else { Vec::new() },
+                "filters": self.filters_vm(),
+                // The rows around the cursor (a list of thousands would not fit an answer).
+                "list": self.list_vm(),
+                "preview": self.preview().map(|p| {
+                    let row = self.selected_session();
+                    let mut v = crate::sessions::overview_json(&p.overview, &p.strip);
+                    v["meta"] = row.map(|r| r.span.clone()).into();
+                    v["title"] = row.map(|r| r.title.clone()).into();
+                    // Which session the strip asked for next belongs to.
+                    v["path"] = p.path.clone().into();
+                    v
+                }),
+                "keys": {
+                    "move": self.keymap.hint("sessions.down") + "/" + &self.keymap.hint("sessions.up"),
+                    "open": self.keymap.hint("sessions.open"), "filters": self.keymap.hint("sessions.filters"),
+                    "clear": self.keymap.hint("sessions.clear"), "export": self.keymap.hint("sessions.export"),
+                    "help": self.keymap.hint("sessions.help"), "clear_filters": self.keymap.hint("sessions.clear_filters"),
+                    "tick": self.keymap.hint("sessions.menu.tick"), "done": self.keymap.hint("sessions.menu.done"),
+                    "next": self.keymap.hint("sessions.menu.next"),
+                },
                 "found": self.found.iter().map(|s| json!({
                     "title": s.session.title, "project": s.session.project, "when": s.session.when, "more": s.more,
                     "hits": s.hits.iter().map(|h| json!({"label": h.label, "excerpt": h.excerpt, "mark": h.mark})).collect::<Vec<_>>(),
@@ -1426,7 +1591,14 @@ impl Shell {
             }
         };
         let ask_tql = matches!(self.screen, Screen::Stats | Screen::Review) && self.llm_ctx().is_some();
-        json!({"screen": self.screen, "cursor": self.cursor, "keyed": self.keyed, "notice": self.notice, "editing": self.editing, "busy": self.busy(), "page": page,
+        let help_card = self.help.then(|| {
+            let scopes = self.scopes();
+            json!({
+                "close": "Esc 关掉",
+                "groups": self.keymap.help(&scopes).into_iter().map(|(name, rows)| json!({"name": name, "rows": rows})).collect::<Vec<_>>(),
+            })
+        });
+        json!({"screen": self.screen, "cursor": self.cursor, "keyed": self.keyed, "help_card": help_card, "notice": self.notice, "editing": self.editing, "busy": self.busy(), "page": page,
             "export": self.export.as_ref().map(|s| {
                 let mut v = json!(s.vm());
                 let k = &self.keymap;
@@ -1472,7 +1644,47 @@ impl Shell {
 
     /// The reader's session strip in `columns` cells (design/v4 §v4.1, a terminal's track):
     /// the cells, the turn on screen, where a replay is.
+    /// The 会话 page's four filters: what each shows, the one Tab is on, its open menu.
+    fn filters_vm(&self) -> Value {
+        let menus = crate::filter::menus(&self.filter, &self.choices);
+        json!({
+            "menus": menus.iter().enumerate().map(|(i, m)| json!({
+                "name": m.name, "value": m.value, "multi": m.multi, "at": self.filter_at == Some(i),
+                "items": m.items.iter().map(|x| json!({"label": x.label, "count": x.count, "on": x.on})).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+            "at": self.filter_at, "menu": self.menu,
+            "count": self.all.len(), "dropped": self.every.len() - self.all.len(), "on": self.filter.is_on(),
+        })
+    }
+
+    /// The 会话 list around the cursor: rows `from..`, at most [`LIST_WINDOW`] each side, and
+    /// every day's header (its rows by index in the whole list).
+    fn list_vm(&self) -> Value {
+        if !self.query.trim().is_empty() {
+            return Value::Null;
+        }
+        let from = self.cursor.saturating_sub(LIST_WINDOW);
+        let to = (self.cursor + LIST_WINDOW).min(self.all.len());
+        json!({
+            "from": from, "total": self.all.len(),
+            "rows": self.all[from..to].iter().map(crate::sessions::row_json).collect::<Vec<_>>(),
+            "groups": self.groups.iter().map(|g| json!({"label": g.label, "text": g.text, "start": g.start, "len": g.len})).collect::<Vec<_>>(),
+        })
+    }
+
     pub fn strip(&self, columns: usize) -> Value {
+        if self.screen == Screen::Sessions {
+            // The preview's: the whole session, no turn standing out.
+            let Some(p) = self.preview() else { return Value::Null };
+            if p.strip.turns.is_empty() {
+                return Value::Null;
+            }
+            let l = p.strip.layout_in(columns.clamp(10, 2000) as f64, self.tz_offset_min, &crate::strip::CELLS);
+            return json!({
+                "cells": l.cells(), "playhead": null, "marks": [], "changes": false, "on": null, "dim": false,
+                "frame": null, "timed": p.strip.timed, "path": p.path,
+            });
+        }
         if self.screen == Screen::Home {
             // 接着看: the session's strip, a tick where you stopped.
             let Some(rs) = &self.resume_strip else { return Value::Null };

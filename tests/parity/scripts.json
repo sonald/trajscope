@@ -2,6 +2,8 @@
   {"name": "open-and-read", "steps": [{"keys": ["j", "enter", "2", "j", "enter", "j", "enter"]}]},
   {"name": "reader-turns", "steps": [{"keys": ["j", "enter", "2", "]", "n", "p", "o", "backspace", "3", "2"]}]},
   {"name": "search-hit", "steps": [{"keys": ["/"]}, {"type": "parse_line"}, {"keys": ["enter"]}]},
+  {"name": "sessions-filters", "steps": [{"keys": ["s", "down", "down", "tab", "right", "right", "enter", "down", "space", "escape", "shift+tab", "enter", "down", "enter"]}]},
+  {"name": "sessions-clear", "steps": [{"keys": ["s", "tab", "right", "right", "right", "enter", "down", "enter", "ctrl+r", "escape", "up", "down"]}]},
   {"name": "datasets", "steps": [{"keys": ["d", "enter", "tab", "enter", "j", "enter", "]"]}]},
   {"name": "back-from-group", "steps": [{"keys": ["d", "enter", "enter", "j", "enter", "backspace", "backspace"]}]},
   {"name": "compare", "steps": [{"keys": ["d", "enter", "enter", "j", "c"]}]},

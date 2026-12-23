@@ -2,7 +2,7 @@
 // last sent and, in the reader, the rows on screen. Keys and typed text go to the core; each
 // answer is drawn.
 import { type AppOptions, type ColorDepth, colorDepthOf, type Frame, type Key } from "tui"
-import { draw, homeLeft } from "./pages.ts"
+import { draw, homeLeft, sessionsPreview } from "./pages.ts"
 import type { Backend, Json } from "./rpc.ts"
 
 export interface Ui {
@@ -17,6 +17,8 @@ export interface Ui {
   /** The reader's session strip, laid out for `stripCols` columns; the width last drawn. */
   strip?: Json
   stripCols?: number
+  /** 会话's list: the row at its top, kept between frames so it scrolls only when it must. */
+  listTop?: number
   /** The 原文 page's lines on screen, `{from, rows, column}`. */
   raw?: Json
   /** The 原文 page's list rows and column cells, as last drawn. */
@@ -49,7 +51,8 @@ function typing(vm: Json): boolean {
   if (!vm || vm.export) return false
   if (vm.tql_ask) return vm.tql_ask.stage === "typing"
   if (vm.hub_open) return !!vm.hub_open.typing
-  if (vm.screen === "sessions") return true
+  // On 会话 letters are the search, except in a filter's open menu (j/k, space).
+  if (vm.screen === "sessions") return vm.page?.filters?.menu == null && !vm.help_card
   if (vm.screen === "stats" || vm.screen === "review") return !!vm.editing
   if (vm.screen === "reader") return !!vm.page?.search?.on || !!vm.page?.note || vm.page?.ask?.stage === "typing"
   if (vm.screen === "judges") return vm.page?.new?.step === "question"
@@ -116,14 +119,16 @@ export function createApp(core: Backend, redraw: () => void = () => {}, colors: 
   const fetchStrip = async () => {
     const screen = ui.vm?.screen
     const columns = ui.columns ?? 120
-    if (screen !== "reader" && !(screen === "home" && ui.vm?.page?.resume)) {
+    const preview = screen === "sessions" && !!ui.vm?.page?.preview && sessionsPreview(columns) > 0
+    if (screen !== "reader" && !(screen === "home" && ui.vm?.page?.resume) && !preview) {
       // Nothing to ask for: noted as asked at this width, or view() would ask again forever.
       ui.strip = undefined
       ui.stripCols = columns
       return
     }
     // 主页: 接着看's strip, as wide as the left column.
-    const width = screen === "home" ? homeLeft(columns - 4) : columns - 2
+    // 会话: the preview's, as wide as its column.
+    const width = screen === "home" ? homeLeft(columns - 4) : screen === "sessions" ? sessionsPreview(columns) : columns - 2
     ui.strip = await core.call("strip", { columns: Math.max(10, width) })
     ui.stripCols = columns
   }
@@ -163,7 +168,8 @@ export function createApp(core: Backend, redraw: () => void = () => {}, colors: 
   const app: AppOptions = {
     view(frame: Frame) {
       ui.columns = frame.rect.columns
-      if ((ui.vm?.screen === "reader" || ui.vm?.screen === "home") && ui.stripCols !== ui.columns && !stripAsked) {
+      const strips = ui.vm?.screen === "reader" || ui.vm?.screen === "home" || ui.vm?.screen === "sessions"
+      if (strips && ui.stripCols !== ui.columns && !stripAsked) {
         stripAsked = true
         run(async () => {
           await fetchStrip()

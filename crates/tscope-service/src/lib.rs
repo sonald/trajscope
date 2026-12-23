@@ -33,6 +33,7 @@ pub mod redact;
 pub mod remote;
 pub mod sample;
 pub mod search;
+pub mod sessions;
 pub mod shell;
 pub mod similar;
 pub mod sniff;

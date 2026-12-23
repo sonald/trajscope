@@ -214,11 +214,13 @@ fn filters_cut_the_list_and_the_results(cx: &mut TestAppContext) {
     wait_filter(&app, cx);
     let errors: Vec<u32> = app.read_with(cx, |v, _| v.all.iter().map(|r| r.errors).collect());
     assert!(!errors.is_empty() && errors.iter().all(|e| *e > 0), "{errors:?}");
-    app.update(cx, |v, cx| v.set_filter(Filter { harness: Some("pi".into()), ..Filter::everything() }, cx));
+    app.update(cx, |v, cx| v.set_filter(Filter { harnesses: vec!["pi".into()], ..Filter::everything() }, cx));
     wait_filter(&app, cx);
-    let pi: Vec<&str> = app.read_with(cx, |v, _| v.all.iter().map(|r| r.harness).collect());
+    // The harness is the second part of a row's meta: "project · pi · 2 个回合".
+    let pi: Vec<String> =
+        app.read_with(cx, |v, _| v.all.iter().map(|r| r.meta.split(" · ").nth(1).unwrap_or("").to_string()).collect());
     assert_eq!(pi, ["pi"]);
-    app.update(cx, |v, cx| v.set_filter(Filter { project: Some("nope".into()), ..Filter::everything() }, cx));
+    app.update(cx, |v, cx| v.set_filter(Filter { projects: vec!["nope".into()], ..Filter::everything() }, cx));
     wait_filter(&app, cx);
     assert_eq!(app.read_with(cx, |v, _| v.all.len()), 0);
 }

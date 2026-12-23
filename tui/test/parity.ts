@@ -40,6 +40,14 @@ function state(vm: any, rows: any[]): any {
     case "home":
       if (vm.keyed) s.cursor = vm.cursor
       break
+    case "sessions": {
+      // 会话 (design/v4 B2): the selected session, where Tab put the keys, the filters as set.
+      const l = p.list
+      const row = l && !p.query ? l.rows[vm.cursor - l.from] : null
+      const f = p.filters
+      s.sessions = { selected: row ? row.title : null, at: f.at, menu: f.menu, values: f.menus.map((m: any) => m.value) }
+      break
+    }
     case "datasets":
     case "stats":
       s.cursor = vm.cursor

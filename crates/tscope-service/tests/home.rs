@@ -102,3 +102,72 @@ fn the_place_is_kept_and_found_again() {
     fs::remove_file(&basic).unwrap();
     assert!(load_place(&data).is_none());
 }
+
+/// 会话 (design/v4 B2): the sessions by day, the four filters from the keyboard (Tab, Enter,
+/// j, space, Enter), Ctrl+Backspace clears them; the selected one's preview.
+#[test]
+fn sessions_page_by_day_filters_from_keys_and_preview() {
+    use tscope_service::shell::Shell;
+    let dir = tempfile::tempdir().unwrap();
+    let (_, data) = indexed(dir.path());
+    let mut sh = Shell::new(&data, 8 * 60);
+    sh.now = Some(NOW);
+    sh.enter_sessions();
+    let n = sh.all.len();
+    assert_eq!(n, 4);
+    assert_eq!(sh.groups.len(), 1);
+    assert_eq!(sh.groups[0].label, "今天");
+    assert!(sh.groups[0].text.starts_with("4 个会话 · "), "{}", sh.groups[0].text);
+    // Every row has its strip from the index.
+    assert!(sh.all.iter().all(|r| r.track.ms > 0), "{:?}", sh.all.iter().map(|r| r.track.ms).collect::<Vec<_>>());
+    // The first one's preview: the 概览's numbers and its strip.
+    let p = sh.preview().expect("preview");
+    assert_eq!(p.path, sh.all[0].path);
+    assert!(p.overview.numbers.len() >= 3);
+    assert!(!p.strip.turns.is_empty());
+    // ↓ moves to the next; its preview.
+    sh.key("down");
+    assert_eq!(sh.preview().unwrap().path, sh.all[1].path);
+
+    // Tab onto 项目, again onto 时间 … 结果; Enter opens its menu at what is chosen (全部).
+    assert_eq!(sh.scopes(), vec!["sessions"]);
+    sh.key("tab");
+    assert_eq!((sh.filter_at, sh.menu), (Some(0), None));
+    assert_eq!(sh.scopes(), vec!["sessions.filters"]);
+    for _ in 0..3 {
+        sh.key("right");
+    }
+    sh.key("enter");
+    assert_eq!((sh.filter_at, sh.menu), (Some(3), Some(0)));
+    assert_eq!(sh.scopes(), vec!["sessions.menu"]);
+    // j to 有报错, Enter takes it (a menu of one choice).
+    sh.key("j");
+    sh.key("enter");
+    assert_eq!(sh.menu, None);
+    assert_eq!(sh.filter.outcome, tscope_service::filter::Outcome::Errors);
+    let kept = sh.all.len();
+    assert!(kept < n && kept > 0, "{kept}");
+    let v = sh.vm();
+    assert_eq!(v["page"]["filters"]["menus"][3]["value"], "有报错");
+    assert_eq!(v["page"]["filters"]["dropped"], n - kept);
+    // 项目 ticks with space: one ticked shows its name.
+    sh.key("shift+tab");
+    sh.key("shift+tab");
+    sh.key("shift+tab");
+    sh.key("enter");
+    sh.key("space");
+    assert_eq!(sh.filter.projects, vec!["demo".to_string()]);
+    assert_eq!(sh.vm()["page"]["filters"]["menus"][0]["value"], "demo");
+    // Ctrl+Backspace: every filter off; Esc: back in the box (again: home).
+    sh.key("ctrl+r");
+    assert!(!sh.filter.is_on());
+    assert_eq!(sh.all.len(), n);
+    sh.key("escape");
+    assert_eq!(sh.filter_at, None);
+    assert_eq!(sh.vm()["screen"], "sessions");
+    // F1: what the keys do here; Esc closes it.
+    sh.key("f1");
+    assert!(sh.vm()["help_card"]["groups"][0]["rows"].as_array().is_some_and(|r| !r.is_empty()));
+    sh.key("escape");
+    assert!(sh.vm()["help_card"].is_null());
+}

@@ -222,6 +222,8 @@ pub struct HomeRow {
     pub clock: String,
     /// shop-api · Claude Code · 3 个回合.
     pub meta: String,
+    /// shop-api · Claude Code · 今天 18:02–19:01 (a preview's first line).
+    pub span: String,
     /// The small strip (design/v4 B2).
     pub track: crate::track::Track,
     /// Working time: "31 分钟".
@@ -229,6 +231,8 @@ pub struct HomeRow {
     /// "$1.61"; "0.6 M token" when the harness recorded no cost.
     pub money: String,
     pub has_cost: bool,
+    /// What the harness recorded it cost (its own part: a pi fork's copied entries are not).
+    pub cost: Option<f64>,
     /// Your message right after you interrupted it (你纠正, as far as the index can tell).
     pub corrected: bool,
 }
@@ -328,104 +332,21 @@ pub fn home(data: &Path, now: i64, limit: usize, tz_offset_min: i32) -> Result<H
     let resume_meta = resume
         .as_ref()
         .and_then(|(p, _)| sessions.iter().find(|t| t.path == p.path))
-        .map(|t| {
-            let r = row(t.clone(), tz_offset_min);
-            let span = match (t.started, t.ended) {
-                (Some(a), Some(b)) => {
-                    let (_, m, d) = civil(a, tz_offset_min);
-                    let day = match day_number(now, tz_offset_min) - day_number(a, tz_offset_min) {
-                        0 => "今天".to_string(),
-                        1 => "昨天".to_string(),
-                        _ => format!("{m}月{d}日"),
-                    };
-                    format!("{day} {}–{}", clock(a, tz_offset_min), clock(b, tz_offset_min))
-                }
-                _ => String::new(),
-            };
-            [r.project, r.harness.to_string(), span]
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(" · ")
-        })
+        .map(|t| span_meta(t, now, tz_offset_min))
         .unwrap_or_default();
 
-    let live_for = crate::follow::LIVE_FOR.as_millis() as i64;
-    let written = |p: &str| {
-        std::fs::metadata(p)
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
-            .map(|d| d.as_millis() as i64)
-    };
-    let today = day_number(now, tz_offset_min);
     // The session of 接着看 is on its card, not again in the list.
     let resumed = resume.as_ref().map(|(p, _)| p.path.clone());
     let mut recent: Vec<HomeRow> = sessions
         .iter()
         .filter(|t| resumed.as_deref() != Some(t.path.as_str()))
         .take(limit)
-        .map(|t| {
-            let live = written(&t.path).is_some_and(|w| (0..live_for).contains(&(now - w)));
-            let steps = store.steps(Path::new(&t.path)).unwrap_or_default();
-            let r = row(t.clone(), tz_offset_min);
-            let sub = if live {
-                // Where it is now: its last step.
-                let last = steps.iter().rev().find(|s| s.traj_id == t.traj_id && s.step > 0);
-                match last {
-                    Some(s) => format!("正在运行 · 第 {} 回合第 {} 步", s.turn, s.step),
-                    None => "正在运行".into(),
-                }
-            } else {
-                r.project.clone()
-            };
-            let when = t.ended.or(t.started).map(|ts| when_text(ts, now, tz_offset_min)).unwrap_or_default();
-            let track = crate::track::of(&steps, t.traj_id, tz_offset_min);
-            let begun = t.started.or(t.ended);
-            let day = begun
-                .map(|ts| {
-                    let d = day_number(ts, tz_offset_min);
-                    let (_, m, dd) = civil(ts, tz_offset_min);
-                    match today - d {
-                        0 => String::new(),
-                        1 => "昨天".into(),
-                        _ => format!("{m}月{dd}日 {}", weekday(d)),
-                    }
-                })
-                .unwrap_or_default();
-            let meta = [r.project.clone(), r.harness.to_string(), format!("{} 个回合", r.turns)]
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(" · ");
-            let own = t.cost_usd.map(|c| c - t.cost_inherited_usd.unwrap_or(0.0));
-            let tokens = t.tok_in + t.tok_out + t.tok_cache_read + t.tok_cache_write;
-            let money = match own {
-                Some(c) => money_text(c),
-                None if tokens > 0 => tokens_text(tokens),
-                None => String::new(),
-            };
-            HomeRow {
-                path: r.path,
-                title: r.title,
-                sub,
-                when,
-                live,
-                errors: r.errors,
-                day,
-                clock: begun.map(|ts| clock(ts, tz_offset_min)).unwrap_or_default(),
-                meta,
-                active: duration_text(track.ms),
-                track,
-                money,
-                has_cost: own.is_some(),
-                corrected: corrected(&t.glyphs),
-            }
-        })
+        .map(|t| session_row(&store, t, now, tz_offset_min))
         .collect();
     // The ones still being written first, newest first otherwise.
     recent.sort_by_key(|r| !r.live);
 
+    let today = day_number(now, tz_offset_min);
     let mut week = Week::default();
     let this_week = |t: &&tscope_store::rows::TrajRow| t.started.is_some_and(|s| now - s < WEEK && s <= now);
     let mut by_day = [0i64; 7];
@@ -437,12 +358,11 @@ pub fn home(data: &Path, now: i64, limit: usize, tz_offset_min: i32) -> Result<H
             None => week.without_cost += 1,
         }
         // The session's strip: a subagent's work is its call's time there.
-        let Ok(steps) = store.steps(Path::new(&t.path)) else { continue };
-        let tr = crate::track::of(&steps, t.traj_id, tz_offset_min);
+        let tr = crate::track::of_row(t);
         week.model_ms += tr.model_ms;
         week.tool_ms += tr.tool_ms;
         week.away_ms += tr.away_ms;
-        for (d, ms) in tr.days {
+        for (d, ms) in tr.days(tz_offset_min) {
             if let Some(i) = (6 - (today - d)).try_into().ok().filter(|i: &usize| *i < 7) {
                 by_day[i] += ms;
             }
@@ -470,12 +390,102 @@ pub fn home(data: &Path, now: i64, limit: usize, tz_offset_min: i32) -> Result<H
         {
             week.cost_usd += c;
         }
-        let Ok(steps) = store.steps(Path::new(&t.path)) else { continue };
-        let mut ts: Vec<i64> = steps.iter().filter(|s| s.traj_id == t.traj_id).filter_map(|s| s.ts).collect();
-        ts.sort_unstable();
-        week.active_ms += ts.windows(2).map(|w| (w[1] - w[0]).min(IDLE)).sum::<i64>();
+        week.active_ms += crate::track::of_row(t).active_ms;
     }
     Ok(HomeVm { resume, resume_meta, recent, week, datasets })
+}
+
+/// A session's row (主页 and 会话): when, what, its small strip, its time and cost. Reads
+/// the index's steps only for a session still being written (where it is now).
+pub fn session_row(
+    store: &tscope_store::Store,
+    t: &tscope_store::rows::TrajRow,
+    now: i64,
+    tz_offset_min: i32,
+) -> HomeRow {
+    let live_for = crate::follow::LIVE_FOR.as_millis() as i64;
+    let written = std::fs::metadata(&t.path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64);
+    let live = written.is_some_and(|w| (0..live_for).contains(&(now - w)));
+    let r = row(t.clone(), tz_offset_min);
+    let sub = if live {
+        // Where it is now: its last step.
+        let steps = store.steps(Path::new(&t.path)).unwrap_or_default();
+        let last = steps.iter().rev().find(|s| s.traj_id == t.traj_id && s.step > 0);
+        match last {
+            Some(s) => format!("正在运行 · 第 {} 回合第 {} 步", s.turn, s.step),
+            None => "正在运行".into(),
+        }
+    } else {
+        r.project.clone()
+    };
+    let when = t.ended.or(t.started).map(|ts| when_text(ts, now, tz_offset_min)).unwrap_or_default();
+    let track = crate::track::of_row(t);
+    let begun = t.started.or(t.ended);
+    let today = day_number(now, tz_offset_min);
+    let day = begun.map(|ts| day_word(ts, today, tz_offset_min, true)).unwrap_or_default();
+    let meta = [r.project.clone(), r.harness.to_string(), format!("{} 个回合", r.turns)]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let own = t.cost_usd.map(|c| c - t.cost_inherited_usd.unwrap_or(0.0));
+    let tokens = t.tok_in + t.tok_out + t.tok_cache_read + t.tok_cache_write;
+    let money = match own {
+        Some(c) => money_text(c),
+        None if tokens > 0 => tokens_text(tokens),
+        None => String::new(),
+    };
+    HomeRow {
+        path: r.path,
+        title: r.title,
+        sub,
+        when,
+        live,
+        errors: r.errors,
+        day,
+        clock: begun.map(|ts| clock(ts, tz_offset_min)).unwrap_or_default(),
+        meta,
+        span: span_meta(t, now, tz_offset_min),
+        active: duration_text(track.ms),
+        track,
+        money,
+        has_cost: own.is_some(),
+        cost: own,
+        corrected: corrected(&t.glyphs),
+    }
+}
+
+/// "shop-api · Claude Code · 今天 18:02–19:01": where, with what, when.
+pub fn span_meta(t: &tscope_store::rows::TrajRow, now: i64, tz_offset_min: i32) -> String {
+    let r = row(t.clone(), tz_offset_min);
+    let span = match (t.started, t.ended) {
+        (Some(a), Some(b)) => {
+            let day = match day_word(a, day_number(now, tz_offset_min), tz_offset_min, false) {
+                d if d.is_empty() => "今天".to_string(),
+                d => d,
+            };
+            format!("{day} {}–{}", clock(a, tz_offset_min), clock(b, tz_offset_min))
+        }
+        _ => String::new(),
+    };
+    [r.project, r.harness.to_string(), span].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+}
+
+/// The day `ts` is in, said from `today`: "" (today), 昨天, 12月10日 周四 (the weekday when
+/// `weekday`).
+fn day_word(ts: i64, today: i64, tz_offset_min: i32, with_weekday: bool) -> String {
+    let d = day_number(ts, tz_offset_min);
+    let (_, m, dd) = civil(ts, tz_offset_min);
+    match today - d {
+        0 => String::new(),
+        1 => "昨天".into(),
+        _ if with_weekday => format!("{m}月{dd}日 {}", weekday(d)),
+        _ => format!("{m}月{dd}日"),
+    }
 }
 
 /// The 接着看 card's strip: the session's strip as the reader draws it, where you stopped on

@@ -38,7 +38,11 @@ fn expected(path: &Path) -> (Vec<StepRow>, Vec<TrajRow>) {
     let bytes = fs::read(path).unwrap();
     let done = &bytes[..bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1)];
     let d = doc(path, parse_from(path, done, false, None).0);
-    (rows::step_rows(&d), vec![rows::traj_row(&d)])
+    let steps = rows::step_rows(&d);
+    // The small strip from all the file's steps, appended parts and all.
+    let mut t = rows::traj_row(&d);
+    t.track = Some(tscope_store::track::of(&steps, t.traj_id).encode());
+    (steps, vec![t])
 }
 
 fn consistent(store: &Store, path: &Path) {

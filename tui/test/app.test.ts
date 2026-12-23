@@ -55,19 +55,21 @@ after(() => open.forEach((o) => o.core.close()))
 
 // Settings come from a folder of the test's own (none there: no model), never the user's.
 async function start(
-  opts: { config?: string; env?: NodeJS.ProcessEnv; data?: string; colors?: ColorDepth; background?: string } = {},
+  opts: { config?: string; env?: NodeJS.ProcessEnv; data?: string; colors?: ColorDepth; background?: string; columns?: number } = {},
 ) {
   const config = opts.config ?? join(dir, "config")
   // Each test starts with no 接着看: the place an earlier test left would take its session off the list.
   rmSync(join(opts.data ?? index, "reading.json"), { force: true })
   const core = new Rpc(bin, ["--data", opts.data ?? index, "--utc-offset", "+00:00", "--config", config], opts.env)
+  // The fixtures have a fixed date: 会话's 这一周 would drop them as time goes by.
+  await core.call("filter", { everything: true })
   let t: ReturnType<typeof createTestApp>
   const draw = () => {
     t?.frame.redraw()
     t?.settle()
   }
   const made = createApp(core, draw, opts.colors ?? "truecolor")
-  t = createTestApp({ ...made.app, columns: 120, rows: 40, background: opts.background })
+  t = createTestApp({ ...made.app, columns: opts.columns ?? 120, rows: 40, background: opts.background })
   const o = { core: { close: () => (made.stop(), core.close()) } as Rpc, t, idle: made.idle }
   open.push(o)
   await made.idle()
@@ -112,6 +114,52 @@ test("home, search, the reader at the hit, and back", async () => {
   await a.press("escape", "escape", "backspace")
   assert.equal(a.ui.vm.screen, "sessions")
   await a.press("escape", "escape")
+  assert.equal(a.ui.vm.screen, "home")
+})
+
+test("会话: by day, one line each; Tab to the filters, a menu with j/k and Enter; the preview and its strip", async () => {
+  // Wide enough for the preview beside the list.
+  const a = await start({ columns: 200 })
+  await a.press("s")
+  assert.equal(a.ui.vm.screen, "sessions")
+  // Letters are the search here: the top line says so and shows no page keys.
+  assert.match(a.screen(), /打字就是搜索/)
+  // Tab, → to 时间, Enter opens its menu on the one set (全部: start() clears the filters).
+  await a.press("tab", "right", "enter")
+  const f = a.ui.vm.page.filters
+  assert.equal(f.at, 1)
+  assert.equal(f.menu, 3)
+  assert.match(a.screen(), /最近 30 天/)
+  // k moves in it (not typed); Enter picks 这一周 and closes it: the fixtures are older.
+  await a.press("k", "k", "k", "enter")
+  assert.equal(a.ui.vm.page.query, "")
+  assert.equal(a.ui.vm.page.filters.menu, null)
+  assert.equal(a.ui.vm.page.filters.menus[1].value, "这一周")
+  assert.ok(a.ui.vm.page.filters.dropped >= 2)
+  assert.match(a.screen(), /筛掉了/)
+  // Ctrl+R (a key terminals send) clears them; Esc leaves the filters.
+  await a.press("ctrl+r")
+  assert.equal(a.ui.vm.page.filters.menus[1].value, "全部")
+  await a.press("escape")
+  assert.equal(a.ui.vm.page.filters.at, null)
+  const list = a.ui.vm.page.list
+  assert.ok(list.total >= 2, "sessions listed")
+  assert.ok(list.groups.length >= 1)
+  assert.match(a.screen(), new RegExp(list.groups[0].label))
+  // The first one is selected and previewed, its strip asked for at the preview's width.
+  const pv = a.ui.vm.page.preview
+  assert.ok(pv, "preview")
+  assert.match(a.screen(), /每个回合/)
+  assert.equal(a.ui.strip?.path, pv.path)
+  await a.press("down")
+  assert.notEqual(a.ui.vm.page.preview.path, pv.path)
+  assert.equal(a.ui.strip?.path, a.ui.vm.page.preview.path)
+  // F1: every key here; Esc closes it, Esc again goes home.
+  await a.press("f1")
+  assert.match(a.screen(), /快捷键/)
+  await a.press("escape")
+  assert.equal(a.ui.vm.help_card, null)
+  await a.press("escape")
   assert.equal(a.ui.vm.screen, "home")
 })
 

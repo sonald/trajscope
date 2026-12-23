@@ -69,17 +69,30 @@ impl AppView {
             .flex()
             .flex_col()
             .overflow_y_scroll()
+            .track_scroll(&self.home_scroll)
             .when_some(self.notice.clone().or(self.job_state.error.clone()), |d, n| {
                 d.child(div().pb(px(12.)).text_color(p.bad).child(n))
             });
+        let mut row0 = usize::from(self.notice.is_some() || self.job_state.error.is_some());
         if let Some(card) = self.resume_card(p, main_w - 2.0 * pad, cx) {
             main = main.child(card);
+            row0 += 1;
         }
         main = main.child(self.recent_head(p, cx));
+        self.home_row0.set(row0 + 1);
         let sw = if wide { 360.0 } else { 150.0 };
         let tw = if wide { 380.0 } else { 230.0 };
-        let rows: Vec<Stateful<Div>> =
-            self.home.recent.iter().enumerate().map(|(i, r)| self.session_row(i, r, sw, tw, wide, p, cx)).collect();
+        let rows: Vec<Stateful<Div>> = self
+            .home
+            .recent
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let path = PathBuf::from(&r.path);
+                row_view(("recent", i), r, self.keyed && i == self.cursor, true, sw, tw, wide, p)
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_session(&path, window, cx)))
+            })
+            .collect();
         if rows.is_empty() {
             let indexing = !self.job_state.finished;
             main = main.child(div().py(px(12.)).text_color(p.muted).child(if indexing {
@@ -210,104 +223,6 @@ impl AppView {
                     .on_click(cx.listener(|this, _, window, cx| this.enter_sessions(window, cx)))
                     .child("全部")
                     .child(kbd(self.keymap.hint("global.sessions"), p, t)),
-            )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn session_row(
-        &self,
-        i: usize,
-        r: &HomeRow,
-        sw: f32,
-        tw: f32,
-        wide: bool,
-        p: Palette,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let on = self.keyed && i == self.cursor;
-        let path = PathBuf::from(&r.path);
-        let len = (r.track.ms.min(TRACK_FULL) as f32 / TRACK_FULL as f32 * sw).max(18.);
-        let over = r.track.ms > TRACK_FULL;
-        // "昨天 21:00" on one line; "12月10日 周四" over "20:30".
-        let when = div().flex_none().w(px(86.)).text_size(px(13.)).text_color(p.faint);
-        let when = if r.day.contains('月') {
-            when.child(div().whitespace_nowrap().child(r.day.clone())).child(div().child(r.clock.clone()))
-        } else if r.day.is_empty() {
-            when.child(r.clock.clone())
-        } else {
-            when.child(format!("{} {}", r.day, r.clock))
-        };
-        let mut title =
-            div().flex().items_baseline().gap(px(8.)).min_w_0().child(
-                div().min_w_0().truncate().when(on, |d| d.font_weight(FontWeight::SEMIBOLD)).child(r.title.clone()),
-            );
-        if r.corrected {
-            title = title.child(div().flex_none().text_size(px(13.)).text_color(p.fail).child("你纠正"));
-        }
-        let meta = div()
-            .flex()
-            .text_size(px(13.))
-            .text_color(p.faint)
-            .child(div().min_w_0().truncate().child(r.meta.clone()))
-            .when(r.live, |d| d.child(div().flex_none().text_color(p.model).child(" · 正在写入")));
-        let track = div()
-            .flex_1()
-            .min_w(px(sw + 14.))
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .child(mini_track(&r.track, len, r.live, p))
-            .when(over, |d| d.child(div().text_size(px(13.)).text_color(p.faint).child("›")));
-        let fails = r.track.failed();
-        div()
-            .id(("recent", i))
-            .flex_none()
-            .cursor_pointer()
-            .flex()
-            .items_center()
-            .gap(px(18.))
-            .min_h(px(60.))
-            .px(px(14.))
-            .mx(px(-14.))
-            .rounded(px(10.))
-            .relative()
-            .when(on, |d| {
-                d.bg(p.sel).child(div().absolute().left_0().top_0().bottom_0().w(px(3.)).rounded_l(px(10.)).bg(p.ink))
-            })
-            .hover(|d| d.bg(p.sel))
-            .on_click(cx.listener(move |this, _, window, cx| this.open_session(&path, window, cx)))
-            .child(when)
-            .child(div().flex_none().w(px(tw)).min_w_0().flex().flex_col().child(title).child(meta))
-            .child(track)
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(40.))
-                    .flex()
-                    .justify_end()
-                    .text_size(px(13.))
-                    .text_color(p.fail)
-                    .when(fails > 0, |d| d.child(format!("✗ {fails}"))),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(74.))
-                    .flex()
-                    .justify_end()
-                    .text_size(px(13.))
-                    .text_color(p.faint)
-                    .child(r.active.clone()),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(if wide { 86. } else { 70. }))
-                    .flex()
-                    .justify_end()
-                    .text_size(px(13.))
-                    .text_color(if r.has_cost { p.ink } else { p.faint })
-                    .child(r.money.clone()),
             )
     }
 
@@ -446,6 +361,106 @@ impl AppView {
             self.open_session(&path, window, cx);
         }
     }
+}
+
+/// A session's row (主页, 会话): when, title and what it is, its small strip `sw` wide at 90
+/// minutes, checks that did not pass, time, cost. `on`: the selected one. `day`: the day
+/// before the clock (主页; 会话 has it on its day's header).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn row_view(
+    id: (&'static str, usize),
+    r: &HomeRow,
+    on: bool,
+    day: bool,
+    sw: f32,
+    tw: f32,
+    wide: bool,
+    p: Palette,
+) -> Stateful<Div> {
+    let len = (r.track.ms.min(TRACK_FULL) as f32 / TRACK_FULL as f32 * sw).max(18.);
+    let over = r.track.ms > TRACK_FULL;
+    // "昨天 21:00" on one line; "12月10日 周四" over "20:30".
+    let when = div().flex_none().w(px(86.)).text_size(px(13.)).text_color(p.faint);
+    let when = if !day || r.day.is_empty() {
+        when.child(r.clock.clone())
+    } else if r.day.contains('月') {
+        when.child(div().whitespace_nowrap().child(r.day.clone())).child(div().child(r.clock.clone()))
+    } else {
+        when.child(format!("{} {}", r.day, r.clock))
+    };
+    let mut title = div()
+        .flex()
+        .items_baseline()
+        .gap(px(8.))
+        .min_w_0()
+        .child(div().min_w_0().truncate().when(on, |d| d.font_weight(FontWeight::SEMIBOLD)).child(r.title.clone()));
+    if r.corrected {
+        title = title.child(div().flex_none().text_size(px(13.)).text_color(p.fail).child("你纠正"));
+    }
+    let meta = div()
+        .flex()
+        .text_size(px(13.))
+        .text_color(p.faint)
+        .child(div().min_w_0().truncate().child(r.meta.clone()))
+        .when(r.live, |d| d.child(div().flex_none().text_color(p.model).child(" · 正在写入")));
+    let track = div()
+        .flex_1()
+        .min_w(px(sw + 14.))
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .child(mini_track(&r.track, len, r.live, p))
+        .when(over, |d| d.child(div().text_size(px(13.)).text_color(p.faint).child("›")));
+    let fails = r.track.failed();
+    div()
+        .id(id)
+        .flex_none()
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .gap(px(18.))
+        .min_h(px(60.))
+        .px(px(14.))
+        .mx(px(-14.))
+        .rounded(px(10.))
+        .relative()
+        .when(on, |d| {
+            d.bg(p.sel).child(div().absolute().left_0().top_0().bottom_0().w(px(3.)).rounded_l(px(10.)).bg(p.ink))
+        })
+        .hover(|d| d.bg(p.sel))
+        .child(when)
+        .child(div().flex_none().w(px(tw)).min_w_0().flex().flex_col().child(title).child(meta))
+        .child(track)
+        .child(
+            div()
+                .flex_none()
+                .w(px(40.))
+                .flex()
+                .justify_end()
+                .text_size(px(13.))
+                .text_color(p.fail)
+                .when(fails > 0, |d| d.child(format!("✗ {fails}"))),
+        )
+        .child(
+            div()
+                .flex_none()
+                .w(px(74.))
+                .flex()
+                .justify_end()
+                .text_size(px(13.))
+                .text_color(p.faint)
+                .child(r.active.clone()),
+        )
+        .child(
+            div()
+                .flex_none()
+                .w(px(if wide { 86. } else { 70. }))
+                .flex()
+                .justify_end()
+                .text_size(px(13.))
+                .text_color(if r.has_cost { p.ink } else { p.faint })
+                .child(r.money.clone()),
+        )
 }
 
 /// A session's small strip, `width` px: a capsule per turn (the model's share blue, the tools'

@@ -30,6 +30,7 @@ pub mod fts;
 pub mod judges;
 pub mod labels;
 pub mod rows;
+pub mod track;
 
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -47,7 +48,7 @@ use sha2::{Digest, Sha256};
 pub use rows::{Doc, StepRow, TrajRow, traj_id};
 
 /// Bump when the catalog or a segment's columns change: the index is then rebuilt.
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 /// Delta parts a generation may collect before they are merged into a new one.
 pub const MAX_PARTS: i64 = 8;
 /// Bytes before the checkpoint whose hash tells an append from a rewrite.
@@ -478,7 +479,7 @@ impl Store {
         let generation = prev.as_ref().map_or(1, |p| p.generation + 1);
         let lines = done.iter().filter(|&&b| b == b'\n').count() as u64;
         let steps: Vec<StepRow> = parsed.docs.iter().flat_map(rows::step_rows).collect();
-        let trajs: Vec<TrajRow> = parsed.docs.iter().map(rows::traj_row).collect();
+        let trajs = with_tracks(parsed.docs.iter().map(rows::traj_row).collect(), &steps);
         let c = Commit {
             file_id,
             source,
@@ -527,7 +528,7 @@ impl Store {
         };
         let generation = prev.as_ref().map_or(1, |p| p.generation + 1);
         let steps: Vec<StepRow> = parsed.docs.iter().flat_map(rows::step_rows).collect();
-        let trajs: Vec<TrajRow> = parsed.docs.iter().map(rows::traj_row).collect();
+        let trajs = with_tracks(parsed.docs.iter().map(rows::traj_row).collect(), &steps);
         let lines = trajs.iter().map(|t| t.lines as u64).sum();
         let c = Commit {
             file_id,
@@ -585,6 +586,10 @@ impl Store {
                 None => trajs.push(d),
             }
         }
+        // The small strips from every step of the file, the new part's too.
+        let mut all = self.steps(Path::new(path))?;
+        all.extend(new_steps.iter().cloned());
+        let trajs = with_tracks(trajs, &all);
         let mut c = Commit {
             file_id: p.file_id,
             source,
@@ -601,8 +606,6 @@ impl Store {
         };
         if p.parts >= MAX_PARTS {
             // Merge every part into a new generation.
-            let mut all = self.steps(Path::new(path))?;
-            all.extend(new_steps);
             c.generation = p.generation + 1;
             self.write_generation(c, &all)?;
             let _ = fs::remove_dir_all(self.gen_dir(source, p.file_id, p.generation));
@@ -843,6 +846,11 @@ impl Store {
     pub fn catalog(&self) -> &Connection {
         &self.conn
     }
+}
+
+/// Each trajectory's small strip from the file's step rows.
+fn with_tracks(trajs: Vec<TrajRow>, steps: &[StepRow]) -> Vec<TrajRow> {
+    trajs.into_iter().map(|t| TrajRow { track: Some(track::of(steps, t.traj_id).encode()), ..t }).collect()
 }
 
 fn read_from(path: &Path, from: u64) -> io::Result<Vec<u8>> {

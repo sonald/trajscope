@@ -30,6 +30,7 @@ parent = "global"
 down = { keys = ["j", "down"], name = "下一行" }
 up = { keys = ["k", "up"], name = "上一行" }
 open = { keys = ["enter"], name = "打开这一行" }
+help = { keys = ["?"], name = "全部快捷键" }
 
 [scope.first]
 name = "第一次打开"
@@ -54,6 +55,31 @@ up = { keys = ["up"], name = "上一个" }
 open = { keys = ["enter"], name = "打开" }
 clear = { keys = ["escape"], name = "清掉搜索；空的时候回主页" }
 export = { keys = ["ctrl+e"], name = "导出" }
+filters = { keys = ["tab"], name = "到筛选" }
+clear_filters = { keys = ["ctrl+r", "ctrl+backspace"], name = "清掉筛选" }
+help = { keys = ["f1"], name = "全部快捷键" }
+
+[scope."sessions.filters"]
+name = "会话（筛选上，打字还是进搜索框）"
+typing = true
+[scope."sessions.filters".actions]
+next = { keys = ["tab", "right"], name = "下一个筛选（最后一个之后回搜索框）" }
+prev = { keys = ["shift+tab", "left"], name = "上一个筛选" }
+open = { keys = ["enter", "down"], name = "打开这个筛选" }
+back = { keys = ["escape"], name = "回搜索框" }
+clear = { keys = ["ctrl+r", "ctrl+backspace"], name = "清掉筛选" }
+
+[scope."sessions.menu"]
+name = "会话（筛选菜单）"
+[scope."sessions.menu".actions]
+down = { keys = ["j", "down"], name = "下一项" }
+up = { keys = ["k", "up"], name = "上一项" }
+tick = { keys = ["space"], name = "勾选" }
+done = { keys = ["enter"], name = "好了" }
+next = { keys = ["tab"], name = "下一个筛选" }
+prev = { keys = ["shift+tab"], name = "上一个筛选" }
+close = { keys = ["escape"], name = "关掉菜单" }
+clear = { keys = ["ctrl+r", "ctrl+backspace"], name = "清掉筛选" }
 
 [scope.datasets]
 name = "数据集"

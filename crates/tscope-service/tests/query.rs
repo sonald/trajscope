@@ -121,11 +121,11 @@ fn filters() {
     assert_eq!(errors.len(), 4);
     assert_eq!(errors[2..], ["basic.jsonl", "messy.jsonl"]);
     assert_eq!(
-        pick(Filter { outcome: Outcome::Interrupted, harness: Some("claude_code".into()), ..Filter::everything() }),
+        pick(Filter { outcome: Outcome::Interrupted, harnesses: vec!["claude_code".into()], ..Filter::everything() }),
         ["messy.jsonl"]
     );
-    assert_eq!(pick(Filter { harness: Some("pi".into()), ..Filter::everything() }).len(), 2);
-    assert!(pick(Filter { project: Some("nope".into()), ..Filter::everything() }).is_empty());
+    assert_eq!(pick(Filter { harnesses: vec!["pi".into()], ..Filter::everything() }).len(), 2);
+    assert!(pick(Filter { projects: vec!["nope".into()], ..Filter::everything() }).is_empty());
     // A month after the fixtures, none was active in the last 7 days; all in the last 90.
     let later = fixtures_gen::START + 30 * 86_400_000;
     assert!(matching(&q, &Filter { days: Some(7), ..Filter::everything() }, later).unwrap().is_empty());

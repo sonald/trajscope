@@ -2375,7 +2375,7 @@ fn card_element(c: &tscope_service::sample::Card, p: Palette, keys: &str) -> Div
 }
 
 /// A turn's rounds on the 概览, to the scale of the longest turn (design/v4).
-fn mini_strip(st: tscope_service::strip::Turn, longest: i64, p: Palette) -> impl IntoElement {
+pub(crate) fn mini_strip(st: tscope_service::strip::Turn, longest: i64, p: Palette) -> impl IntoElement {
     use tscope_service::strip::Kind;
     canvas(
         |_, _, _| (),
@@ -2411,7 +2411,7 @@ fn mini_strip(st: tscope_service::strip::Turn, longest: i64, p: Palette) -> impl
 }
 
 /// (+added, −removed) of a file row's "+96 −21" / "新文件 +22".
-fn file_lines(change: &str) -> (u32, u32) {
+pub(crate) fn file_lines(change: &str) -> (u32, u32) {
     let num = |sign: char| {
         change.split_whitespace().find_map(|w| w.strip_prefix(sign).and_then(|n| n.parse::<u32>().ok())).unwrap_or(0)
     };

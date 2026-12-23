@@ -209,12 +209,27 @@ fn group_results(g: Option<&tscope_service::group::Group>) -> Value {
     g.map_or(Value::Null, |g| json!([g.summary(), g.samples.iter().map(|s| s.result.clone()).collect::<Vec<_>>()]))
 }
 
+/// 会话 (design/v4 B2): the selected session, where Tab put the keys, the filters as set.
+fn sessions_state(
+    selected: Option<&tscope_service::home::HomeRow>,
+    at: Option<usize>,
+    menu: Option<usize>,
+    f: &tscope_service::filter::Filter,
+    c: &tscope_service::filter::Choices,
+) -> Value {
+    let values: Vec<String> = tscope_service::filter::menus(f, c).into_iter().map(|m| m.value).collect();
+    json!({"selected": selected.map(|r| r.title.clone()), "at": at, "menu": menu, "values": values})
+}
+
 fn shell_state(s: &Shell) -> Value {
     let screen = serde_json::to_value(s.screen).unwrap();
     let mut v = json!({"screen": screen, "export": sheet_state(s.export.as_ref())});
     match s.screen {
         tscope_service::shell::Screen::Reader => v["reader"] = s.reader.as_ref().map_or(Value::Null, reader_state),
         tscope_service::shell::Screen::Home if s.keyed => v["cursor"] = json!(s.cursor),
+        tscope_service::shell::Screen::Sessions => {
+            v["sessions"] = sessions_state(s.selected_session(), s.filter_at, s.menu, &s.filter, &s.choices)
+        }
         tscope_service::shell::Screen::Datasets | tscope_service::shell::Screen::Stats => v["cursor"] = json!(s.cursor),
         tscope_service::shell::Screen::Tasks => {
             v["cursor"] = json!(s.cursor);
@@ -260,6 +275,10 @@ fn gpui_state(app: &Entity<AppView>, cx: &mut VisualTestContext) -> Value {
     match screen {
         Screen::Reader => out["reader"] = reader.map_or(Value::Null, |r| r.read_with(cx, |r, _| reader_state(&r.nav))),
         Screen::Home if keyed => out["cursor"] = json!(cursor),
+        Screen::Sessions => {
+            out["sessions"] = app
+                .read_with(cx, |v, _| sessions_state(v.selected_session(), v.filter_at, v.menu, &v.filter, &v.choices))
+        }
         Screen::Datasets | Screen::Stats => out["cursor"] = json!(cursor),
         Screen::Tasks => {
             out["cursor"] = json!(cursor);

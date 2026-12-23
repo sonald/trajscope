@@ -166,6 +166,9 @@ table! {
         /// The first thing you asked (its first line, at most 60 characters): a list's title
         /// when the harness wrote none (Codex).
         first_prompt: Option<String> => StringArray,
+        /// The small strip of a list ([`crate::track::Track::encode`]), from all of the file's
+        /// steps (worked out again whenever the file grows).
+        track: Option<String> => StringArray,
         cwd: Option<String> => StringArray,
         git_branch: Option<String> => StringArray,
         model: Option<String> => StringArray,
@@ -409,6 +412,7 @@ pub fn traj_row(doc: &Doc) -> TrajRow {
         parent_traj_id: doc.parent_native_id.as_deref().map(|p| traj_id(harness, p)),
         agent_id: doc.agent_id.clone(),
         title: t.title.clone(),
+        track: None,
         first_prompt: t.events.iter().find_map(|e| match &e.kind {
             EventKind::Prompt { origin: TurnOrigin::Human, text } => {
                 let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
