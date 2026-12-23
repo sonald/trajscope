@@ -1030,9 +1030,7 @@ function page(frame: Frame, rest: Rect, ui: Ui, st: Styles, asking = false) {
       changes(frame, rest, p.content ?? {}, st)
       break
     case "raw":
-      // Rows two lines apart under the header; the column one cell a line, under its count.
-      ui.rawSize = [Math.max(1, Math.floor((rest.rows - 2) / 2)), Math.max(3, rest.rows - 1)]
-      raw(frame, rest, { ...(p.content ?? {}), turn: p.turn }, ui.raw, st)
+      raw(frame, rest, { ...(p.content ?? {}), turn: p.turn }, ui, st)
       break
   }
 }
@@ -1050,19 +1048,22 @@ function changes(frame: Frame, r: Rect, c: Json, st: Styles) {
     put(frame, r.x, r.y, "这条会话没有编辑文件的调用", r.columns, st.muted)
     return
   }
+  // Narrower terminals drop the files column, then the changes column (the header still says
+  // which file and which change; Tab and j k work the same).
   const narrow = r.columns < 150
-  const leftW = narrow ? 28 : 38
-  const midW = narrow ? 36 : 46
+  const leftW = r.columns < 110 ? 0 : narrow ? 28 : 38
+  const midW = r.columns < 76 ? 0 : narrow ? 34 : 46
   const L: Rect = { x: r.x, y: r.y, columns: leftW, rows: r.rows }
-  const M: Rect = { x: r.x + leftW + 2, y: r.y, columns: midW, rows: r.rows }
-  const R: Rect = { x: M.x + midW + 3, y: r.y, columns: r.columns - leftW - midW - 5, rows: r.rows }
+  const M: Rect = { x: r.x + (leftW ? leftW + 2 : 0), y: r.y, columns: midW, rows: r.rows }
+  const R: Rect = { x: M.x + (midW ? midW + 3 : 0), y: r.y, columns: r.columns - (M.x - r.x) - (midW ? midW + 3 : 0), rows: r.rows }
   const end = r.y + r.rows
   for (let k = r.y; k < end; k++) {
-    text(frame, M.x - 2, k, "│", st.faint.track ?? st.muted)
-    text(frame, R.x - 2, k, "│", st.faint.track ?? st.muted)
+    if (leftW) text(frame, M.x - 2, k, "│", st.faint.track ?? st.muted)
+    if (midW) text(frame, R.x - 2, k, "│", st.faint.track ?? st.muted)
   }
   // The files.
   let y = L.y
+  if (leftW) {
   const head = `改了 ${files.length} 个文件`
   put(frame, L.x, y, head, L.columns, st.bold)
   put(frame, L.x + widthOf(head) + 2, y++, counts(c.added, c.removed), L.columns - widthOf(head) - 2, st.muted)
@@ -1100,10 +1101,12 @@ function changes(frame: Frame, r: Rect, c: Json, st: Styles) {
     text(frame, L.x + 5, y, "━", st.muted)
     put(frame, L.x + 6, y, "删", 2, st.muted)
   }
+  }
   // The picked file's changes.
   const f = files[c.file] ?? files[0]
   y = M.y
-  put(frame, M.x, y++, `${f.name} 改了 ${f.calls} 次`, M.columns, st.bold)
+  if (midW) {
+  put(frame, M.x, y++, `${f.name} 改了 ${f.calls} 次${leftW ? "" : ` · 第 ${(c.file ?? 0) + 1}/${files.length} 个文件`}`, M.columns, st.bold)
   y++
   const item = (i: number) => i === Math.min(c.item, (c.changes?.length ?? 0) + (c.net ? 1 : 0) - 1)
   const mark = (on: boolean, rows: number) => {
@@ -1140,6 +1143,7 @@ function changes(frame: Frame, r: Rect, c: Json, st: Styles) {
     for (const ch of cells) text(frame, x++, y, ch, ch === "━" ? (on ? st.selBold : st.bold) : on ? st.sel : st.muted)
     y += 2
   })
+  }
   // The diff.
   const d = c.shown
   y = R.y
@@ -1152,8 +1156,9 @@ function changes(frame: Frame, r: Rect, c: Json, st: Styles) {
     const v = (c.changes ?? [])[c.change ?? 0]
     return v ? counts(v.added, v.removed) : ""
   })()
-  put(frame, R.x, y, d.path, R.columns, st.bold)
-  put(frame, R.x + widthOf(d.path) + 2, y, `${sum}  ${what}`, R.columns - widthOf(d.path) - 10, st.muted)
+  const path = midW ? d.path : `${d.path} · 第 ${(c.file ?? 0) + 1}/${files.length} 个文件`
+  put(frame, R.x, y, path, R.columns - 8, st.bold)
+  put(frame, R.x + widthOf(path) + 2, y, `${sum}  ${what}`, R.columns - widthOf(path) - 10, st.muted)
   right(frame, R.x, y, "c 复制", R.columns, st.muted)
   y += 2
   const blocks: Json[] = d.blocks ?? []
@@ -1229,15 +1234,24 @@ function diffOne(frame: Frame, r: Rect, blocks: Json[], st: Styles) {
 const RAW_KIND: Record<string, string> = { model: "model", tool: "tool", fail: "fail", you: "track", other: "track" }
 
 /** The 原文 page: the whole file as a column, the lines around the picked one, its record. */
-function raw(frame: Frame, r: Rect, c: Json, rows: Json | undefined, st: Styles) {
+function raw(frame: Frame, r: Rect, c: Json, ui: Ui, st: Styles) {
   if (!c?.total) {
     put(frame, r.x, r.y, "这一回合没有可以打开的记录", r.columns, st.muted)
     return
   }
-  const end = r.y + r.rows
+  const rows: Json | undefined = ui.raw
   const colW = 10
-  const midW = Math.max(50, Math.floor((r.columns - colW) * 0.5))
-  const R: Rect = { x: r.x + colW + midW + 4, y: r.y, columns: r.columns - colW - midW - 4, rows: r.rows }
+  // Wide: the list and the record side by side, rows two lines apart. Narrow: the record under
+  // the list, rows one line apart.
+  const stacked = r.columns < 150
+  const listRows = stacked ? Math.max(3, Math.floor(r.rows * 0.5)) : r.rows
+  const end = r.y + listRows
+  const midW = stacked ? r.columns - colW - 1 : Math.max(50, Math.floor((r.columns - colW) * 0.5))
+  const pitch = stacked ? 1 : 2
+  const R: Rect = stacked
+    ? { x: r.x + colW + 1, y: r.y + listRows + 1, columns: r.columns - colW - 1, rows: r.rows - listRows - 1 }
+    : { x: r.x + colW + midW + 4, y: r.y, columns: r.columns - colW - midW - 4, rows: r.rows }
+  ui.rawSize = [Math.max(1, Math.floor((listRows - 2 + pitch - 1) / pitch)), Math.max(3, r.rows - 1)]
   // The whole file, top to bottom; ◀ where the list is.
   put(frame, r.x, r.y, `${c.total} 行`, colW, st.muted)
   const column: [string, number | null][] = rows?.column ?? []
@@ -1247,7 +1261,7 @@ function raw(frame: Frame, r: Rect, c: Json, rows: Json | undefined, st: Styles)
   const shownTo = from + (rows?.rows?.length ?? 0) - 1
   column.forEach(([kind, turn], i) => {
     const y = r.y + 1 + i
-    if (y >= end) return
+    if (y >= r.y + r.rows) return
     if (turn != null && turn !== last) {
       last = turn
       put(frame, r.x, y, String(turn), 2, turn === on ? st.bold : st.muted)
@@ -1285,10 +1299,12 @@ function raw(frame: Frame, r: Rect, c: Json, rows: Json | undefined, st: Styles)
     const tail = `${x.clock}  ${String(x.size).padStart(7)}`
     put(frame, M.x + 18, y, x.text, M.columns - 18 - widthOf(tail) - 2, style)
     right(frame, M.x, y, tail, M.columns, sel ? st.sel : st.muted)
-    y += 2
+    y += pitch
   }
   // The record.
   y = R.y
+  const recEnd = R.y + R.rows
+  if (stacked) put(frame, R.x, R.y - 1, "─".repeat(R.columns), R.columns, st.faint.track ?? st.muted)
   const mode = c.source_mode ? "Tab 结构" : "Tab 源文本"
   const tools = `${mode}  c 复制`
   const headL = `第 ${c.line} 行`
@@ -1299,25 +1315,25 @@ function raw(frame: Frame, r: Rect, c: Json, rows: Json | undefined, st: Styles)
   y++
   if (c.source_mode) {
     const lines = wrap(c.source ?? "", R.columns - 2)
-    if (st.panel) paint(frame, { x: R.x, y, columns: R.columns, rows: Math.min(lines.length, end - y) }, st.panel)
-    for (const l of lines) if (y < end) put(frame, R.x + 1, y++, l, R.columns - 2, st.panel)
+    if (st.panel) paint(frame, { x: R.x, y, columns: R.columns, rows: Math.min(lines.length, recEnd - y) }, st.panel)
+    for (const l of lines) if (y < recEnd) put(frame, R.x + 1, y++, l, R.columns - 2, st.panel)
     return
   }
   const tree: Json[] = (c.tree ?? []).slice(1)
   const keyW = Math.min(26, Math.max(10, ...tree.map((t) => (t.depth - 1) * 2 + widthOf(t.label) + 2)))
   for (const t of tree) {
-    if (y >= end - 3) break
+    if (y >= recEnd - 3) break
     const label = `${"  ".repeat(Math.max(0, t.depth - 1))}${t.label}`
     if (t.focus) paint(frame, { x: R.x, y, columns: R.columns, rows: 1 }, st.sel)
     put(frame, R.x, y, label, keyW, t.bad ? st.bad : t.focus ? st.sel : undefined)
     put(frame, R.x + keyW, y++, t.value, R.columns - keyW, t.bad ? st.bad : st.muted)
   }
-  if (y + 2 < end) {
+  if (y + 2 < recEnd) {
     y++
     put(frame, R.x, y++, "这一行原样", R.columns, st.muted)
     // A few lines of it; Tab shows all.
     const all = wrap(c.source ?? "", R.columns - 2)
-    const lines = all.slice(0, Math.min(5, end - y))
+    const lines = all.slice(0, Math.min(5, recEnd - y))
     if (lines.length < all.length && lines.length) lines[lines.length - 1] = lines[lines.length - 1].slice(0, -1) + "…"
     if (st.panel) paint(frame, { x: R.x, y, columns: R.columns, rows: lines.length }, st.panel)
     for (const l of lines) put(frame, R.x + 1, y++, l, R.columns - 2, st.panel)

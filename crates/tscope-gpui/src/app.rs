@@ -2755,6 +2755,7 @@ impl Render for AppView {
             None => body,
         };
         self.drop_target(div(), cx)
+            .key_context("App")
             .track_focus(&self.focus)
             // On the search page the box has the keys; these are the page's before it sees them.
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {

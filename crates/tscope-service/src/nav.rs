@@ -1257,6 +1257,12 @@ impl ReaderNav {
                 ("reader.open_raw", "原文"),
             ],
         };
+        // On a dataset sample [ ] go to the task's other samples, on every page (05 M3-5).
+        if self.siblings.len() > 1 && self.depth() == 0 {
+            for h in v.iter_mut().filter(|h| h.0 == "reader.prev_turn reader.next_turn") {
+                h.1 = "换这道题的另一条采样";
+            }
+        }
         if self.llm_ready() && matches!(self.page, Page::Convo | Page::Overview) {
             v.push(("reader.ask", "问这条会话"));
         }

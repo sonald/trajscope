@@ -72,6 +72,7 @@ fn run_app(started: std::time::Instant) -> anyhow::Result<()> {
     let quit_after = std::env::var("TSCOPE_QUIT_AFTER").ok().and_then(|s| s.parse::<f64>().ok());
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
+        tscope_gpui::init_keys(cx);
         let installed = cx.text_system().all_font_names();
         let (theme, forced_dark) = themed(&installed);
         let theme = Rc::new(theme);
@@ -159,6 +160,7 @@ fn main() -> anyhow::Result<()> {
 
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
+        tscope_gpui::init_keys(cx);
         let installed = cx.text_system().all_font_names();
         let (theme, forced_dark) = themed(&installed);
         let theme = Rc::new(theme);

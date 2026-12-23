@@ -295,6 +295,12 @@ fn reading_a_sample() {
     assert_eq!(n.page, tscope_service::nav::Page::Overview);
     assert!(n.key("["));
     assert!(n.traj.path.ends_with("00000001.jsonl"));
+    // On the 原文 page too (its own [ ] would go by turn): the hint says so.
+    n.show_page(tscope_service::nav::Page::Raw);
+    assert!(n.foot().iter().any(|h| h.1 == "换这道题的另一条采样"));
+    assert!(n.key("]"));
+    assert!(n.traj.path.ends_with("00000000.jsonl"));
+    assert_eq!(n.page, tscope_service::nav::Page::Raw);
 }
 
 /// A dataset is one index entry: importing it again with fewer rows drops the gone rows'
