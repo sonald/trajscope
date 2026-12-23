@@ -134,7 +134,15 @@ impl Work {
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0, |d| d.as_millis() as i64);
-                    llm::ask(http, &self.settings.provider, &key, &mut cache, &self.job, &pieces, now).map(Some)
+                    let a = llm::ask(http, &self.settings.provider, &key, &mut cache, &self.job, &pieces, now)?;
+                    if !a.cached {
+                        let feature = match self.ask {
+                            AskKind::Question => crate::spend::Feature::Ask,
+                            AskKind::Summaries => crate::spend::Feature::Summaries,
+                        };
+                        crate::spend::record(&self.data, feature, a.usage.input, a.usage.output, a.cost, now);
+                    }
+                    Ok(Some(a))
                 }
             }
         })();

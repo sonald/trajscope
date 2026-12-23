@@ -100,6 +100,9 @@ pub struct Settings {
     /// Projects and datasets where "这个项目以后不用再问" was ticked.
     #[serde(default)]
     pub confirmed: Vec<String>,
+    /// When each of them was ticked (设置 › 发送: "12月9日 说了不用再问").
+    #[serde(default)]
+    pub confirmed_at: std::collections::BTreeMap<String, i64>,
     /// The key names ([`Settings::key_name`]) a key was kept under, so going back to a
     /// service or address finds its key again.
     #[serde(default)]
@@ -121,6 +124,7 @@ impl Default for Settings {
             key_set: false,
             confirm_first: true,
             confirmed: Vec::new(),
+            confirmed_at: Default::default(),
             keys: Vec::new(),
             others: Vec::new(),
         }
@@ -162,6 +166,20 @@ impl Settings {
         self.confirm_first && !self.confirmed.iter().any(|c| c == place)
     }
 
+    /// "这个项目以后不用再问" in `place`, remembered with when it was said.
+    pub fn confirm(&mut self, place: &str) {
+        if !self.confirmed.iter().any(|c| c == place) {
+            self.confirmed.push(place.to_string());
+        }
+        self.confirmed_at.insert(place.to_string(), crate::home::now_ms());
+    }
+
+    /// 恢复 (设置 › 发送): show the send box in `place` again.
+    pub fn unconfirm(&mut self, place: &str) {
+        self.confirmed.retain(|c| c != place);
+        self.confirmed_at.remove(place);
+    }
+
     /// The name the key is kept under: one per kind of service and address, so a key given
     /// for one address is never sent to another.
     pub fn key_name(&self) -> String {
@@ -184,6 +202,7 @@ impl Settings {
         if moved {
             self.key_set = self.keys.contains(&self.key_name());
             self.confirmed.clear();
+            self.confirmed_at.clear();
         }
         moved
     }
@@ -444,7 +463,11 @@ pub fn ask(
     }
     let key = key(settings, keys)?;
     let mut cache = Cache::open(&cache_path(data))?;
-    llm::ask(http, &settings.provider, &key, &mut cache, &ask_job(question), &pieces(t), now)
+    let a = llm::ask(http, &settings.provider, &key, &mut cache, &ask_job(question), &pieces(t), now)?;
+    if !a.cached {
+        crate::spend::record(data, crate::spend::Feature::Ask, a.usage.input, a.usage.output, a.cost, now);
+    }
+    Ok(a)
 }
 
 /// An answer for the terminal: each claim with its steps, "没有依据" when it has none.

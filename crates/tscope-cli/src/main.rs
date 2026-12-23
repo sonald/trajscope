@@ -153,6 +153,9 @@ enum Cmd {
         /// The config folder (llm.toml); default `$TSCOPE_CONFIG_DIR` or the usual place.
         #[arg(long)]
         config: Option<PathBuf>,
+        /// Where the default session folders are (设置 › 来源); default `$TSCOPE_HOME`, then `$HOME`.
+        #[arg(long)]
+        home: Option<PathBuf>,
     },
     /// The index for coding agents over MCP (stdio): TQL queries, search, reading
     /// trajectories and steps, comparing two. Read-only unless --allow-label.
@@ -1366,7 +1369,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Cmd::Serve { stdio, utc_offset, data, config } => {
+        Cmd::Serve { stdio, utc_offset, data, config, home } => {
             anyhow::ensure!(stdio, "现在只有 --stdio");
             let data = data.or_else(tscope_service::index::default_root).context("找不到索引的目录，用 --data 指定")?;
             let tz = match utc_offset.or_else(|| std::env::var("TSCOPE_UTC_OFFSET").ok()) {
@@ -1374,6 +1377,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 None => 0,
             };
             let mut shell = tscope_service::shell::Shell::new(&data, tz);
+            shell.home_dir = home
+                .or_else(|| std::env::var_os("TSCOPE_HOME").map(PathBuf::from))
+                .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
             let config = config.or_else(tscope_service::sources::config_root);
             let (keymap, warning) = tscope_service::keymap::Keymap::load(config.as_deref());
             shell.keymap = keymap;

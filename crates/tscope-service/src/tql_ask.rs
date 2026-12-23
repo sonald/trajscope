@@ -117,11 +117,11 @@ impl TqlAsk {
             (Stage::Typing, _) => return KeyOut::Unused,
             (Stage::Confirm, "enter" | "y") => {
                 if self.never_again && !self.ctx.settings.confirmed.iter().any(|c| c == PLACE) {
-                    self.ctx.settings.confirmed.push(PLACE.into());
+                    self.ctx.settings.confirm(PLACE);
                     // Kept for next time; the send goes ahead even if the file cannot be written.
                     let mut saved =
                         crate::llm::Settings::load(&self.ctx.config).unwrap_or_else(|_| self.ctx.settings.clone());
-                    saved.confirmed = self.ctx.settings.confirmed.clone();
+                    saved.confirm(PLACE);
                     let _ = saved.save(&self.ctx.config);
                 }
                 self.send();
@@ -147,6 +147,7 @@ impl TqlAsk {
         self.work = Some(TqlWork {
             id,
             settings: self.ctx.settings.clone(),
+            data: self.ctx.data.clone(),
             question: self.asked.clone(),
             target: self.target,
         });
@@ -292,6 +293,8 @@ pub fn problem(tql: &str, target: Target, now: i64) -> Option<String> {
 pub struct TqlWork {
     pub id: u64,
     settings: crate::llm::Settings,
+    /// The index folder: what was spent is written there.
+    data: std::path::PathBuf,
     question: String,
     target: Target,
 }
@@ -316,7 +319,9 @@ impl TqlWork {
             }
             let now =
                 std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
-            let c = p.cost(usage.input, usage.output).map_or("价格未知".to_string(), |c| format!("${c:.4}"));
+            let usd = p.cost(usage.input, usage.output);
+            crate::spend::record(&self.data, crate::spend::Feature::Tql, usage.input, usage.output, usd, now);
+            let c = usd.map_or("价格未知".to_string(), |c| format!("${c:.4}"));
             Ok(Generated {
                 problem: problem(&tql, self.target, now),
                 tql,

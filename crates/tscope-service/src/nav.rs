@@ -1718,11 +1718,11 @@ impl ReaderNav {
                 if never_again && let Some(ctx) = &mut self.llm {
                     let place = crate::llm::place_of(&self.traj);
                     if !ctx.settings.confirmed.contains(&place) {
-                        ctx.settings.confirmed.push(place);
+                        ctx.settings.confirm(&place);
                         // Kept for next time; the send goes ahead even if the file cannot be written.
                         let mut saved =
                             crate::llm::Settings::load(&ctx.config).unwrap_or_else(|_| ctx.settings.clone());
-                        saved.confirmed = ctx.settings.confirmed.clone();
+                        saved.confirm(&place);
                         let _ = saved.save(&ctx.config);
                     }
                 }

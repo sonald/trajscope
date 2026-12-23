@@ -99,6 +99,7 @@ function state(vm: any, rows: any[]): any {
       break
     case "settings": {
       s.cursor = vm.cursor
+      s.row = vm.page.rows[vm.cursor]?.id
       const m = vm.page.model
       s.settings = { enabled: m.enabled, kind: m.kind, model: m.model, confirm_first: m.confirm_first, key: m.key }
       break
@@ -144,7 +145,7 @@ for (const script of scripts) {
   // The keys a script changed, as the settings would save them (the desktop side wrote the same).
   rmSync(join(config, "keys.json"), { force: true })
   if (script.keymap) writeFileSync(join(config, "keys.json"), JSON.stringify({ version: 1, keys: script.keymap }))
-  const core = new Rpc(bin, ["--data", index, "--utc-offset", "+00:00", "--config", config], script.llm ? { ...process.env, TSCOPE_LLM_KEY: "parity-made-up" } : process.env)
+  const core = new Rpc(bin, ["--data", index, "--utc-offset", "+00:00", "--config", config, "--home", join(root, "target", "parity", "data", "home")], script.llm ? { ...process.env, TSCOPE_LLM_KEY: "parity-made-up" } : process.env)
   let t: ReturnType<typeof createTestApp>
   const made = createApp(core, () => {
     t?.frame.redraw()

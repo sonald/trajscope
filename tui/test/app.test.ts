@@ -55,12 +55,13 @@ after(() => open.forEach((o) => o.core.close()))
 
 // Settings come from a folder of the test's own (none there: no model), never the user's.
 async function start(
-  opts: { config?: string; env?: NodeJS.ProcessEnv; data?: string; colors?: ColorDepth; background?: string; columns?: number } = {},
+  opts: { config?: string; env?: NodeJS.ProcessEnv; data?: string; colors?: ColorDepth; background?: string; columns?: number; home?: string } = {},
 ) {
   const config = opts.config ?? join(dir, "config")
   // Each test starts with no 接着看: the place an earlier test left would take its session off the list.
   rmSync(join(opts.data ?? index, "reading.json"), { force: true })
-  const core = new Rpc(bin, ["--data", opts.data ?? index, "--utc-offset", "+00:00", "--config", config], opts.env)
+  // Never your own folders: the 来源 the settings list are under a home of the test's.
+  const core = new Rpc(bin, ["--data", opts.data ?? index, "--utc-offset", "+00:00", "--config", config, "--home", opts.home ?? join(dir, "home")], opts.env)
   // The fixtures have a fixed date: 会话's 这一周 would drop them as time goes by.
   await core.call("filter", { everything: true })
   let t: ReturnType<typeof createTestApp>
@@ -852,20 +853,39 @@ test("回放 (on the session strip): space plays at the recorded pace, the core 
   assert.match(a.screen(), /空格 回放/)
 })
 
-test("settings: on, the next model, the send box; the key is not typed here", async () => {
+test("settings: on, the next model, the send box, 1–5, 字号; the key is not typed here", async () => {
   const config = join(dir, "config-settings")
   const a = await start({ config })
   await a.press(",")
   assert.equal(a.ui.vm.screen, "settings")
-  assert.match(a.screen(), /LLM 功能\s+关/)
+  // One page (one column in a terminal this narrow): 模型, 快捷键, 来源 (the test's own home),
+  // 发送; 外观 further down shows when the cursor gets there.
+  for (const t of ["模型", "快捷键", "来源", "发送"]) assert.match(a.screen(), new RegExp(t))
+  assert.doesNotMatch(a.screen(), /外观/)
+  assert.match(a.screen(), /模型功能\s+\[ \] 关/)
   assert.match(a.screen(), /API key\s+还没有（在桌面版的设置里填，或 tscope llm key）/)
+  // (What earlier tests here sent to their stub is in this month too.)
+  assert.match(a.screen(), /这个月花在模型上\s+\$\d+\.\d\d/)
   await a.press("enter")
-  assert.match(a.screen(), /LLM 功能\s+开/)
-  await a.press("j", "j", "enter")
+  assert.match(a.screen(), /模型功能\s+\[x\] 打开/)
+  await a.press("j", "j", "j", "j", "enter")
   assert.equal(a.ui.vm.page.model.model, "claude-sonnet-5-5")
   assert.match(readFileSync(join(config, "llm.toml"), "utf8"), /claude-sonnet-5-5/)
-  await a.press("j", "enter")
+  await a.press("3", "enter")
   assert.equal(a.ui.vm.page.model.confirm_first, false)
+  // 字号: in a box, where page keys are only letters.
+  await a.press("4")
+  assert.match(a.screen(), /外观[^\n]*\n\n *▌ 颜色\s+\[ \] 浅色  \[ \] 深色  \[x\] 跟系统/)
+  await a.press("j", "enter")
+  assert.equal(a.ui.vm.page.edit.field, "font")
+  await a.press("backspace", "backspace")
+  await a.type("18")
+  assert.match(a.screen(), /字号\s+18▏/)
+  await a.press("enter")
+  assert.equal(a.ui.vm.page.edit, null)
+  assert.match(readFileSync(join(config, "appearance.toml"), "utf8"), /font_size = 18/)
+  await a.press("5", "enter")
+  assert.match(a.screen(), /keys\.json/)
   await a.press("escape")
   assert.equal(a.ui.vm.screen, "home")
 })
@@ -893,7 +913,7 @@ test("judge columns: the page, and a trial refused without enough labels (nothin
   const env = { ...process.env, TSCOPE_LLM_KEY: "fake-key", TSCOPE_DATA_DIR: join(data, "index"), TSCOPE_CONFIG_DIR: config }
   execFileSync(bin, ["judge", "new", "改测试", "这条轨迹改过测试文件吗？", "--yes-code", "fail", "--no-code", "pass"], { env })
   try {
-    const core = new Rpc(bin, ["--data", join(data, "index"), "--utc-offset", "+00:00", "--config", config], env)
+    const core = new Rpc(bin, ["--data", join(data, "index"), "--utc-offset", "+00:00", "--config", config, "--home", join(data, "home")], env)
     const made = createApp(core, () => {})
     const t = createTestApp({ ...made.app, columns: 120, rows: 40 })
     open.push({ core: { close: () => (made.stop(), core.close()) } as Rpc, t, idle: made.idle })

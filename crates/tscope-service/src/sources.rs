@@ -136,6 +136,20 @@ fn read_config(config: &Path) -> Config {
     fs::read_to_string(config.join("sources.toml")).ok().and_then(|t| toml::from_str(&t).ok()).unwrap_or_default()
 }
 
+/// 移除 a folder you added (设置 › 来源): it is no longer read. True when it was there.
+pub fn remove(config: &Path, root: &Path) -> Result<bool> {
+    let mut c = read_config(config);
+    let before = c.added.len();
+    c.added.retain(|s| s.root != root);
+    if c.added.len() == before {
+        return Ok(false);
+    }
+    let tmp = config.join("sources.toml.tmp");
+    fs::write(&tmp, toml::to_string(&c)?)?;
+    fs::rename(&tmp, config.join("sources.toml"))?;
+    Ok(true)
+}
+
 /// Add a folder: find which harness wrote it and remember it. Fails when no session in it
 /// is recognised. Adding a folder that is already there returns it again.
 pub fn add(config: &Path, dir: &Path) -> Result<Source> {

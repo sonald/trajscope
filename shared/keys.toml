@@ -140,8 +140,24 @@ parent = "global"
 [scope.settings.actions]
 down = { keys = ["j", "down"], name = "下一项" }
 up = { keys = ["k", "up"], name = "上一项" }
-toggle = { keys = ["enter", "space"], name = "改这一项" }
+toggle = { keys = ["enter"], name = "改这一项" }
+flip = { keys = ["space"], name = "开关" }
+section_1 = { keys = ["1"], name = "跳到来源" }
+section_2 = { keys = ["2"], name = "跳到模型" }
+section_3 = { keys = ["3"], name = "跳到发送" }
+section_4 = { keys = ["4"], name = "跳到外观" }
+section_5 = { keys = ["5"], name = "跳到快捷键" }
+add_folder = { keys = ["a"], name = "添加目录" }
+remove = { keys = ["delete"], name = "移除这个目录" }
+rebuild = { keys = ["ctrl+r"], name = "重建索引" }
+help = { keys = ["?"], name = "全部快捷键" }
 back = { keys = ["escape", "backspace"], name = "回主页" }
+
+[scope."settings.edit"]
+name = "设置（在输入框里，打字只是打字）"
+[scope."settings.edit".actions]
+save = { keys = ["enter"], name = "存下" }
+cancel = { keys = ["escape"], name = "不改了" }
 
 [scope.review]
 name = "审查"

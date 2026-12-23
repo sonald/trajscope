@@ -205,25 +205,68 @@ pub fn chosen(config: Option<&Path>) -> (Option<Theme>, Option<String>) {
     }
 }
 
-/// Choose `name` (none: follow the system) in `<config>/appearance.toml`.
+/// Choose `name` (none: follow the system) in `<config>/appearance.toml`. The font size kept
+/// there stays.
 pub fn choose(config: &Path, name: Option<&str>) -> Result<()> {
+    let theme = match name.filter(|n| !is_system(n)) {
+        None => None,
+        Some(n) => match find(Some(config), n) {
+            Some(t) => Some(t.name),
+            None => bail!("没有叫 {n} 的主题（tscope theme list 看有哪些）"),
+        },
+    };
+    write_appearance(config, "theme", theme.map(toml::Value::String))
+}
+
+/// The body text size chosen in 设置 › 外观 (desktop), if any.
+pub fn font_size(config: Option<&Path>) -> Option<u32> {
+    let text = std::fs::read_to_string(appearance(config?)).ok()?;
+    let v: toml::Value = toml::from_str(&text).ok()?;
+    let n = v.get("font_size")?.as_integer()?;
+    u32::try_from(n).ok().filter(|n| FONT_SIZES.contains(n))
+}
+
+/// The sizes 设置 › 外观 offers for body text.
+pub const FONT_SIZES: std::ops::RangeInclusive<u32> = 12..=22;
+
+/// Keep the body text size (none: the default) in `<config>/appearance.toml`.
+pub fn set_font_size(config: &Path, n: Option<u32>) -> Result<()> {
+    if let Some(n) = n
+        && !FONT_SIZES.contains(&n)
+    {
+        bail!("字号要在 {} 到 {} 之间", FONT_SIZES.start(), FONT_SIZES.end());
+    }
+    write_appearance(config, "font_size", n.map(|n| toml::Value::Integer(n.into())))
+}
+
+/// Set or remove one key of `<config>/appearance.toml`, keeping the others; no keys left: no file.
+fn write_appearance(config: &Path, key: &str, value: Option<toml::Value>) -> Result<()> {
     let path = appearance(config);
-    let Some(n) = name.filter(|n| !is_system(n)) else {
+    let mut table: toml::map::Map<String, toml::Value> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| toml::from_str::<toml::Value>(&t).ok())
+        .and_then(|v| v.as_table().cloned())
+        .unwrap_or_default();
+    match value {
+        Some(v) => {
+            table.insert(key.to_string(), v);
+        }
+        None => {
+            table.remove(key);
+        }
+    }
+    if table.is_empty() {
         if path.exists() {
             std::fs::remove_file(&path)?;
         }
         return Ok(());
-    };
-    let Some(t) = find(Some(config), n) else { bail!("没有叫 {n} 的主题（tscope theme list 看有哪些）") };
+    }
     std::fs::create_dir_all(config)?;
     let tmp = path.with_extension("toml.part");
-    std::fs::write(&tmp, format!("# 06 M6-12：用哪个主题（tscope theme use）。\ntheme = {}\n", toml_str(&t.name)))?;
+    let body = toml::to_string(&toml::Value::Table(table))?;
+    std::fs::write(&tmp, format!("# 外观：用哪个主题（tscope theme use 或 设置 › 外观）、正文字号。\n{body}"))?;
     std::fs::rename(&tmp, &path)?;
     Ok(())
-}
-
-fn toml_str(s: &str) -> String {
-    toml::Value::String(s.to_string()).to_string()
 }
 
 // ---- contrast ----

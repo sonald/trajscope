@@ -24,7 +24,7 @@
   {"name": "review", "steps": [{"keys": ["r", "j", "enter", "G", "backspace", "j"]}]},
   {"name": "review-here", "steps": [{"keys": ["r", "B", "j", "ctrl+z", "j", "M"]}, {"type": "看过"}, {"keys": ["enter", "k", "I"]}]},
   {"name": "review-note-open", "steps": [{"keys": ["r", "j", "M"]}, {"type": "环境"}]},
-  {"name": "settings", "steps": [{"keys": [",", "enter", "j", "j", "enter", "j", "enter", "k"]}]},
+  {"name": "settings", "steps": [{"keys": [",", "enter", "j", "j", "j", "j", "enter", "j", "j", "enter", "k", "1", "j", "3"]}]},
   {"name": "judges-off", "steps": [{"keys": ["p", "enter", "tab"]}]},
   {"name": "judges-new", "steps": [{"keys": ["p", "n"]}, {"type": "hj 改过"}, {"keys": ["enter", "j"]}]},
   {"name": "judges", "llm": true, "steps": [{"keys": ["p", "tab", "enter"]}]},

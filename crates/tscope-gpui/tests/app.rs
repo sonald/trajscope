@@ -5,12 +5,29 @@
 use std::fs;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use tscope_gpui::AppView;
 use tscope_gpui::app::{AppOpts, Screen, source_status};
 use tscope_gpui::theme::Theme;
+use tscope_service::llm::{MemoryKeys, Settings};
+use tscope_service::shell::LlmEnv;
+
+/// A model service never reached (nothing here sends).
+struct NoNet;
+
+impl tscope_analysis::llm::Http for NoNet {
+    fn post(
+        &self,
+        _url: &str,
+        _h: &[(&str, String)],
+        _body: &serde_json::Value,
+    ) -> anyhow::Result<(u16, serde_json::Value)> {
+        panic!("nothing is sent from these tests")
+    }
+}
 
 fn home_with_sessions(home: &Path) {
     let projects = home.join(".claude/projects/-work-demo");
@@ -406,4 +423,69 @@ fn wait_stats(app: &Entity<AppView>, cx: &mut VisualTestContext) {
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// v4 6a: 设置 in the window: 1–5 jump to a section, a place asked again after 恢复, 字号
+/// typed into its box, and a folder you added removed with Delete twice (the files stay; a
+/// default folder is not removed).
+#[gpui::test]
+fn the_settings_page_on_the_keyboard(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    home_with_sessions(&dir.path().join("home"));
+    let config = dir.path().join("config");
+    let extra = dir.path().join("elsewhere");
+    fs::create_dir_all(&extra).unwrap();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/pi/fork.jsonl");
+    fs::copy(src, extra.join("2026-03-01T10-00-00-000Z_fork.jsonl")).unwrap();
+    tscope_service::sources::add(&config, &extra).unwrap();
+    let mut s = Settings { enabled: true, key_set: true, ..Default::default() };
+    s.confirm("/work/shop-api");
+    s.save(&config).unwrap();
+    cx.update(gpui_kit::init);
+    let mut o = opts(dir.path());
+    o.llm = Some(LlmEnv { config: config.clone(), keys: Arc::new(MemoryKeys::default()), http: Arc::new(NoNet) });
+    let (app, cx) = cx.add_window_view(|window, cx| AppView::new(o, window, cx));
+    wait_job(&app, cx);
+    app.update_in(cx, |v, window, cx| v.enter_settings(window, cx));
+    cx.run_until_parked();
+    let row = |cx: &mut VisualTestContext| app.read_with(cx, |v, _| v.settings_data().row(v.cursor).to_string());
+    let notice = |cx: &mut VisualTestContext| app.read_with(cx, |v, _| v.notice.clone().unwrap_or_default());
+    assert_eq!(row(cx), "on");
+    let page = app.read_with(cx, |v, _| v.settings_data());
+    assert_eq!(page.sources.len(), 4);
+    assert!(page.sources[3].added && page.sources[3].name == "我加的目录");
+    assert_eq!(page.places[0].name, "shop-api");
+    for (k, want) in [("1", "source:0"), ("3", "confirm"), ("4", "colors"), ("5", "keys"), ("2", "on")] {
+        cx.simulate_keystrokes(k);
+        assert_eq!(row(cx), want, "{k}");
+    }
+    // 恢复: asked there again.
+    cx.simulate_keystrokes("3 j");
+    assert_eq!(row(cx), "place:0");
+    cx.simulate_keystrokes("enter");
+    assert!(Settings::load(&config).unwrap().confirmed.is_empty());
+    // 字号, in its box: kept beside the theme.
+    cx.simulate_keystrokes("4 j");
+    assert_eq!(row(cx), "font");
+    cx.simulate_keystrokes("enter");
+    app.update_in(cx, |v, window, cx| {
+        v.settings.as_ref().unwrap().font_box().update(cx, |b, cx| b.set_value("", window, cx))
+    });
+    cx.simulate_input("17");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(tscope_service::theme::font_size(Some(&config)), Some(17));
+    assert_eq!(app.read_with(cx, |v, _| v.settings_data().look.font_size), 17);
+    // Delete: not on a folder looked in by default; on yours, a second press removes it.
+    cx.simulate_keystrokes("1 delete");
+    assert!(notice(cx).contains("默认"), "{}", notice(cx));
+    cx.simulate_keystrokes("j j j");
+    assert_eq!(row(cx), "source:3");
+    cx.simulate_keystrokes("delete");
+    assert!(notice(cx).starts_with("再按一次"), "{}", notice(cx));
+    assert_eq!(app.read_with(cx, |v, _| v.settings_data().sources.len()), 4);
+    cx.simulate_keystrokes("delete");
+    assert_eq!(app.read_with(cx, |v, _| v.settings_data().sources.len()), 3, "{}", notice(cx));
+    assert!(extra.join("2026-03-01T10-00-00-000Z_fork.jsonl").is_file());
+    assert!(!fs::read_to_string(config.join("sources.toml")).unwrap_or_default().contains("elsewhere"));
 }

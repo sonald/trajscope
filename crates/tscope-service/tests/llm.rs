@@ -95,6 +95,9 @@ fn settings_and_asking_one_session() {
     // Asked again: the cache beside the index answers.
     assert!(ask(&stub, &s, &keys, &data, &t, "为什么失败", 2).unwrap().cached);
     assert_eq!(stub.sent.lock().unwrap().len(), 1);
+    // v4 6a: what it cost is written down once per send (not for the cached answer).
+    let m = tscope_service::spend::month(&data, 1, 0);
+    assert_eq!(m.lines.iter().map(|l| l.count).collect::<Vec<_>>(), vec![1, 0, 0, 0], "{m:?}");
     assert!(tscope_service::llm::cache_path(&data).is_file());
     // Confirming: in a project until "以后不用再问" is ticked there; never with the switch off.
     let place = tscope_service::llm::place_of(&t);
@@ -296,7 +299,7 @@ fn settings_screen_and_changing_where_it_sends() {
     assert!(sh.key(","));
     assert_eq!(sh.screen, Screen::Settings);
     let vm = sh.vm();
-    assert_eq!(vm["page"]["rows"][0], "LLM 功能");
+    assert_eq!(vm["page"]["rows"][0]["id"], "on");
     assert_eq!(vm["page"]["model"]["enabled"], false);
     assert_eq!(vm["page"]["model"]["key"], "还没有");
     // On; still not ready without a key.
@@ -315,16 +318,19 @@ fn settings_screen_and_changing_where_it_sends() {
     assert_eq!(tscope_service::llm::test_connection(&s, keys.as_ref(), &stub).unwrap(), "连接正常 · claude-opus-5-5");
     let sent = stub.sent.lock().unwrap()[0].to_string();
     assert!(sent.contains("只回答 ok") && !sent.contains("sk-test"));
-    // The next model: same address, the key and the ticks stay.
-    sh.key("j");
-    sh.key("j");
+    // The next model (on, 服务, 地址, API key, 默认模型): same address, the key and the ticks stay.
+    for _ in 0..4 {
+        sh.key("j");
+    }
     sh.key("enter");
     let s = Settings::load(&config).unwrap();
     assert_eq!(s.provider.model, "claude-sonnet-5-5");
     assert_eq!(s.provider.price_in, Some(2.0));
     assert!(s.key_set && s.confirmed.len() == 1);
     // The other service: the key was for Anthropic, the ticks for sending there.
-    sh.key("k");
+    for _ in 0..3 {
+        sh.key("k");
+    }
     sh.key("enter");
     let s = Settings::load(&config).unwrap();
     assert_eq!(s.provider.kind, Kind::OpenAi);
@@ -335,7 +341,6 @@ fn settings_screen_and_changing_where_it_sends() {
     let s = Settings::load(&config).unwrap();
     assert_eq!((s.provider.kind, s.provider.model.as_str()), (Kind::Anthropic, "claude-sonnet-5-5"));
     assert!(s.key_set && s.confirmed.is_empty());
-    sh.key("enter");
     // An Anthropic proxy is another address too, with a key of its own, and no fallbacks.
     let mut s = Settings { key_set: true, confirmed: vec!["/w".into()], ..Settings::default() };
     assert_eq!(s.key_name(), "anthropic");
@@ -344,12 +349,97 @@ fn settings_screen_and_changing_where_it_sends() {
     assert!(!s.key_set && s.confirmed.is_empty() && !s.provider.fallbacks);
     s.use_url("https://api.anthropic.com");
     assert!(s.provider.fallbacks);
-    // 发送前先给我看: off.
-    sh.key("j");
-    sh.key("j");
+    // 发送前先给我看 (3 jumps to 发送): off.
+    sh.key("3");
+    assert_eq!(sh.settings_page().row(sh.cursor), "confirm");
     sh.key("enter");
     assert!(!Settings::load(&config).unwrap().confirm_first);
     assert!(!sh.vm().to_string().contains("sk-test"));
+    sh.key("escape");
+    assert_eq!(sh.screen, Screen::Home);
+}
+
+/// v4 6a: the rest of 设置 on the keyboard: 1–5 jump to a section, a place said "不用再问"
+/// shows its date and is asked again after 恢复, 字号 typed in, a folder added by its path
+/// and removed with Delete pressed twice (its files stay), 快捷键 only says where.
+#[test]
+fn settings_page_sections_places_font_and_folders() {
+    use std::sync::Arc;
+    use tscope_service::shell::{LlmEnv, Screen, Shell};
+    let dir = tempfile::tempdir().unwrap();
+    let (config, data, home) = (dir.path().join("config"), dir.path().join("index"), dir.path().join("home"));
+    std::fs::create_dir_all(&home).unwrap();
+    let mut s = Settings { enabled: true, key_set: true, ..Default::default() };
+    s.confirm("/work/shop-api");
+    s.save(&config).unwrap();
+    let mut sh = Shell::new(&data, 0);
+    sh.home_dir = Some(home.clone());
+    sh.llm =
+        Some(LlmEnv { config: config.clone(), keys: Arc::new(MemoryKeys::default()), http: Arc::new(Stub::default()) });
+    sh.key(",");
+    assert_eq!(sh.screen, Screen::Settings);
+    let row = |sh: &Shell| sh.settings_page().row(sh.cursor).to_string();
+    // The three folders looked in by default come first; the cursor starts on 模型功能.
+    let page = sh.settings_page();
+    assert_eq!(page.sources.len(), 3);
+    assert_eq!(page.sources[0].path, "~/.claude/projects");
+    assert_eq!(row(&sh), "on");
+    for (k, want) in [("1", "source:0"), ("3", "confirm"), ("4", "colors"), ("5", "keys"), ("2", "on")] {
+        sh.key(k);
+        assert_eq!(row(&sh), want, "{k}");
+    }
+    sh.key("5");
+    sh.key("enter");
+    assert!(sh.vm()["notice"].as_str().unwrap_or_default().contains("keys.json"), "{}", sh.vm()["notice"]);
+    // The place, with when it was said; 恢复 asks there again.
+    let vm = sh.vm();
+    assert_eq!(vm["page"]["places"][0]["name"], "shop-api");
+    assert!(vm["page"]["places"][0]["when"].as_str().unwrap().ends_with("说了不用再问"));
+    sh.key("3");
+    sh.key("j");
+    assert_eq!(row(&sh), "place:0");
+    sh.key("enter");
+    let saved = Settings::load(&config).unwrap();
+    assert!(saved.confirmed.is_empty() && saved.confirmed_at.is_empty());
+    // 字号: typed, kept beside the theme; letters a page key would take stay typed.
+    sh.key("4");
+    sh.key("j");
+    assert_eq!(row(&sh), "font");
+    sh.key("enter");
+    assert_eq!(sh.vm()["page"]["edit"]["field"], "font");
+    sh.key("backspace");
+    sh.key("backspace");
+    sh.type_text("17");
+    sh.key("enter");
+    assert_eq!(tscope_service::theme::font_size(Some(&config)), Some(17));
+    assert_eq!(sh.vm()["page"]["look"]["font_size"], 17);
+    // A folder of sessions added by its path, then removed: Delete twice, the files stay.
+    let runs = dir.path().join("runs");
+    session(&runs);
+    sh.key("a");
+    sh.type_text(runs.to_str().unwrap());
+    sh.key("enter");
+    let page = sh.settings_page();
+    assert_eq!(page.sources.len(), 4, "{:?}", sh.vm()["notice"]);
+    assert!(page.sources[3].added && page.sources[3].name == "我加的目录");
+    sh.key("1");
+    sh.key("delete");
+    assert!(
+        sh.vm()["notice"].as_str().unwrap().contains("默认"),
+        "a default folder is not removed: {}",
+        sh.vm()["notice"]
+    );
+    for _ in 0..3 {
+        sh.key("j");
+    }
+    assert_eq!(row(&sh), "source:3");
+    sh.key("delete");
+    assert!(sh.vm()["notice"].as_str().unwrap().starts_with("再按一次"));
+    assert_eq!(sh.settings_page().sources.len(), 4);
+    sh.key("delete");
+    assert_eq!(sh.settings_page().sources.len(), 3);
+    assert!(runs.join("d.jsonl").is_file());
+    assert!(!std::fs::read_to_string(config.join("sources.toml")).unwrap_or_default().contains("runs"));
     sh.key("escape");
     assert_eq!(sh.screen, Screen::Home);
 }

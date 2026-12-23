@@ -146,6 +146,17 @@ pub struct Shell {
     copied: Option<(u64, crate::detail::CopyItem)>,
     /// The chosen theme's colours for the terminal app (06 M6-12), read once.
     theme: std::sync::OnceLock<Value>,
+    /// Your home folder, where the default sources are (设置 › 来源); none: they are not listed.
+    pub home_dir: Option<PathBuf>,
+    /// 设置: the folders as listed when the page opened; the box being typed in (which, what);
+    /// what 测试连接 said; a first Delete on a source row; the index being built again (Ctrl+R).
+    set_sources: Vec<crate::index::SourceState>,
+    pub set_edit: Option<(String, String)>,
+    pub set_test: Option<(bool, String)>,
+    set_removing: Option<usize>,
+    index_job: Option<crate::index::Job>,
+    set_tx: std::sync::mpsc::Sender<Result<String, String>>,
+    set_rx: std::sync::mpsc::Receiver<Result<String, String>>,
     /// What was dropped (06 M6-10) and is being imported or indexed: its job.
     dropped: Option<u64>,
     hub_tx: std::sync::mpsc::Sender<crate::hub_open::HubDone>,
@@ -185,6 +196,7 @@ impl Shell {
         let (export_tx, export_rx) = std::sync::mpsc::channel();
         let (tql_tx, tql_rx) = std::sync::mpsc::channel();
         let (hub_tx, hub_rx) = std::sync::mpsc::channel();
+        let (set_tx, set_rx) = std::sync::mpsc::channel();
         let mut s = Shell {
             data: data.to_path_buf(),
             tz_offset_min,
@@ -245,6 +257,14 @@ impl Shell {
             hub_endpoint: None,
             config_dir: None,
             theme: Default::default(),
+            home_dir: None,
+            set_sources: Vec::new(),
+            set_edit: None,
+            set_test: None,
+            set_removing: None,
+            index_job: None,
+            set_tx,
+            set_rx,
             replay_clock: None,
             follower: None,
             followed: None,
@@ -680,8 +700,161 @@ impl Shell {
 
     pub fn enter_settings(&mut self) {
         self.screen = Screen::Settings;
-        self.cursor = 0;
         self.notice = None;
+        self.set_edit = None;
+        self.set_test = None;
+        self.set_removing = None;
+        self.set_sources = self.source_list().into_iter().map(crate::index::SourceState::scanned_now).collect();
+        self.cursor = self.settings_page().first_row();
+    }
+
+    /// The folders sessions are read from: the defaults under your home, then the ones you added.
+    fn source_list(&self) -> Vec<crate::sources::Source> {
+        match (&self.home_dir, self.config()) {
+            (Some(h), Some(c)) => crate::sources::load(h, &c),
+            (Some(h), None) => crate::sources::defaults(h),
+            _ => Vec::new(),
+        }
+    }
+
+    /// 设置 as drawn (design/v4 b3-settings).
+    pub fn settings_page(&self) -> crate::settings_page::Page {
+        let states = match &self.index_job {
+            Some(j) => j.state().sources,
+            None => self.set_sources.clone(),
+        };
+        let lines = states
+            .iter()
+            .filter(|s| s.source.harness != tscope_model::Harness::Dataset)
+            .map(|s| crate::settings_page::source_line(s, self.home_dir.as_deref()))
+            .collect();
+        let config = self.llm.as_ref().map(|e| e.config.clone());
+        let now = crate::home::now_ms();
+        crate::settings_page::page(lines, config.as_deref(), &self.data, now, self.tz_offset_min, 15)
+    }
+
+    /// A key on 设置; false: the page's generic keys (j/k, Esc, the other pages) take it.
+    fn settings_key(&mut self, k: &str) -> bool {
+        use crate::settings_page::{self as sp, Pressed};
+        if k != "delete" {
+            self.set_removing = None;
+        }
+        let config = self.llm.as_ref().map(|e| e.config.clone());
+        if let Some((field, text)) = &mut self.set_edit {
+            match k {
+                "enter" => {
+                    let (field, text) = (field.clone(), text.clone());
+                    self.set_edit = None;
+                    let Some(config) = config else { return true };
+                    let saved = if field == "add" {
+                        crate::sources::add(&config, Path::new(text.trim())).map(|_| ())
+                    } else {
+                        sp::edit_save(&config, &field, &text)
+                    };
+                    match saved {
+                        Ok(()) if field == "add" => {
+                            self.notice = None;
+                            self.set_sources =
+                                self.source_list().into_iter().map(crate::index::SourceState::scanned_now).collect();
+                        }
+                        Ok(()) => self.notice = None,
+                        Err(e) => self.notice = Some(format!("{e:#}")),
+                    }
+                }
+                "escape" => self.set_edit = None,
+                "backspace" => {
+                    text.pop();
+                }
+                _ => {}
+            }
+            return true;
+        }
+        let page = self.settings_page();
+        if let Some(n) = k.strip_prefix("section_").or(Some(k)).and_then(|d| d.parse::<u8>().ok())
+            && (1..=5).contains(&n)
+        {
+            if let Some(i) = page.section_row(n) {
+                self.cursor = i;
+            }
+            return true;
+        }
+        match k {
+            "enter" | "space" | " " => {
+                match sp::press(config.as_deref(), &page, self.cursor) {
+                    Ok(Pressed::Saved) => self.notice = None,
+                    Ok(Pressed::Edit("key")) => {
+                        self.notice = Some("key 在桌面版的设置里填，或用 tscope llm key（终端里不收 key）".into())
+                    }
+                    Ok(Pressed::Edit(f)) => {
+                        self.set_edit = Some((f.to_string(), sp::edit_start(config.as_deref(), f, &page)));
+                    }
+                    Ok(Pressed::Test) => self.settings_test(),
+                    Ok(Pressed::Theme) => self.theme = Default::default(),
+                    Ok(Pressed::Nothing(n)) => self.notice = n,
+                    Err(e) => self.notice = Some(format!("设置存不下：{e:#}")),
+                }
+                true
+            }
+            "delete" => {
+                let at = page.row(self.cursor).strip_prefix("source:").and_then(|i| i.parse::<usize>().ok());
+                let Some(line) = at.and_then(|i| page.sources.get(i)) else { return true };
+                if self.set_removing == at {
+                    self.set_removing = None;
+                    let src =
+                        self.source_list().into_iter().find(|s| s.shown_path(self.home_dir.as_deref()) == line.path);
+                    if let (Some(config), Some(src)) = (config, src) {
+                        self.notice = Some(match sp::remove_source(&config, &self.data, &src, &line.path) {
+                            Ok(n) => n,
+                            Err(e) => format!("移除不了：{e:#}"),
+                        });
+                        self.set_sources =
+                            self.source_list().into_iter().map(crate::index::SourceState::scanned_now).collect();
+                        self.cursor = self.cursor.min(self.settings_page().rows.len().saturating_sub(1));
+                    }
+                } else {
+                    let key = self.keymap.hint("settings.remove");
+                    match sp::remove_ask(line, &key) {
+                        Ok(ask) => {
+                            self.set_removing = at;
+                            self.notice = Some(ask);
+                        }
+                        Err(why) => self.notice = Some(why),
+                    }
+                }
+                true
+            }
+            "a" => {
+                self.set_edit = Some(("add".into(), String::new()));
+                true
+            }
+            "ctrl+r" => {
+                self.rebuild_index();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// 测试连接: one short request on a thread of its own.
+    fn settings_test(&mut self) {
+        let Some(env) = self.llm.clone() else { return };
+        let Ok(s) = crate::llm::Settings::load(&env.config) else { return };
+        self.set_test = Some((false, "正在连……".into()));
+        let tx = self.set_tx.clone();
+        self.running += 1;
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::llm::test_connection(&s, env.keys.as_ref(), env.http.as_ref()));
+        });
+    }
+
+    /// 重建索引 (Ctrl+R on 设置): every folder read again; what did not change is kept.
+    pub fn rebuild_index(&mut self) {
+        if self.index_job.as_ref().is_some_and(|j| !j.state().finished) {
+            self.notice = Some("索引正在建，建完再说".into());
+            return;
+        }
+        self.notice = None;
+        self.index_job = Some(crate::index::Job::start(self.data.clone(), self.source_list(), None));
     }
 
     /// Change the setting on row `row` of [`SETTING_ROWS`]: on/off, the other service, the
@@ -942,6 +1115,11 @@ impl Shell {
                 self.set_query(&q);
             }
             Screen::Stats if self.editing => self.stats_query.push_str(text),
+            Screen::Settings if self.set_edit.is_some() => {
+                if let Some((_, t)) = &mut self.set_edit {
+                    t.push_str(text);
+                }
+            }
             Screen::Review if self.editing => {
                 if let Some(r) = &mut self.review {
                     r.query.push_str(text);
@@ -1099,6 +1277,17 @@ impl Shell {
         }
         while let Ok(d) = self.judge_rx.try_recv() {
             self.judge_done(d);
+            got = true;
+        }
+        while let Ok(r) = self.set_rx.try_recv() {
+            self.running -= 1;
+            self.set_test = Some(match r {
+                Ok(t) => (false, t),
+                Err(e) => (true, e),
+            });
+            got = true;
+        }
+        if self.index_job.as_ref().is_some_and(|j| !j.state().finished) {
             got = true;
         }
         while let Ok(d) = self.tql_rx.try_recv() {
@@ -1305,7 +1494,7 @@ impl Shell {
     /// Work is running in the background: the front end should ask for the state again soon.
     /// (A playing replay also wants asking, but is not work: `page.replay.playing` says it.)
     pub fn busy(&self) -> bool {
-        self.running > 0
+        self.running > 0 || self.index_job.as_ref().is_some_and(|j| !j.state().finished)
     }
 
     /// The replay on the 时间线 page plays on by `dt` milliseconds of the wall clock.
@@ -1371,6 +1560,7 @@ impl Shell {
             Screen::Group => vec!["group"],
             Screen::Compare => vec!["compare"],
             Screen::Stats => vec!["stats"],
+            Screen::Settings if self.set_edit.is_some() => vec!["settings.edit"],
             Screen::Settings => vec!["settings"],
             Screen::Review => vec!["review"],
         }
@@ -1411,6 +1601,9 @@ impl Shell {
         }
         if k == "ctrl+e" && matches!(self.screen, Screen::Sessions | Screen::Tasks | Screen::Review | Screen::Reader) {
             self.open_export();
+            return true;
+        }
+        if self.screen == Screen::Settings && !self.help && self.settings_key(k) {
             return true;
         }
         if self.screen == Screen::Reader {
@@ -1574,10 +1767,6 @@ impl Shell {
                 self.keyed = false;
                 true
             }
-            (Screen::Settings, "enter" | "space" | " ") => {
-                self.toggle_setting(self.cursor);
-                true
-            }
             (Screen::Settings | Screen::Judges, "escape" | "backspace") => {
                 self.enter_home();
                 true
@@ -1705,7 +1894,7 @@ impl Shell {
             Screen::Tasks => self.tasks.as_ref().map_or(0, |t| t.rows.len()),
             Screen::Group => self.group.as_ref().map_or(0, |g| g.samples.len()),
             Screen::Stats => self.stats.as_ref().map_or(0, |p| p.top.len()),
-            Screen::Settings => SETTING_ROWS.len(),
+            Screen::Settings => self.settings_page().rows.len(),
             Screen::Review => self.review.as_ref().map_or(0, |r| r.len()),
             Screen::Compare => self.compare.as_ref().map_or(0, |c| c.rows.len()),
             Screen::Reader | Screen::Judges => 0,
@@ -1957,13 +2146,22 @@ impl Shell {
                 }
                 None => Value::Null,
             },
-            Screen::Settings => match &self.llm {
-                Some(env) => {
-                    let s = crate::llm::Settings::load(&env.config).unwrap_or_default();
-                    json!({"rows": SETTING_ROWS, "model": crate::llm::settings_vm(&s)})
-                }
-                None => Value::Null,
-            },
+            Screen::Settings => {
+                let km = &self.keymap;
+                let mut v = serde_json::to_value(self.settings_page()).unwrap_or(Value::Null);
+                v["edit"] = self.set_edit.as_ref().map_or(Value::Null, |(f, t)| json!({"field": f, "text": t}));
+                v["test"] = self.set_test.as_ref().map_or(Value::Null, |(bad, t)| json!({"bad": bad, "text": t}));
+                v["removing"] = json!(self.set_removing);
+                v["keys"] = json!({
+                    "sections": format!("{}–{}", km.hint("settings.section_1"), km.hint("settings.section_5")),
+                    "down": km.hint("settings.down"), "up": km.hint("settings.up"),
+                    "toggle": km.hint("settings.toggle"), "space": km.hint("settings.flip"),
+                    "add": km.hint("settings.add_folder"), "remove": km.hint("settings.remove"),
+                    "rebuild": km.hint("settings.rebuild"), "back": km.hint("settings.back"), "help": km.hint("settings.help"),
+                    "save": km.hint("settings.edit.save"), "cancel": km.hint("settings.edit.cancel"),
+                });
+                v
+            }
             Screen::Judges => match &self.judges {
                 Some(p) => {
                     let mut v = serde_json::to_value(p.vm()).unwrap_or(Value::Null);

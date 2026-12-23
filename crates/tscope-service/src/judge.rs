@@ -340,6 +340,8 @@ pub fn run(
                             if !a.cached {
                                 out.sent += 1;
                                 out.cost += a.cost.unwrap_or(0.0);
+                                let (i, o) = (a.usage.input, a.usage.output);
+                                crate::spend::record(data, crate::spend::Feature::Judge, i, o, a.cost, now());
                             }
                             if p.fallbacks && a.model != p.model {
                                 // Answered by a fallback model: not what the calibration is for.

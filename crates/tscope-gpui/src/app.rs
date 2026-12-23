@@ -161,6 +161,8 @@ pub struct AppView {
     first_recent_seen: Option<(usize, bool)>,
     /// 统计's costliest sessions, scrolled to the selected one.
     stats_scroll: ScrollHandle,
+    /// 设置's column.
+    settings_scroll: ScrollHandle,
     /// 判定列's list under the open judge, scrolled to the chosen row.
     judge_rows_scroll: ScrollHandle,
     home_row0: std::cell::Cell<usize>,
@@ -410,6 +412,7 @@ impl AppView {
             first_recent_at: None,
             first_recent_seen: None,
             stats_scroll: ScrollHandle::new(),
+            settings_scroll: ScrollHandle::new(),
             judge_rows_scroll: ScrollHandle::new(),
             home_row0: std::cell::Cell::new(0),
             help: false,
@@ -1218,6 +1221,7 @@ impl AppView {
             Screen::Compare => vec!["compare"],
             Screen::Stats if focused(&self.stats_query) => vec!["stats.query"],
             Screen::Stats => vec!["stats"],
+            Screen::Settings if self.settings_typing(window, cx) => vec!["settings.edit"],
             Screen::Settings => vec!["settings"],
             Screen::Review if focused(&self.review_query) => vec!["review.query"],
             Screen::Review if self.review_noting => vec!["review.note"],
@@ -1287,6 +1291,10 @@ impl AppView {
         {
             return true;
         }
+        if self.screen == Screen::Settings && !self.settings_typing(window, cx) && self.settings_press(key, window, cx)
+        {
+            return true;
+        }
         let no_box = matches!(
             self.screen,
             Screen::Home
@@ -1314,7 +1322,7 @@ impl AppView {
             Screen::Group => self.group.as_ref().map_or(0, |g| g.samples.len()),
             Screen::Compare => self.compare.as_ref().map_or(0, |c| c.rows.len()),
             Screen::Stats => self.stats.as_ref().map_or(0, |p| p.top.len()),
-            Screen::Settings => settings::ROWS,
+            Screen::Settings => self.settings_data().rows.len(),
             Screen::Review => self.review.as_ref().map_or(0, |r| r.len()),
             _ => 0,
         };
@@ -1340,14 +1348,9 @@ impl AppView {
                 self.open_tql_ask(window, cx);
             }
             (Screen::Judges, "escape" | "backspace") => self.enter_home(window, cx),
-            (Screen::Settings, "enter" | "space" | " ") => {
-                self.settings_keyed();
-                self.toggle_setting(self.cursor, window, cx);
-            }
             (Screen::Settings, "escape" | "backspace") => self.enter_home(window, cx),
             (_, "j" | "down") if lists => {
                 self.cursor = (self.cursor + 1).min(len.saturating_sub(1));
-                self.settings_keyed();
                 self.stats_scroll.scroll_to_item(self.cursor);
                 if self.screen == Screen::Datasets {
                     self.load_ds_page(cx);
@@ -1362,7 +1365,6 @@ impl AppView {
             }
             (_, "k" | "up") if lists => {
                 self.cursor = self.cursor.saturating_sub(1);
-                self.settings_keyed();
                 self.stats_scroll.scroll_to_item(self.cursor);
                 if self.screen == Screen::Datasets {
                     self.load_ds_page(cx);
@@ -1813,9 +1815,13 @@ impl Render for AppView {
                 .flex_col()
                 .child(self.nav(p, cx))
                 .child(self.compare_page(p, window, cx)),
-            Screen::Settings => {
-                div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.settings_page(p, cx))
-            }
+            Screen::Settings => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(self.nav(p, cx))
+                .child(self.settings_page(p, window, cx)),
             Screen::Judges => {
                 div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.judges_page(p, window, cx))
             }
@@ -1851,6 +1857,11 @@ impl Render for AppView {
                 let dialog_key = this.opening.is_some() && k == "escape" || this.export.is_some() || k == "ctrl+e";
                 if this.editing_map && matches!(k.as_str(), "tab" | "shift+tab") {
                     this.map_tab(k == "tab", window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if k == "escape" && this.settings_typing(window, cx) {
+                    this.leave_settings_box(window, cx);
                     cx.stop_propagation();
                     return;
                 }

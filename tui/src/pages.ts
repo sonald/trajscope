@@ -374,8 +374,11 @@ function hints(vm: Json): string {
       const k = vm.page?.keys ?? {}
       return `${k.down ?? "j"}/${k.up ?? "k"} 上下   ${k.open ?? "Enter"} 在对话里看这一步   ${k.swap ?? "x"} 换一条来比   ${k.back ?? "Esc"} 回这道题`
     }
-    case "settings":
-      return "j/k 移动 · Enter 改 · Esc 回主页"
+    case "settings": {
+      const k = vm.page?.keys ?? {}
+      if (vm.page?.edit) return `打字只是打字   ${k.save ?? "Enter"} 存下   ${k.cancel ?? "Esc"} 不改了`
+      return `${k.sections ?? "1–5"} 跳到一节   ${k.down ?? "j"}/${k.up ?? "k"} 上下   ${k.toggle ?? "Enter"} 改这一项   ${k.space ?? "Space"} 开关   ${k.add ?? "a"} 添加目录   ${k.remove ?? "Delete"} 移除   ${k.rebuild ?? "Ctrl+R"} 重建索引   ${k.help ?? "?"} 全部快捷键   ${k.back ?? "Esc"} 回去`
+    }
     case "judges": {
       const p = vm.page
       if (p?.stage === "confirm") return "Enter 发送 · Esc 取消"
@@ -451,35 +454,137 @@ function wrap(s: string, width: number): string[] {
   return out
 }
 
-/** 设置: the model, and when to show the send box. The key is not typed here. */
+/** 设置 (design/v4 b3-settings): one page; 模型 on the left (and this month's spend), 来源,
+ *  发送 and 外观 on the right, 快捷键 under 模型. In a narrow terminal one column. The key is not
+ *  typed here (desktop, or `tscope llm key`). */
 function settings(frame: Frame, r: Rect, vm: Json, st: Styles) {
-  let y = r.y
-  title(frame, r, y++, "设置", st)
-  const m = vm.page?.model
-  if (!m) {
-    put(frame, r.x, y + 1, "找不到配置目录（TSCOPE_CONFIG_DIR）", r.columns, st.muted)
-    return
+  // In a narrow terminal the one column can be taller than the screen: drawn once to find
+  // where the cursor's row lands, then again moved up so that row shows.
+  let off = 0
+  let dry = true
+  let curY = 0
+  const pt = (x: number, y: number, s: string, width: number, style: any) => {
+    const yy = y - off
+    if (dry || yy < r.y || yy >= r.y + r.rows) return
+    put(frame, x, yy, s, width, style)
   }
-  y++
-  put(frame, r.x, y++, "模型  用你自己的 API key。没打开 LLM 功能时，什么都不会发出去。", r.columns, st.muted)
-  y++
-  const values = [
-    m.enabled ? "开" : "关",
-    m.kind === "anthropic" ? "Anthropic" : "OpenAI 兼容",
-    m.model || "（没填）",
-    m.confirm_first ? "开 · 第一次在一个项目里用时，先给我看发什么、多少钱" : "关",
-  ]
-  vm.page.rows.forEach((name: string, i: number) => {
-    const on = i === vm.cursor
-    put(frame, r.x, y++, `${on ? "›" : " "} ${name}${" ".repeat(Math.max(2, 18 - widthOf(name)))}${values[i]}`, r.columns, on ? st.sel : undefined)
-  })
-  y++
-  put(frame, r.x, y++, `  地址              ${m.base_url}`, r.columns, st.muted)
-  const key = m.key_set || m.key.startsWith("用环境") ? m.key : `${m.key}（在桌面版的设置里填，或 tscope llm key）`
-  put(frame, r.x, y++, `  API key           ${key}`, r.columns, m.ready || !m.enabled ? st.muted : st.bad)
-  if (m.confirmed) put(frame, r.x, y++, `  ${m.confirmed} 个项目勾了“以后不用再问”`, r.columns, st.muted)
-  y++
-  put(frame, r.x, y, m.ready ? "阅读器里按 a 问这条会话，s 让模型写回合摘要。" : "打开并给了 key 之后，阅读器里才有问这条会话。", r.columns, st.muted)
+  const pt2 = (x: number, y: number, s: string, style: any): number => {
+    const w = widthOf(s ?? "")
+    pt(x, y, s, w, style)
+    return x + w
+  }
+  const two = r.columns >= 160
+  const draw = () => {
+    const p = vm.page
+    if (!p) return
+    const rows: string[] = p.rows.map((x: Json) => x.id)
+    const cur = rows[vm.cursor] ?? ""
+    const edit = p.edit
+    const gap = 6
+    const lw = two ? Math.round((r.columns - gap) * 0.54) : r.columns
+    const L: Rect = { ...r, columns: lw }
+    const R: Rect = two ? { ...r, x: r.x + lw + gap, columns: r.columns - lw - gap } : r
+    const section = (c: Rect, y: number, n: number) => {
+      const s = p.sections[n - 1]
+      const x = pt2(c.x, y, s.title, st.bold)
+      pt(x + 2, y, s.sub, c.columns - (x - c.x) - 6, st.muted)
+      pt(c.x + c.columns - 1, y, String(n), 1, st.faint)
+    }
+    // A row: the band and ▌ when the cursor is on it; its label in a column of 14.
+    const row = (c: Rect, y: number, id: string, label: string, value: string, right: string, valueStyle: any) => {
+      const on = id === cur
+      if (on) curY = y
+      if (on) pt(c.x, y, "▌" + " ".repeat(c.columns - 1), c.columns, st.sel)
+      const sty = on ? st.sel : undefined
+      pt(c.x + 2, y, label, 14, sty)
+      const rw = widthOf(right)
+      pt(c.x + 17, y, value, c.columns - 19 - (rw ? rw + 2 : 0), on ? st.sel : (valueStyle ?? sty))
+      if (rw) pt(c.x + c.columns - rw, y, right, rw, on ? st.sel : st.faint)
+    }
+    const typed = (field: string, shown: string) => (edit?.field === field ? `${edit.text}▏` : shown)
+
+    // ---- left: 模型, the month, 快捷键
+    let y = r.y
+    const t = pt2(L.x, y, "设置", st.bold)
+    pt(t + 2, y, "改了马上生效", 20, st.muted)
+    y += 2
+    section(L, y++, 2)
+    const m = p.model
+    if (!m) {
+      pt(L.x, ++y, "找不到配置目录（TSCOPE_CONFIG_DIR），设置存不下来。", L.columns, st.muted)
+      y += 2
+    } else {
+      y++
+      row(L, y++, "on", "模型功能", m.enabled ? "[x] 打开" : "[ ] 关", "问这条会话、回合摘要、判定列、用一句话问", undefined)
+      y++
+      row(L, y++, "service", "服务", m.kind === "anthropic" ? "[Anthropic]  OpenAI 兼容" : " Anthropic  [OpenAI 兼容]", "", undefined)
+      y++
+      row(L, y++, "url", "地址", typed("url", m.base_url), edit?.field === "url" ? `${p.keys.save} 存下 · ${p.keys.cancel} 不改了` : "", undefined)
+      y++
+      const key = m.key_set || String(m.key).startsWith("用环境") ? `${m.key}，这里不显示` : "还没有（在桌面版的设置里填，或 tscope llm key）"
+      row(L, y++, "key", "API key", key, "", m.ready || !m.enabled ? st.muted : st.bad)
+      y++
+      const anth = m.kind === "anthropic"
+      row(L, y++, "model", "默认模型", typed("model", `${m.model || "（没填）"}${anth ? " ▾" : ""}`), anth ? `${p.keys.toggle} 换一个` : "每次发送前还能换", undefined)
+      y++
+      const test = p.test ? (p.test.bad ? p.test.text : `✓ ${p.test.text}`) : "还没试过"
+      row(L, y++, "test", "测试连接", test, `在这一行按 ${p.keys.toggle} 再试`, p.test?.bad ? st.bad : p.test ? undefined : st.faint)
+      y += 2
+      // 这个月花在模型上
+      const sp = p.spend
+      const x = pt2(L.x + 2, y, "这个月花在模型上  ", st.muted)
+      const x2 = pt2(x, y, sp.usd_text, st.bold)
+      pt(x2 + 2, y, sp.tokens_text, 20, st.muted)
+      y++
+      const most = Math.max(0, ...sp.lines.map((l: Json) => l.usd))
+      for (const l of sp.lines) {
+        pt(L.x + 4, y, l.name, 12, undefined)
+        // No bar for a feature not used this month.
+        const w = l.count === 0 ? 0 : most > 0 ? Math.max(1, Math.round((l.usd / most) * 24)) : 1
+        pt(L.x + 17, y, "▆".repeat(w), w, st.faint)
+        pt(L.x + 17 + (w ? w + 2 : 0), y, l.text, L.columns - 21 - w, st.muted)
+        y++
+      }
+    }
+    y += 1
+    section(L, y++, 5)
+    row(L, y++, "keys", "", "帮助（?）里是全部快捷键；改键写在配置目录的 keys.json 里", "", st.muted)
+
+    // ---- right: 来源, 发送, 外观 (under the left in a narrow terminal)
+    y = two ? r.y : y + 2
+    section(R, y++, 1)
+    p.sources.forEach((s: Json, i: number) => {
+      row(R, y, `source:${i}`, s.name, s.path, s.count, undefined)
+      y++
+    })
+    if (edit?.field === "add") pt(R.x + 2, y++, `添加目录：${edit.text}▏  ${p.keys.save} 添加 · ${p.keys.cancel} 不加了`, R.columns - 2, st.sel)
+    pt(R.x + 2, y++, `+ 添加目录 ${p.keys.add}   移除 ${p.keys.remove}   重建索引 ${p.keys.rebuild}`, R.columns - 2, st.muted)
+    y++
+    section(R, y++, 3)
+    if (m) {
+      y++
+      row(R, y++, "confirm", "先给我看", m.confirm_first ? "[x] 开" : "[ ] 关", "", undefined)
+      for (const l of wrap("第一次在一个项目里用模型功能时，先列出要发的内容、多少 token、多少钱，确认了才发。", R.columns - 2)) pt(R.x + 2, y++, l, R.columns - 2, st.muted)
+      p.places.forEach((l: Json, i: number) => {
+        row(R, y, `place:${i}`, l.name, "", `${l.when}  恢复`, undefined)
+        y++
+      })
+    }
+    y++
+    section(R, y++, 4)
+    y++
+    const swatch = (c: Json) => (c.on ? `[x] ${c.label}` : `[ ] ${c.label}`)
+    row(R, y++, "colors", "颜色", p.look.choices.map(swatch).join("  "), "", undefined)
+    y++
+    row(R, y++, "font", "字号", typed("font", `${p.look.font_size}（桌面版）`), p.look.font_note, undefined)
+    y++
+    pt(R.x + 2, y, "终端版", 14, undefined)
+    pt(R.x + 17, y, p.look.terminal, R.columns - 17, st.muted)
+  }
+  draw()
+  if (!two && curY - r.y > r.rows - 3) off = curY - r.y - (r.rows - 3)
+  dry = false
+  draw()
 }
 
 /** 判定列 (design/v4 B3): the columns on the left; on the right the open one's question, its

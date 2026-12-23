@@ -113,6 +113,12 @@ fn asking_in_the_window(cx: &mut TestAppContext) {
     // The key is in nothing kept on disk.
     let cache = std::fs::read_to_string(data.join("llm-cache.ndjson")).unwrap();
     assert!(!cache.contains("test-key"));
+    // v4 6a: each send written down for 设置's month (问这条会话, 回合摘要), and when the
+    // project was said not to be asked again.
+    let spent = std::fs::read_to_string(tscope_service::spend::path(&data)).unwrap();
+    assert_eq!(spent.lines().count(), 2, "{spent}");
+    assert!(!spent.contains("test-key"));
+    assert_eq!(Settings::load(&config).unwrap().confirmed_at.len(), 1);
 }
 
 /// Settings there but turned off: no model features in the window, and a and s are not the

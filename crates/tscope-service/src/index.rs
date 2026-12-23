@@ -358,6 +358,15 @@ pub fn index_scan(store: &mut Store, scan: &Scan, progress: &mut dyn FnMut(usize
     Ok(r)
 }
 
+/// Take a folder's sessions out of the index (设置 › 来源 › 移除); the files are not touched.
+/// How many files were dropped.
+pub fn forget_source(data: &Path, source: &Source) -> Result<usize> {
+    let mut store = open_store(data)?;
+    let n = forget_missing(&mut store, source.tag(), &source.root, &[])?;
+    store.fts_commit()?;
+    Ok(n)
+}
+
 /// Drop files of one source under `root` that are no longer there.
 fn forget_missing(store: &mut Store, source: &str, root: &Path, files: &[PathBuf]) -> Result<usize> {
     let keep: HashSet<&PathBuf> = files.iter().collect();
@@ -474,6 +483,17 @@ impl Job {
         }
     }
 
+    /// Stop reading a folder (移除): only once the job has finished. True when it was dropped.
+    pub fn remove(&mut self, root: &Path) -> bool {
+        let Ok(mut s) = self.state.lock() else { return false };
+        if !s.finished {
+            return false;
+        }
+        let before = s.sources.len();
+        s.sources.retain(|x| x.source.root != root);
+        s.sources.len() != before
+    }
+
     /// Index every source again, if the job has finished (sessions started since, files that
     /// grew). Returns whether it started.
     pub fn again(&mut self) -> bool {
@@ -510,6 +530,23 @@ impl Job {
 }
 
 impl SourceState {
+    /// `source` as listed now (设置 › 来源 in the terminal app, which does not index): its
+    /// folder walked, nothing read.
+    pub fn scanned_now(source: Source) -> Self {
+        let sc = scan(&source);
+        SourceState {
+            scanned: true,
+            exists: sc.exists,
+            sessions: sc.sessions,
+            bytes: sc.bytes,
+            months: sc.months,
+            total: sc.files.len(),
+            done: sc.files.len(),
+            finished: true,
+            ..SourceState::new(source)
+        }
+    }
+
     fn new(source: Source) -> Self {
         SourceState {
             source,

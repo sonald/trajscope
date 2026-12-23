@@ -59,7 +59,12 @@ fn themed(installed: &[String]) -> (Theme, Option<bool>) {
     if let Some(m) = missing {
         eprintln!("{m}");
     }
-    Theme::load(installed).with_chosen(t.as_ref())
+    let (mut theme, dark) = Theme::load(installed).with_chosen(t.as_ref());
+    // 设置 › 外观 › 字号.
+    if let Some(n) = tscope_service::theme::font_size(config.as_deref()) {
+        theme.body = n as f32;
+    }
+    (theme, dark)
 }
 
 /// No file given: the app shell.

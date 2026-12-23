@@ -329,6 +329,7 @@ fn shell_state(s: &Shell) -> Value {
         }
         tscope_service::shell::Screen::Settings => {
             v["cursor"] = json!(s.cursor);
+            v["row"] = json!(s.settings_page().row(s.cursor));
             v["settings"] = settings_state(&s.llm.as_ref().unwrap().config);
         }
         tscope_service::shell::Screen::Judges => {
@@ -394,6 +395,7 @@ fn gpui_state(app: &Entity<AppView>, cx: &mut VisualTestContext) -> Value {
         }
         Screen::Settings => {
             out["cursor"] = json!(cursor);
+            out["row"] = json!(app.read_with(cx, |v, _| v.settings_data().row(cursor).to_string()));
             out["settings"] = settings_state(&root().join("target/parity/data/config"));
         }
         // 05 M5-7: the whole page (both draw the service's view model).
@@ -540,6 +542,7 @@ fn the_desktop_app_and_the_core_agree(cx: &mut TestAppContext) {
         // The core.
         no_place();
         let mut sh = Shell::new(&dir.join("index"), 0);
+        sh.home_dir = Some(dir.join("home"));
         sh.keymap = tscope_service::keymap::Keymap::load(Some(&dir.join("config"))).0;
         sh.filter = tscope_service::filter::Filter::everything();
         sh.export_dir = Some(exports.clone());

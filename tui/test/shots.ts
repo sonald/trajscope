@@ -39,7 +39,8 @@ if (file !== "-") {
 
 // SHOT_CONFIG=DIR: a config folder (an llm.toml pointing at a stand-in service on this machine).
 const config = process.env.SHOT_CONFIG ? ["--config", process.env.SHOT_CONFIG] : []
-const core = new Rpc(bin, ["--data", index, "--utc-offset", "+08:00", ...config])
+// SHOT_HOME=DIR: where the 来源 in 设置 are looked for; never your own home.
+const core = new Rpc(bin, ["--data", index, "--utc-offset", "+08:00", ...config, "--home", process.env.SHOT_HOME ?? join(dir, "home")])
 let t: ReturnType<typeof createTestApp>
 const draw = () => {
   t?.frame.redraw()
