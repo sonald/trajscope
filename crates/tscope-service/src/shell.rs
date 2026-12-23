@@ -52,6 +52,8 @@ pub struct Shell {
     pub notice: Option<String>,
     // 主页
     pub home: HomeVm,
+    /// The 接着看 card's strip (read once per place).
+    resume_strip: Option<crate::home::ResumeStrip>,
     pub cursor: usize,
     /// The cursor shows once a key has moved it; the first j/k only shows it where it is.
     pub keyed: bool,
@@ -143,7 +145,7 @@ impl LlmEnv {
 }
 
 fn ms_now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+    crate::home::now_ms()
 }
 
 impl Shell {
@@ -163,6 +165,7 @@ impl Shell {
             home: HomeVm::default(),
             cursor: 0,
             keyed: false,
+            resume_strip: None,
             every: Vec::new(),
             filter: Filter::default(),
             all: Vec::new(),
@@ -222,9 +225,41 @@ impl Shell {
 
     pub fn enter_home(&mut self) {
         self.screen = Screen::Home;
-        self.home = crate::home::home(&self.data, self.now(), 8, self.tz_offset_min).unwrap_or_default();
+        self.home =
+            crate::home::home(&self.data, self.now(), crate::home::HOME_ROWS, self.tz_offset_min).unwrap_or_default();
         self.datasets = crate::datasets::listed(&self.data);
         self.cursor = self.cursor.min(self.home.recent.len().saturating_sub(1));
+        match &self.home.resume {
+            Some((p, _)) => {
+                let kept = self.resume_strip.as_ref().is_some_and(|r| {
+                    r.path == p.path && r.turn == p.turn && r.at == p.seq.and_then(|s| r.strip.time_of(s))
+                });
+                if !kept {
+                    self.resume_strip = crate::home::resume_strip(p, self.tz_offset_min);
+                }
+            }
+            None => self.resume_strip = None,
+        }
+    }
+
+    /// 接着看: the session where you left it.
+    pub fn resume(&mut self) {
+        let Some((p, _)) = self.home.resume.clone() else { return };
+        self.open(Path::new(&p.path));
+        if let Some(r) = &mut self.reader {
+            r.go_to_place(p.turn, p.step);
+        }
+    }
+
+    /// Keep where the reader is for 接着看 (inside a subagent nothing is kept: the place is
+    /// the session's that opened it).
+    fn save_place(&self) {
+        let Some(r) = &self.reader else { return };
+        if r.depth() > 0 || r.card().is_some() {
+            return;
+        }
+        let p = r.here(&r.traj.path, &r.model.title, self.now());
+        let _ = crate::home::save_place(&self.data, &p);
     }
 
     pub fn enter_sessions(&mut self) {
@@ -490,6 +525,7 @@ impl Shell {
     }
 
     fn back_from_reader(&mut self) {
+        self.save_place();
         self.reader = None;
         match self.back_to {
             Screen::Home | Screen::Reader => self.enter_home(),
@@ -959,6 +995,12 @@ impl Shell {
             self.open_hub();
             return true;
         }
+        // 主页: 打开 HuggingFace 数据集 (on the 数据集 page, as from there).
+        if self.screen == Screen::Home && k == "o" {
+            self.enter_datasets();
+            self.open_hub();
+            return true;
+        }
         if let Some(a) = &mut self.tql_ask {
             match a.key(k) {
                 crate::tql_ask::KeyOut::Close => self.tql_ask = None,
@@ -1078,6 +1120,15 @@ impl Shell {
         match (self.screen, k) {
             (Screen::Home, "/") => {
                 self.enter_sessions();
+                true
+            }
+            // Enter is 接着看 until j puts the cursor in the list.
+            (Screen::Home, "enter") if !self.keyed && self.home.resume.is_some() => {
+                self.resume();
+                true
+            }
+            (Screen::Home, "escape") if self.keyed => {
+                self.keyed = false;
                 true
             }
             (Screen::Settings, "enter" | "space" | " ") => {
@@ -1256,12 +1307,39 @@ impl Shell {
     /// window of them with [`Shell::rows`].
     pub fn vm(&self) -> Value {
         let page = match self.screen {
-            Screen::Home => json!({
-                "resume": self.home.resume.as_ref().map(|(p, t)| json!({"path": p.path, "title": p.title, "place": t})),
-                "recent": self.home.recent.iter().map(|r| json!({"path": r.path, "title": r.title, "sub": r.sub, "when": r.when, "live": r.live, "errors": r.errors > 0})).collect::<Vec<_>>(),
-                "week": crate::home::week_text(&self.home.week),
-                "datasets": self.datasets.iter().map(|d| json!({"name": d.name, "trajectories": d.trajectories})).collect::<Vec<_>>(),
-            }),
+            Screen::Home => {
+                let w = &self.home.week;
+                let km = &self.keymap;
+                json!({
+                    "resume": self.home.resume.as_ref().map(|(p, line)| json!({
+                        "path": p.path, "title": p.title, "place": line, "meta": self.home.resume_meta, "turn": p.turn,
+                    })),
+                    "recent": self.home.recent.iter().map(|r| json!({
+                        "path": r.path, "title": r.title, "sub": r.sub, "when": r.when, "live": r.live, "errors": r.errors > 0,
+                        "day": r.day, "clock": r.clock, "meta": r.meta, "fails": r.track.failed(), "active": r.active,
+                        "money": r.money, "has_cost": r.has_cost, "corrected": r.corrected,
+                        "track": crate::track::json(&r.track), "long": r.track.ms > crate::home::TRACK_FULL,
+                    })).collect::<Vec<_>>(),
+                    "week": {
+                        "text": crate::home::week_text(w), "range": w.range, "sessions": w.sessions,
+                        "work": crate::reader::duration_text(w.work_ms()), "cost": crate::home::money_text(w.cost_usd),
+                        "without_cost": w.without_cost,
+                        "days": w.days.iter().map(|(l, ms)| json!({"label": l, "ms": ms})).collect::<Vec<_>>(),
+                        "split": [
+                            {"name": "模型在想", "kind": "model", "ms": w.model_ms, "text": crate::reader::duration_text(w.model_ms)},
+                            {"name": "跑工具", "kind": "tool", "ms": w.tool_ms, "text": crate::reader::duration_text(w.tool_ms)},
+                            {"name": "你离开", "kind": "away", "ms": w.away_ms, "text": crate::reader::duration_text(w.away_ms)},
+                        ],
+                    },
+                    "datasets": self.home.datasets.iter().map(|d| json!({"name": d.name, "tasks": d.tasks, "passed": d.passed})).collect::<Vec<_>>(),
+                    "keys": {
+                        "resume": km.hint("home.resume"), "list": km.hint("list.down"), "all": km.hint("global.sessions"),
+                        "stats": km.hint("global.stats"), "hub": km.hint("home.open_hub"), "search": km.hint("home.search"),
+                        "move": km.hints(&[("list.down/list.up", "")]).first().map(|h| h.0.clone()).unwrap_or_default(),
+                        "help": km.hint("reader.help"),
+                    },
+                })
+            }
             Screen::Sessions => json!({
                 "query": self.query,
                 "filter": {"project": self.filter.project, "days": self.filter.days, "harness": self.filter.harness, "outcome": self.filter.outcome.text()},
@@ -1395,6 +1473,19 @@ impl Shell {
     /// The reader's session strip in `columns` cells (design/v4 §v4.1, a terminal's track):
     /// the cells, the turn on screen, where a replay is.
     pub fn strip(&self, columns: usize) -> Value {
+        if self.screen == Screen::Home {
+            // 接着看: the session's strip, a tick where you stopped.
+            let Some(rs) = &self.resume_strip else { return Value::Null };
+            if rs.strip.turns.is_empty() {
+                return Value::Null;
+            }
+            let l = rs.strip.layout_in(columns.clamp(10, 2000) as f64, self.tz_offset_min, &crate::strip::CELLS);
+            let cell = |t| (l.x(t).floor() as usize).min(columns.saturating_sub(1));
+            return json!({
+                "cells": l.cells(), "playhead": null, "marks": rs.at.map(cell).into_iter().collect::<Vec<_>>(),
+                "mark_label": "停在这里", "changes": false, "on": rs.turn, "dim": true, "frame": null, "timed": rs.strip.timed,
+            });
+        }
         let Some(r) = &self.reader else { return Value::Null };
         // The session you opened, also inside a subagent (its call's stretch framed).
         let strip = r.top_strip();

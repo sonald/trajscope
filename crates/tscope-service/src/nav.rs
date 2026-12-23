@@ -777,6 +777,20 @@ impl ReaderNav {
         (turn, step)
     }
 
+    /// Where you are, to keep for 接着看 (the home page's card): the place, the step in a few
+    /// words, the event it is at, and `now`.
+    pub fn here(&self, path: &str, title: &str, now: i64) -> crate::home::Place {
+        let (turn, step) = self.place();
+        let s = step.and(self.selected_step());
+        let what = s.map(|s| {
+            let w = s.detail.as_deref().and_then(|d| d.lines().next()).unwrap_or(&s.title);
+            let w: String = if w.chars().count() > 40 { w.chars().take(39).chain(['…']).collect() } else { w.into() };
+            if s.status == crate::reader::StepStatus::Failed { format!("{w} 失败的那一步") } else { w }
+        });
+        let seq = s.map(|s| s.seq).or_else(|| self.current().and_then(|t| t.prompt_seq));
+        crate::home::Place { path: path.into(), title: title.into(), turn, step, what, seq, at: Some(now) }
+    }
+
     /// Go back to a place from [`ReaderNav::place`] (as far as the session still has it).
     pub fn go_to_place(&mut self, turn: usize, step: Option<usize>) {
         if let Some(pos) = self.model.turns.iter().position(|t| t.index == turn) {

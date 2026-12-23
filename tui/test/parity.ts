@@ -81,8 +81,9 @@ function state(vm: any, rows: any[]): any {
 
 let failed = 0
 for (const script of scripts) {
-  // Labels are written to the index folder: each run starts without any.
-  for (const f of ["labels.db", "labels.db-wal", "labels.db-shm", "labels.parquet", "llm-cache.ndjson"]) rmSync(join(index, f), { force: true })
+  // Labels are written to the index folder: each run starts without any. Nor 接着看: an earlier
+  // script's session would be off the home list.
+  for (const f of ["labels.db", "labels.db-wal", "labels.db-shm", "labels.parquet", "llm-cache.ndjson", "reading.json"]) rmSync(join(index, f), { force: true })
   // The model settings as the desktop side had them (written there): on for a script with
   // "llm", where nothing listens; a made-up key in the environment, so no keychain is opened.
   const config = join(root, "target", "parity", "data", "config")

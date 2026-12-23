@@ -184,7 +184,8 @@ fn the_home_page_takes_you_back_where_you_were(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape backspace");
     assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Home);
     let (place, text) = app.read_with(cx, |v, _| v.home.resume.clone()).unwrap();
-    assert_eq!((place.title.as_str(), text.as_str()), ("修复解析器的空行问题", "读到第 2 回合"));
+    assert_eq!(place.title.as_str(), "修复解析器的空行问题");
+    assert!(text.starts_with("停在第 2 回合 · ") && text.ends_with("看过"), "{text}");
 
     // 接着看: the same turn again.
     app.update_in(cx, |v, window, cx| v.resume(window, cx));

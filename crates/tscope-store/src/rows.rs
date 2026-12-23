@@ -163,6 +163,9 @@ table! {
         parent_traj_id: Option<u64> => UInt64Array,
         agent_id: Option<String> => StringArray,
         title: Option<String> => StringArray,
+        /// The first thing you asked (its first line, at most 60 characters): a list's title
+        /// when the harness wrote none (Codex).
+        first_prompt: Option<String> => StringArray,
         cwd: Option<String> => StringArray,
         git_branch: Option<String> => StringArray,
         model: Option<String> => StringArray,
@@ -406,6 +409,17 @@ pub fn traj_row(doc: &Doc) -> TrajRow {
         parent_traj_id: doc.parent_native_id.as_deref().map(|p| traj_id(harness, p)),
         agent_id: doc.agent_id.clone(),
         title: t.title.clone(),
+        first_prompt: t.events.iter().find_map(|e| match &e.kind {
+            EventKind::Prompt { origin: TurnOrigin::Human, text } => {
+                let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+                Some(if line.chars().count() > 60 {
+                    line.chars().take(59).chain(['…']).collect()
+                } else {
+                    line.to_string()
+                })
+            }
+            _ => None,
+        }),
         cwd: t.cwd.clone(),
         git_branch: t.git_branch.clone(),
         model: t.model.clone(),
@@ -491,6 +505,7 @@ pub fn merge_traj(old: &TrajRow, d: &TrajRow) -> TrajRow {
         lines: old.lines + d.lines,
         broken: old.broken + d.broken,
         thinking_without_text: old.thinking_without_text + d.thinking_without_text,
+        first_prompt: old.first_prompt.clone().or_else(|| d.first_prompt.clone()),
         // Titles, times, model and cost: the next part was read on from the first part's,
         // so its values are the newer.
         ..d.clone()

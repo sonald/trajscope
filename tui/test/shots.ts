@@ -16,23 +16,26 @@ const [columns, rows] = size.split("x").map(Number)
 const root = join(import.meta.dirname, "..", "..")
 const bin = join(root, "target", "debug", "tscope")
 const dir = mkdtempSync(join(tmpdir(), "tscope-shots-"))
-const projects = join(dir, "home", ".claude", "projects", "-work-shop-api")
-mkdirSync(projects, { recursive: true })
-copyFileSync(file, join(projects, basename(file)))
-// The session's subagents (strip/subagents/…) go along with it.
-const subs = file.replace(/\.jsonl$/, "")
-if (existsSync(subs)) cpSync(subs, join(projects, basename(subs)), { recursive: true })
-// The copy keeps the file's own time, so a finished session opens as one; SHOT_LIVE=1 makes it
-// one being written (the app then follows its latest turn).
-if (!process.env.SHOT_LIVE) {
-  const { atime, mtime } = statSync(file)
-  utimesSync(join(projects, basename(file)), atime, mtime)
-}
-// SHOT_DATA=DIR: start from a copy of a data directory (datasets, tasks) made with synthetic data.
+// FILE "-": no session of its own, the SHOT_DATA index as it is (the 主页 over a synthetic week).
 const index = join(dir, "index")
 if (process.env.SHOT_DATA) cpSync(process.env.SHOT_DATA, index, { recursive: true })
-const none = join(dir, "none")
-execFileSync(bin, ["index", "--claude", join(dir, "home", ".claude", "projects"), "--codex", none, "--pi", none, "--data", index])
+if (file !== "-") {
+  const projects = join(dir, "home", ".claude", "projects", "-work-shop-api")
+  mkdirSync(projects, { recursive: true })
+  copyFileSync(file, join(projects, basename(file)))
+  // The session's subagents (strip/subagents/…) go along with it.
+  const subs = file.replace(/\.jsonl$/, "")
+  if (existsSync(subs)) cpSync(subs, join(projects, basename(subs)), { recursive: true })
+  // The copy keeps the file's own time, so a finished session opens as one; SHOT_LIVE=1 makes it
+  // one being written (the app then follows its latest turn).
+  if (!process.env.SHOT_LIVE) {
+    const { atime, mtime } = statSync(file)
+    utimesSync(join(projects, basename(file)), atime, mtime)
+  }
+  // SHOT_DATA=DIR: start from a copy of a data directory (datasets, tasks) made with synthetic data.
+  const none = join(dir, "none")
+  execFileSync(bin, ["index", "--claude", join(dir, "home", ".claude", "projects"), "--codex", none, "--pi", none, "--data", index])
+}
 
 // SHOT_CONFIG=DIR: a config folder (an llm.toml pointing at a stand-in service on this machine).
 const config = process.env.SHOT_CONFIG ? ["--config", process.env.SHOT_CONFIG] : []

@@ -36,6 +36,14 @@ interface Styles {
   panelBold: any
   /** The palette's colours, when the app knows them (for marks drawn on the selection). */
   pal?: Json
+  /** Solid cells (bars): the background in a strip colour. */
+  fill: Record<string, any>
+}
+
+/** Solid cells in the strip's colours and ink, from a palette. */
+function fills(frame: Frame, c: Json) {
+  const bg = (b: string) => frame.styles.style({ bg: b as `#${string}` })
+  return { model: bg(c.model), tool: bg(c.tool), track: bg(c.line2), ink: bg(c.ink) }
 }
 
 /** What text with no style of its own is drawn in, this frame. */
@@ -151,6 +159,7 @@ function styles(frame: Frame, ui: Ui): Styles {
       panelMuted: frame.styles.style({ fg: c.muted, bg: c.code }),
       panelBold: frame.styles.style({ fg: c.ink, bg: c.code, bold: true }),
       pal: c,
+      fill: fills(frame, c),
     }
   }
   const own: Styles = {
@@ -168,6 +177,12 @@ function styles(frame: Frame, ui: Ui): Styles {
     panelBad: frame.styles.style({ fg: 1 }),
     panelMuted: frame.theme.muted,
     panelBold: frame.styles.style({ bold: true }),
+    fill: {
+      model: frame.styles.style({ bg: 4 }),
+      tool: frame.styles.style({ bg: 6 }),
+      track: frame.styles.style({ bg: 8 }),
+      ink: frame.styles.style({ inverse: true }),
+    },
   }
   const bg = frame.background
   base = undefined
@@ -194,6 +209,7 @@ function styles(frame: Frame, ui: Ui): Styles {
     panelMuted: ink && reads(c.muted, c.code) ? frame.styles.style({ fg: c.muted, bg: c.code }) : own.muted,
     panelBold: ink ? frame.styles.style({ fg: c.ink, bg: c.code, bold: true }) : own.bold,
     pal: selOk ? c : undefined,
+    fill: ink ? fills(frame, c) : own.fill,
   }
 }
 
@@ -235,15 +251,23 @@ export function draw(frame: Frame, ui: Ui) {
     let x = top.x + 20
     for (const [id, name, key] of (vm.nav ?? SCREENS) as [string, string, string][]) {
       const on = vm.screen === id || (id === "datasets" && (vm.screen === "tasks" || vm.screen === "group" || vm.screen === "compare"))
-      const label = `${name} ${key}`
-      put(frame, x, top.y, label, widthOf(label), on ? st.bold : st.muted)
-      x += widthOf(label) + 3
+      // The page you are on: on the selection's colour.
+      const label = ` ${name} `
+      put(frame, x, top.y, label, widthOf(label), on ? st.selBold : st.muted)
+      x += widthOf(label)
+      put(frame, x, top.y, key, widthOf(key), st.muted)
+      x += widthOf(key) + 3
+    }
+    if (vm.screen === "home") {
+      const k = vm.page?.keys?.search ?? "/"
+      const s = `${k} 搜索全部会话`
+      if (x + widthOf(s) + 2 < top.columns) put(frame, top.x + top.columns - widthOf(s) - 2, top.y, s, widthOf(s), st.muted)
     }
   }
   const inner: Rect = { x: body.x + 2, y: body.y + 1, columns: body.columns - 4, rows: body.rows - 1 }
   switch (vm.screen) {
     case "home":
-      home(frame, inner, vm, st)
+      home(frame, inner, vm, st, ui)
       break
     case "sessions":
       sessions(frame, inner, vm, st)
@@ -298,8 +322,12 @@ function hints(vm: Json): string {
   if (vm.hub_open) return vm.hub_open.help
   const ask = vm.ask_tql ? " · a 用一句话问" : ""
   switch (vm.screen) {
-    case "home":
-      return "j/k 移动 · Enter 打开 · / 搜索全部会话 · Ctrl+C 退出"
+    case "home": {
+      const k = vm.page?.keys ?? {}
+      if (vm.keyed) return `${k.move ?? "j/k"} 移动   ${k.resume ?? "Enter"} 打开   Esc 回到接着看   ${k.search ?? "/"} 搜索   ${k.all ?? "s"} 全部会话   ${k.stats ?? "t"} 统计   ${k.hub ?? "o"} 打开数据集`
+      const first = vm.page?.resume ? `${k.resume ?? "Enter"} 继续接着看   ${k.move ?? "j/k"} 到列表里选` : `${k.move ?? "j/k"} 选一条   ${k.resume ?? "Enter"} 打开`
+      return `${first}   ${k.search ?? "/"} 搜索   ${k.all ?? "s"} 全部会话   ${k.stats ?? "t"} 统计   ${k.hub ?? "o"} 打开数据集`
+    }
     case "sessions":
       return "打字就搜 · ↑/↓ 移动 · Enter 打开 · Ctrl+E 导出 · Esc 清空或回主页"
     case "datasets":
@@ -641,31 +669,217 @@ function title(frame: Frame, r: Rect, y: number, s: string, st: Styles) {
   put(frame, r.x, y, s, r.columns, st.bold)
 }
 
-function home(frame: Frame, r: Rect, vm: Json, st: Styles) {
+/** 主页's left column at a width: the rest is 这一周 (none in a narrow terminal). */
+export function homeLeft(columns: number): number {
+  return columns >= 150 ? Math.round(columns * 0.66) : columns
+}
+
+/** A small strip in cells (design/v4 B2): per turn the model's share ▆ then the tools' (▚ a
+ *  subagent's), a red ▆ where a check failed, a cell between turns (· after you were away).
+ *  `width` cells for the working time; returns the column after it. */
+function cells(frame: Frame, y: number, x: number, t: Json, width: number, live: boolean, st: Styles): number {
+  const turns: number[][] = t.turns ?? []
+  const total = Math.max(1, t.ms ?? 0)
+  const fails: number[] = t.fails ?? []
+  if (!turns.length || width < 1) return x
+  if (turns.length * 2 > width) {
+    // Too many turns: one run, the model's share first, red cells kept.
+    const model = turns.reduce((a, u) => a + u[2], 0)
+    const tool = turns.reduce((a, u) => a + u[3], 0)
+    const m = Math.max(1, Math.round((width * model) / Math.max(1, model + tool)))
+    text(frame, x, y, "▆".repeat(m), st.kind.model)
+    if (width > m) text(frame, x + m, y, "▆".repeat(width - m), st.kind.tool)
+    for (const f of fails) text(frame, x + Math.min(width - 1, Math.floor((f * width) / total)), y, "▆", st.kind.fail)
+  } else {
+    const gaps = turns.length - 1
+    const k = Math.max(width - gaps, turns.length) / total
+    let c = x
+    turns.forEach((u, i) => {
+      const [a, b, model, tool, sub, away] = u
+      if (i > 0) {
+        if (away) text(frame, c, y, "·", st.muted)
+        c++
+      }
+      const n = Math.max(1, Math.round((b - a) * k))
+      const m = n > 1 ? Math.max(1, Math.round((n * model) / Math.max(1, model + tool))) : 1
+      if (m > 0) text(frame, c, y, "▆".repeat(Math.min(m, n)), st.kind.model)
+      if (n > m) {
+        const subCells = Math.round(((n - m) * sub) / Math.max(1, tool))
+        text(frame, c + m, y, "▆".repeat(n - m - subCells), st.kind.tool)
+        if (subCells) text(frame, c + n - subCells, y, "▚".repeat(subCells), st.kind.subagent)
+      }
+      for (const f of fails) if (f >= a && f <= b) text(frame, c + Math.min(n - 1, Math.floor((f - a) * k)), y, "▆", st.kind.fail)
+      c += n
+    })
+    x = c
+    if (live) text(frame, x + 1, y, "●", st.kind.model)
+    return x
+  }
+  if (live) text(frame, x + width + 1, y, "●", st.kind.model)
+  return x + width
+}
+
+/** Bars from the bottom row `y`, `h` rows high, whole cells; the labels under them. */
+function dayBars(frame: Frame, y: number, x: number, days: Json[], h: number, bw: number, gap: number, st: Styles) {
+  const max = Math.max(1, ...days.map((d) => d.ms as number))
+  days.forEach((d: Json, i: number) => {
+    const today = i === days.length - 1
+    const n = Math.round(((d.ms as number) / max) * h)
+    const cx = x + i * (bw + gap)
+    for (let row = 0; row < n; row++) text(frame, cx, y - row, " ".repeat(bw), today ? st.fill.ink : st.fill.track)
+    put(frame, cx, y + 1, d.label, bw + gap - 1, today ? st.bold : st.muted)
+  })
+}
+
+function home(frame: Frame, r: Rect, vm: Json, st: Styles, ui?: Ui) {
   const p = vm.page
+  const keys = p.keys ?? {}
+  const W = homeLeft(r.columns)
+  const L: Rect = { x: r.x, y: r.y, columns: W, rows: r.rows }
   let y = r.y
   if (p.resume) {
-    put(frame, r.x, y++, "接着看", r.columns, st.muted)
-    line(frame, r, y++, p.resume.title, p.resume.place, st)
+    const go = `${keys.resume ?? "Enter"} 继续  ${keys.list ?? "j"} 到列表`
+    const c = put2(frame, L.x, y, "接着看", st.muted)
+    put(frame, c + 2, y, p.resume.place, L.columns - (c + 2 - L.x) - widthOf(go) - 2, st.muted)
+    put(frame, L.x + L.columns - widthOf(go), y, go, widthOf(go), st.base)
+    y++
+    const t = put2(frame, L.x, y, p.resume.title, st.bold, L.columns)
+    put(frame, t + 2, y, p.resume.meta, L.x + L.columns - t - 2, st.muted)
+    y += 2
+    const s = ui?.strip
+    if (s?.cells) {
+      strip(frame, { x: L.x, y, columns: L.columns, rows: 3 }, s, st)
+      // "停在这里" after the ▲ (which sits one to the right of a ✗ there).
+      const fails = new Set((s.cells?.fails ?? []) as number[])
+      for (const m of (s.marks ?? []) as number[]) {
+        const at = fails.has(m) ? m + 1 : m
+        if (s.mark_label) put(frame, L.x + at + 1, y + 2, s.mark_label, 10, st.muted)
+      }
+      y += 4
+    }
+    put(frame, L.x - 1, y, "─".repeat(L.columns + 1), L.columns + 1, st.kind.track)
     y++
   }
-  put(frame, r.x, y++, "最近的会话", r.columns, st.muted)
+  // 最近的会话 and what the colours mean.
+  let c = put2(frame, L.x, y, "最近的会话", st.bold)
+  c = put2(frame, c + 2, y, "长度是用时 ", st.muted)
+  for (const [k, name] of [["model", "模型"], ["tool", "工具"], ["fail", "没通过"]]) {
+    c = put2(frame, c + 1, y, "▆", st.kind[k])
+    c = put2(frame, c, y, name, st.muted)
+  }
+  const all = `${keys.all ?? "s"} 全部`
+  put(frame, L.x + L.columns - widthOf(all), y, all, widthOf(all), st.muted)
+  y += 2
+  const sw = Math.min(34, Math.max(10, Math.floor(L.columns * 0.25)))
+  const x1 = L.x + L.columns
   p.recent.forEach((row: Json, i: number) => {
-    if (y >= r.y + r.rows - 5) return
-    const on = i === vm.cursor
-    const mark = row.live ? "● " : "  "
-    line(frame, r, y, `${mark}${row.title}`, row.when, st, on ? st.sel : undefined, on ? st.sel : undefined)
-    if (row.errors) put(frame, r.x + r.columns - widthOf(row.when) - 3, y, "✗", 1, st.bad)
-    y++
-    put(frame, r.x + 2, y++, row.sub, r.columns - 2, st.muted)
+    if (y + 1 >= r.y + r.rows) return
+    const on = !!vm.keyed && i === vm.cursor
+    const bg = on ? st.sel : undefined
+    if (on) {
+      paint(frame, { x: L.x - 1, y, columns: L.columns + 1, rows: 2 }, st.sel)
+      text(frame, L.x - 1, y, "▌", st.selBold)
+      text(frame, L.x - 1, y + 1, "▌", st.selBold)
+    }
+    const when = row.day ? `${String(row.day).replace(/^\d+月/, "")} ${row.clock}` : row.clock
+    put(frame, L.x, y, when, 15, on ? st.sel : st.muted)
+    const tw = L.columns - 16 - sw - 30
+    const tx = L.x + 16
+    const end = put2(frame, tx, y, row.title, on ? st.selBold : st.base, tw - 1)
+    if (row.corrected && end + 2 < tx + tw - 6) put(frame, end + 2, y, "你纠正", 6, st.bad)
+    const meta = row.live ? `${row.meta}` : row.meta
+    const me = put2(frame, tx, y + 1, meta, on ? st.sel : st.muted, tw - 1)
+    if (row.live) put(frame, me, y + 1, " · 正在写入", tx + tw - me - 1, st.accent)
+    const len = Math.max(3, Math.round(Math.min(1, (row.track?.ms ?? 0) / (90 * 60_000)) * sw))
+    const e = cells(frame, y, tx + tw, row.track ?? {}, len, !!row.live, st)
+    if (row.long) put(frame, e + 1, y, "›", 1, st.muted)
+    if (row.fails) put(frame, x1 - 28, y, `✗${row.fails}`, 5, st.bad)
+    const d = row.active ?? ""
+    put(frame, x1 - 11 - widthOf(d), y, d, widthOf(d), on ? st.sel : st.muted)
+    const m = String(row.money ?? "").replace(/ ([MK]) token$/, "$1 tok")
+    put(frame, x1 - widthOf(m), y, m, widthOf(m), on ? st.sel : row.has_cost ? st.base : st.muted)
+    void bg
+    y += 3
   })
-  if (!p.recent.length) put(frame, r.x + 2, y++, "还没有会话", r.columns, st.muted)
-  y++
-  put(frame, r.x, y++, `这一周  ${p.week}`, r.columns, st.muted)
-  if (p.datasets.length) {
-    const ds = p.datasets.map((d: Json) => `${d.name}（${d.trajectories} 条）`).join("、")
-    put(frame, r.x, y++, `数据集  ${ds}`, r.columns, st.muted)
+  if (!p.recent.length) put(frame, L.x, y++, "还没有会话", L.columns, st.muted)
+  const wk = p.week
+  if (W === r.columns) {
+    // No room for 这一周 beside: one line under the list.
+    if (y < r.y + r.rows) put(frame, L.x, r.y + r.rows - 1, `这一周  ${wk.text}`, L.columns, st.muted)
+    return
   }
+  // 这一周, on the right.
+  const X = L.x + W + 3
+  const SW = r.x + r.columns - X
+  for (let yy = r.y; yy < r.y + r.rows; yy++) text(frame, L.x + W + 1, yy, "│", st.kind.track)
+  y = r.y
+  c = put2(frame, X, y, "这一周", st.bold)
+  put(frame, c + 2, y, `最近 7 天 · ${wk.range}`, SW - (c + 2 - X), st.muted)
+  const stats = `${keys.stats ?? "t"} 统计`
+  put(frame, X + SW - widthOf(stats), y, stats, widthOf(stats), st.muted)
+  y += 2
+  const colW = Math.floor(SW / 3)
+  ;[
+    [String(wk.sessions), "个会话"],
+    [wk.work, "在干活"],
+    [wk.cost, "花费"],
+  ].forEach(([v, label], i) => {
+    put(frame, X + i * colW, y, v, colW - 1, st.bold)
+    put(frame, X + i * colW, y + 1, label, colW - 1, st.muted)
+  })
+  if (wk.without_cost) put(frame, X + 2 * colW, y + 2, `${wk.without_cost} 个没记花费`, colW, st.muted)
+  y += 4
+  put(frame, X, y, "每天干了多久", SW, st.muted)
+  const h = 8
+  const bw = Math.max(2, Math.min(5, Math.floor((SW - 6 * 4) / 7)))
+  dayBars(frame, y + h + 1, X, wk.days ?? [], h, bw, 4, st)
+  y += h + 4
+  put(frame, X, y, "时间花在哪", SW, st.muted)
+  y++
+  const split: Json[] = wk.split ?? []
+  const tot = Math.max(1, split.reduce((a, s) => a + (s.ms as number), 0))
+  let bx = X
+  split.forEach((s: Json, i: number) => {
+    const n = i === split.length - 1 ? X + SW - bx : Math.round(((s.ms as number) / tot) * SW)
+    const style = s.kind === "away" ? st.fill.track : st.fill[s.kind]
+    if (n > 0) text(frame, bx, y, " ".repeat(n), style)
+    bx += n
+  })
+  y += 2
+  for (const s of split) {
+    const style = s.kind === "away" ? st.kind.track : st.kind[s.kind]
+    const e2 = put2(frame, X, y, "▆", style)
+    put(frame, e2, y, s.name, SW - 12, st.base)
+    put(frame, X + SW - widthOf(s.text), y, s.text, widthOf(s.text), st.muted)
+    y++
+  }
+  y++
+  if (y < r.y + r.rows) {
+    put(frame, X, y, "数据集", SW, st.muted)
+    const hub = `${keys.hub ?? "o"} 打开 HuggingFace`
+    put(frame, X + SW - widthOf(hub), y, hub, widthOf(hub), st.muted)
+    y += 2
+  }
+  for (const d of p.datasets ?? []) {
+    if (y >= r.y + r.rows) break
+    const pct = d.passed == null ? null : Math.round(d.passed * 100)
+    const what = pct == null ? `${d.tasks} 题 · 没有评测` : `${d.tasks} 题 · ${pct}%`
+    const barW = Math.max(6, Math.min(24, SW - 40))
+    put(frame, X, y, d.name, SW - barW - widthOf(what) - 4, st.base)
+    const bx2 = X + SW - widthOf(what) - barW - 3
+    const on = pct == null ? 0 : Math.round((pct / 100) * barW)
+    if (on) text(frame, bx2, y, " ".repeat(on), st.fill.ink)
+    if (barW > on) text(frame, bx2 + on, y, " ".repeat(barW - on), st.fill.track)
+    put(frame, X + SW - widthOf(what), y, what, widthOf(what), st.muted)
+    y += 2
+  }
+}
+
+/** Text at x, clipped to `width` (default its own); returns the column after it. */
+function put2(frame: Frame, x: number, y: number, s: string, style?: any, width?: number): number {
+  const w = Math.min(widthOf(s ?? ""), width ?? Infinity)
+  put(frame, x, y, s, w, style)
+  return x + w
 }
 
 function sessions(frame: Frame, r: Rect, vm: Json, st: Styles) {

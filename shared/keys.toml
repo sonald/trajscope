@@ -41,6 +41,9 @@ name = "主页"
 parent = "list"
 [scope.home.actions]
 search = { keys = ["/"], name = "搜索" }
+resume = { keys = ["enter"], name = "继续接着看（光标进了列表时打开选中的那条）", over = true }
+leave_list = { keys = ["escape"], name = "光标离开列表" }
+open_hub = { keys = ["o"], name = "打开 HuggingFace 数据集" }
 
 [scope.sessions]
 name = "会话（搜索框里）"

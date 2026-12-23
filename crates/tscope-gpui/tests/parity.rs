@@ -357,6 +357,11 @@ fn the_desktop_app_and_the_core_agree(cx: &mut TestAppContext) {
         llm_settings(&dir.join("config"), script["llm"].as_bool().unwrap_or(false));
         keys_json(&dir.join("config"), script.get("keymap"));
         let _ = fs::remove_file(dir.join("index/llm-cache.ndjson"));
+        // No 接着看 from an earlier script (its session would be off the home list).
+        let no_place = || {
+            let _ = fs::remove_file(dir.join("index/reading.json"));
+        };
+        no_place();
         // The desktop app.
         let o = AppOpts {
             theme: Rc::new(Theme::load(&[])),
@@ -408,6 +413,7 @@ fn the_desktop_app_and_the_core_agree(cx: &mut TestAppContext) {
         no_labels();
         llm_settings(&dir.join("config"), script["llm"].as_bool().unwrap_or(false));
         // The core.
+        no_place();
         let mut sh = Shell::new(&dir.join("index"), 0);
         sh.keymap = tscope_service::keymap::Keymap::load(Some(&dir.join("config"))).0;
         sh.filter = tscope_service::filter::Filter::everything();

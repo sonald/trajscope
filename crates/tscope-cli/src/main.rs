@@ -578,7 +578,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 Some(o) => parse_offset(&o).with_context(|| format!("看不懂时区偏移 {o}"))?,
                 None => 0,
             };
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
+            let now = tscope_service::home::now_ms();
             let h = tscope_service::home::home(&data, now, limit, tz)
                 .with_context(|| format!("{} 里没有能用的索引，先运行 tscope index", data.display()))?;
             print!("{}", tscope_service::home::dump(&h));

@@ -163,7 +163,8 @@ fn what_is_dropped_on_the_window_opens_by_what_it_is(cx: &mut TestAppContext) {
         paths: ExternalPaths([d.join("log.jsonl")].into_iter().collect()),
     });
     cx.simulate_event(FileDropEvent::Exited);
-    cx.simulate_click(at, gpui::Modifiers::default());
+    // The click on the top bar's empty middle (the page below has 接着看's card, which opens).
+    cx.simulate_click(point(px(740.), px(28.)), gpui::Modifiers::default());
     cx.run_until_parked();
     assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Home);
 }

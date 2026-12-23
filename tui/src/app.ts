@@ -2,7 +2,7 @@
 // last sent and, in the reader, the rows on screen. Keys and typed text go to the core; each
 // answer is drawn.
 import { type AppOptions, type ColorDepth, colorDepthOf, type Frame, type Key } from "tui"
-import { draw } from "./pages.ts"
+import { draw, homeLeft } from "./pages.ts"
 import type { Backend, Json } from "./rpc.ts"
 
 export interface Ui {
@@ -114,12 +114,17 @@ export function createApp(core: Backend, redraw: () => void = () => {}, colors: 
 
   // The session strip at the terminal's width (design/v4): asked for again when it changes.
   const fetchStrip = async () => {
-    if (ui.vm?.screen !== "reader") {
+    const screen = ui.vm?.screen
+    const columns = ui.columns ?? 120
+    if (screen !== "reader" && !(screen === "home" && ui.vm?.page?.resume)) {
+      // Nothing to ask for: noted as asked at this width, or view() would ask again forever.
       ui.strip = undefined
+      ui.stripCols = columns
       return
     }
-    const columns = ui.columns ?? 120
-    ui.strip = await core.call("strip", { columns: Math.max(10, columns - 2) })
+    // 主页: 接着看's strip, as wide as the left column.
+    const width = screen === "home" ? homeLeft(columns - 4) : columns - 2
+    ui.strip = await core.call("strip", { columns: Math.max(10, width) })
     ui.stripCols = columns
   }
   let stripAsked = false
@@ -158,7 +163,7 @@ export function createApp(core: Backend, redraw: () => void = () => {}, colors: 
   const app: AppOptions = {
     view(frame: Frame) {
       ui.columns = frame.rect.columns
-      if (ui.vm?.screen === "reader" && ui.stripCols !== ui.columns && !stripAsked) {
+      if ((ui.vm?.screen === "reader" || ui.vm?.screen === "home") && ui.stripCols !== ui.columns && !stripAsked) {
         stripAsked = true
         run(async () => {
           await fetchStrip()

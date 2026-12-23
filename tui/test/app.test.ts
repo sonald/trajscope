@@ -2,7 +2,7 @@
 // driven by key scripts with no terminal (createTestApp). Synthetic sessions only.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs"
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
@@ -58,6 +58,8 @@ async function start(
   opts: { config?: string; env?: NodeJS.ProcessEnv; data?: string; colors?: ColorDepth; background?: string } = {},
 ) {
   const config = opts.config ?? join(dir, "config")
+  // Each test starts with no 接着看: the place an earlier test left would take its session off the list.
+  rmSync(join(opts.data ?? index, "reading.json"), { force: true })
   const core = new Rpc(bin, ["--data", opts.data ?? index, "--utc-offset", "+00:00", "--config", config], opts.env)
   let t: ReturnType<typeof createTestApp>
   const draw = () => {
@@ -111,6 +113,33 @@ test("home, search, the reader at the hit, and back", async () => {
   assert.equal(a.ui.vm.screen, "sessions")
   await a.press("escape", "escape")
   assert.equal(a.ui.vm.screen, "home")
+})
+
+test("主页: 接着看 is where you left; Enter takes you back there, j into the list, Esc out of it", async () => {
+  const a = await start()
+  assert.equal(a.ui.vm.page.resume, null)
+  await a.press("j", "j", "enter")
+  assert.equal(a.ui.vm.screen, "reader")
+  const title = a.ui.vm.page.title
+  await a.press("2", "j", "j", "escape", "backspace")
+  assert.equal(a.ui.vm.screen, "home")
+  const resume = a.ui.vm.page.resume
+  assert.equal(resume.title, title)
+  assert.match(resume.place, /^停在第 \d+ 回合/)
+  assert.match(a.screen(), /接着看/)
+  assert.match(a.screen(), /Enter 继续/)
+  // The session you are reading is not in the list again.
+  assert.ok(a.ui.vm.page.recent.every((r: { title: string }) => r.title !== title))
+  // Its strip is asked for and drawn with where you stopped.
+  assert.ok(a.ui.strip, "strip")
+  assert.match(a.screen(), /停在这里/)
+  await a.press("j")
+  assert.equal(a.ui.vm.keyed, true)
+  await a.press("escape")
+  assert.equal(a.ui.vm.keyed, false)
+  await a.press("enter")
+  assert.equal(a.ui.vm.screen, "reader")
+  assert.equal(a.ui.vm.page.title, title)
 })
 
 test("拖入任意文件: a dropped file arrives pasted; it opens by what is in it; pasted while typing, it is typed", async () => {
@@ -511,6 +540,9 @@ function rgbOf256(i: number): number {
   const v = i - 16
   return (cube[Math.floor(v / 36)] << 16) | (cube[Math.floor(v / 6) % 6] << 8) | cube[v % 6]
 }
+/** Block marks: bars and strips, drawn as graphics, not read as text. */
+const MARKS = "▆▚█━▌▁▂▃▄▅▇"
+
 function contrast(a: number, b: number): number {
   const lum = (c: number) =>
     [16, 8, 0]
@@ -589,7 +621,9 @@ test("主题: at 256 colours and true colour the chosen theme's background is pa
       assert.equal(f.t.cell(0, 39).bg, "default", "the terminal's background is left as it is")
       for (const c of at256(f.t).filter(() => colors === "256")) {
         if (c.fg < 0) continue
-        assert.ok(contrast(rgbOf256(c.fg), c.bg < 0 ? parseInt(bg.slice(1), 16) : rgbOf256(c.bg)) >= 4.5, `${bg}: ${JSON.stringify(c)}`)
+        // Text 4.5:1; a mark (主页's small strips) is a graphic, 3:1 (WCAG 1.4.11).
+        const need = MARKS.includes(c.ch) ? 3 : 4.5
+        assert.ok(contrast(rgbOf256(c.fg), c.bg < 0 ? parseInt(bg.slice(1), 16) : rgbOf256(c.bg)) >= need, `${bg}: ${JSON.stringify(c)}`)
       }
     }
   }

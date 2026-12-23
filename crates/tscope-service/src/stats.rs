@@ -93,6 +93,7 @@ pub fn week(q: &Query, now: i64) -> Result<crate::home::Week> {
         active_ms: active,
         cost_usd: cost(q, &since)?,
         without_cost: without as usize,
+        ..Default::default()
     })
 }
 

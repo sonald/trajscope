@@ -42,6 +42,7 @@ pub mod strip;
 pub mod tasks;
 pub mod theme;
 pub mod tql_ask;
+pub mod track;
 pub mod train;
 
 use std::io;

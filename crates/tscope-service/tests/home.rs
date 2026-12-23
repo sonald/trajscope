@@ -35,7 +35,11 @@ fn home_page_text() {
     save_place(
         &data,
         &Place {
-            path: basic.to_string_lossy().into(), title: "修复解析器的空行问题".into(), turn: 1, step: Some(4)
+            path: basic.to_string_lossy().into(),
+            title: "修复解析器的空行问题".into(),
+            turn: 1,
+            step: Some(4),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -77,11 +81,18 @@ fn the_place_is_kept_and_found_again() {
     n.select_step(1);
     let (turn, step) = n.place();
     assert_eq!((turn, step), (2, Some(1)));
-    save_place(&data, &Place { path: basic.to_string_lossy().into(), title: n.model.title.clone(), turn, step })
-        .unwrap();
+    let here = n.here(&basic.to_string_lossy(), &n.model.title, NOW);
+    assert_eq!((here.turn, here.step), (2, Some(1)));
+    assert!(here.what.as_deref().is_some_and(|w| !w.is_empty()) && here.seq.is_some(), "{here:?}");
+    save_place(&data, &here).unwrap();
 
     let p = load_place(&data).unwrap();
-    assert_eq!(p.text(), "读到第 2 回合第 1 步");
+    assert_eq!(p.text(), "停在第 2 回合第 1 步");
+    assert!(p.line(NOW + 60_000, 0).ends_with(" · 1 分钟前看过"), "{}", p.line(NOW + 60_000, 0));
+    // A place kept before it had these is still read.
+    let old = r#"{"path":"x","title":"t","turn":1,"step":null}"#;
+    let before: Place = serde_json::from_str(old).unwrap();
+    assert_eq!((before.what, before.seq, before.at), (None, None, None));
     let mut again = ReaderNav::new(tscope_service::open(&basic).unwrap(), false, 0);
     again.go_to_place(p.turn, p.step);
     assert_eq!(again.place(), (2, Some(1)));

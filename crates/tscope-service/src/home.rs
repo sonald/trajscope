@@ -11,6 +11,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::reader::{clock, duration_text};
 
+/// The clock (milliseconds since the epoch), or `TSCOPE_NOW` (an RFC 3339 time or
+/// milliseconds) when set: screenshots and demos of a fixed week.
+pub fn now_ms() -> i64 {
+    if let Ok(v) = std::env::var("TSCOPE_NOW")
+        && let Some(ms) = v.trim().parse::<i64>().ok().or_else(|| tscope_adapters::parse_iso_millis(v.trim()))
+    {
+        return ms;
+    }
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
 /// Whether this is the first open: no index yet, or one with no files in it.
 pub fn is_first_open(data: &Path) -> bool {
     match crate::index::open_store_reader(data) {
@@ -65,7 +76,12 @@ pub(crate) fn row(t: tscope_store::rows::TrajRow, tz_offset_min: i32) -> RecentR
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let when = t.ended.or(t.started).map(|ts| date_time(ts, tz_offset_min)).unwrap_or_default();
-    let title = t.title.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "（没有标题）".to_string());
+    let title = t
+        .title
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| t.first_prompt.clone())
+        .unwrap_or_else(|| "（没有标题）".to_string());
     RecentRow {
         path: t.path,
         title,
@@ -100,7 +116,7 @@ pub(crate) fn civil(ts: i64, tz_offset_min: i32) -> (i64, i64, i64) {
     (year, month, day)
 }
 
-fn day_number(ts: i64, tz_offset_min: i32) -> i64 {
+pub(crate) fn day_number(ts: i64, tz_offset_min: i32) -> i64 {
     (ts.div_euclid(1000) + tz_offset_min as i64 * 60).div_euclid(86_400)
 }
 
@@ -125,7 +141,7 @@ pub fn when_text(ts: i64, now: i64, tz_offset_min: i32) -> String {
 
 /// Where you were in a session when you last left it (kept in `reading.json` beside the
 /// index: the index can be rebuilt, this is yours).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Place {
     pub path: String,
     pub title: String,
@@ -133,16 +149,39 @@ pub struct Place {
     pub turn: usize,
     /// The step whose detail was open in it.
     pub step: Option<usize>,
+    /// That step in a few words: "cargo test 失败的那一步".
+    #[serde(default)]
+    pub what: Option<String>,
+    /// The event it is at (the strip's mark).
+    #[serde(default)]
+    pub seq: Option<u32>,
+    /// When you left it (milliseconds since the epoch).
+    #[serde(default)]
+    pub at: Option<i64>,
 }
 
 impl Place {
-    /// "读到第 3 回合第 5 步".
+    /// "停在第 3 回合第 5 步".
     pub fn text(&self) -> String {
         match (self.turn, self.step) {
-            (0, _) => "读到开头".into(),
-            (t, Some(s)) => format!("读到第 {t} 回合第 {s} 步"),
-            (t, None) => format!("读到第 {t} 回合"),
+            (0, _) => "停在开头".into(),
+            (t, Some(s)) => format!("停在第 {t} 回合第 {s} 步"),
+            (t, None) => format!("停在第 {t} 回合"),
         }
+    }
+
+    /// The 接着看 card's first line: "停在第 2 回合第 12 步 · cargo test 失败的那一步 · 今天 20:40 看过".
+    pub fn line(&self, now: i64, tz_offset_min: i32) -> String {
+        let mut out = self.text();
+        if let Some(w) = &self.what {
+            out += &format!(" · {w}");
+        }
+        if let Some(at) = self.at {
+            let w = when_text(at, now, tz_offset_min);
+            let gap = if w.ends_with(|c: char| c.is_ascii_digit()) { " " } else { "" };
+            out += &format!(" · {w}{gap}看过");
+        }
+        out
     }
 }
 
@@ -166,7 +205,7 @@ pub fn load_place(data: &Path) -> Option<Place> {
 }
 
 /// A session's row on the home page.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct HomeRow {
     pub path: String,
     pub title: String,
@@ -177,6 +216,21 @@ pub struct HomeRow {
     /// Still being written.
     pub live: bool,
     pub errors: u32,
+    /// The day it began when not today: 昨天, 12月10日 周四.
+    pub day: String,
+    /// When it began: 21:30.
+    pub clock: String,
+    /// shop-api · Claude Code · 3 个回合.
+    pub meta: String,
+    /// The small strip (design/v4 B2).
+    pub track: crate::track::Track,
+    /// Working time: "31 分钟".
+    pub active: String,
+    /// "$1.61"; "0.6 M token" when the harness recorded no cost.
+    pub money: String,
+    pub has_cost: bool,
+    /// Your message right after you interrupted it (你纠正, as far as the index can tell).
+    pub corrected: bool,
 }
 
 /// Sessions that began this week (the last 7 days).
@@ -188,34 +242,113 @@ pub struct Week {
     /// Cost the harnesses recorded, and how many of the sessions recorded none.
     pub cost_usd: f64,
     pub without_cost: usize,
+    /// The sessions' strips added up: the model's time and the tools' (working time is the
+    /// two), and the time you were away.
+    pub model_ms: i64,
+    pub tool_ms: i64,
+    pub away_ms: i64,
+    /// Working time on each of the last 7 days, oldest first: ("6日" … "今天", ms).
+    pub days: Vec<(String, i64)>,
+    /// "12月6日–12日".
+    pub range: String,
+}
+
+impl Week {
+    pub fn work_ms(&self) -> i64 {
+        self.model_ms + self.tool_ms
+    }
+}
+
+/// A dataset on the home page: its tasks and the share of its samples that passed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HomeDataset {
+    pub name: String,
+    pub tasks: usize,
+    /// Of the samples with an outcome; None when none has one.
+    pub passed: Option<f64>,
 }
 
 /// A longer gap between two records is time away, not work.
 pub const IDLE: i64 = 5 * 60_000;
 pub const WEEK: i64 = 7 * 86_400_000;
+/// A small strip this long (working time) fills its column; longer ones end in ›.
+pub const TRACK_FULL: i64 = 90 * 60_000;
+/// Sessions the home page lists (it shows as many as fit).
+pub const HOME_ROWS: usize = 12;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HomeVm {
+    /// Where you left off, and the card's first line ([`Place::line`]).
     pub resume: Option<(Place, String)>,
+    /// The session's project · harness · 今天 18:02–19:01.
+    pub resume_meta: String,
     pub recent: Vec<HomeRow>,
     pub week: Week,
+    pub datasets: Vec<HomeDataset>,
+}
+
+/// 周日 … 周六 for a day number (days since 1970-01-01, a Thursday).
+fn weekday(day: i64) -> &'static str {
+    ["周四", "周五", "周六", "周日", "周一", "周二", "周三"][day.rem_euclid(7) as usize]
+}
+
+/// "0.6 M token", "35 K token".
+pub fn tokens_text(n: u64) -> String {
+    if n >= 100_000 {
+        format!("{:.1} M token", n as f64 / 1e6)
+    } else if n >= 1000 {
+        format!("{} K token", n / 1000)
+    } else {
+        format!("{n} token")
+    }
+}
+
+/// "$1.61", "$37".
+pub fn money_text(usd: f64) -> String {
+    if usd >= 10.0 { format!("${usd:.0}") } else { format!("${usd:.2}") }
 }
 
 /// The home page at `now` (milliseconds since the epoch), `limit` sessions listed.
 pub fn home(data: &Path, now: i64, limit: usize, tz_offset_min: i32) -> Result<HomeVm> {
-    let resume = load_place(data).map(|p| {
-        let t = p.text();
-        (p, t)
-    });
     let store = crate::index::open_store_reader(data)?;
     let all: Vec<_> = store.all_trajectories()?;
     let part_of_another =
         |t: &tscope_store::rows::TrajRow| t.agent_id.is_some() || (t.harness == "codex" && t.parent_traj_id.is_some());
+    let datasets = home_datasets(data, &all);
     // A dataset's trajectories are on the 数据集 pages, not among this machine's sessions.
     let not_dataset = |t: &tscope_store::rows::TrajRow| t.harness != "dataset";
     let all: Vec<_> = all.into_iter().filter(not_dataset).collect();
     let mut sessions: Vec<_> = all.iter().filter(|t| !part_of_another(t)).cloned().collect();
     sessions.sort_by_key(|t| std::cmp::Reverse(t.ended.or(t.started).unwrap_or(0)));
+
+    let resume = load_place(data).map(|p| {
+        let line = p.line(now, tz_offset_min);
+        (p, line)
+    });
+    let resume_meta = resume
+        .as_ref()
+        .and_then(|(p, _)| sessions.iter().find(|t| t.path == p.path))
+        .map(|t| {
+            let r = row(t.clone(), tz_offset_min);
+            let span = match (t.started, t.ended) {
+                (Some(a), Some(b)) => {
+                    let (_, m, d) = civil(a, tz_offset_min);
+                    let day = match day_number(now, tz_offset_min) - day_number(a, tz_offset_min) {
+                        0 => "今天".to_string(),
+                        1 => "昨天".to_string(),
+                        _ => format!("{m}月{d}日"),
+                    };
+                    format!("{day} {}–{}", clock(a, tz_offset_min), clock(b, tz_offset_min))
+                }
+                _ => String::new(),
+            };
+            [r.project, r.harness.to_string(), span]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ")
+        })
+        .unwrap_or_default();
 
     let live_for = crate::follow::LIVE_FOR.as_millis() as i64;
     let written = |p: &str| {
@@ -225,15 +358,20 @@ pub fn home(data: &Path, now: i64, limit: usize, tz_offset_min: i32) -> Result<H
             .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
             .map(|d| d.as_millis() as i64)
     };
+    let today = day_number(now, tz_offset_min);
+    // The session of 接着看 is on its card, not again in the list.
+    let resumed = resume.as_ref().map(|(p, _)| p.path.clone());
     let mut recent: Vec<HomeRow> = sessions
         .iter()
+        .filter(|t| resumed.as_deref() != Some(t.path.as_str()))
         .take(limit)
         .map(|t| {
             let live = written(&t.path).is_some_and(|w| (0..live_for).contains(&(now - w)));
+            let steps = store.steps(Path::new(&t.path)).unwrap_or_default();
             let r = row(t.clone(), tz_offset_min);
             let sub = if live {
                 // Where it is now: its last step.
-                let last = store.steps(Path::new(&t.path)).ok().and_then(|s| s.into_iter().rev().find(|s| s.step > 0));
+                let last = steps.iter().rev().find(|s| s.traj_id == t.traj_id && s.step > 0);
                 match last {
                     Some(s) => format!("正在运行 · 第 {} 回合第 {} 步", s.turn, s.step),
                     None => "正在运行".into(),
@@ -242,24 +380,91 @@ pub fn home(data: &Path, now: i64, limit: usize, tz_offset_min: i32) -> Result<H
                 r.project.clone()
             };
             let when = t.ended.or(t.started).map(|ts| when_text(ts, now, tz_offset_min)).unwrap_or_default();
-            HomeRow { path: r.path, title: r.title, sub, when, live, errors: r.errors }
+            let track = crate::track::of(&steps, t.traj_id, tz_offset_min);
+            let begun = t.started.or(t.ended);
+            let day = begun
+                .map(|ts| {
+                    let d = day_number(ts, tz_offset_min);
+                    let (_, m, dd) = civil(ts, tz_offset_min);
+                    match today - d {
+                        0 => String::new(),
+                        1 => "昨天".into(),
+                        _ => format!("{m}月{dd}日 {}", weekday(d)),
+                    }
+                })
+                .unwrap_or_default();
+            let meta = [r.project.clone(), r.harness.to_string(), format!("{} 个回合", r.turns)]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let own = t.cost_usd.map(|c| c - t.cost_inherited_usd.unwrap_or(0.0));
+            let tokens = t.tok_in + t.tok_out + t.tok_cache_read + t.tok_cache_write;
+            let money = match own {
+                Some(c) => money_text(c),
+                None if tokens > 0 => tokens_text(tokens),
+                None => String::new(),
+            };
+            HomeRow {
+                path: r.path,
+                title: r.title,
+                sub,
+                when,
+                live,
+                errors: r.errors,
+                day,
+                clock: begun.map(|ts| clock(ts, tz_offset_min)).unwrap_or_default(),
+                meta,
+                active: duration_text(track.ms),
+                track,
+                money,
+                has_cost: own.is_some(),
+                corrected: corrected(&t.glyphs),
+            }
         })
         .collect();
     // The ones still being written first, newest first otherwise.
     recent.sort_by_key(|r| !r.live);
 
     let mut week = Week::default();
-    for t in sessions.iter().filter(|t| t.started.is_some_and(|s| now - s < WEEK && s <= now)) {
+    let this_week = |t: &&tscope_store::rows::TrajRow| t.started.is_some_and(|s| now - s < WEEK && s <= now);
+    let mut by_day = [0i64; 7];
+    for t in sessions.iter().filter(this_week) {
         week.sessions += 1;
         // A pi fork's copied entries were paid for in the session it came from.
         match t.cost_usd {
             Some(c) => week.cost_usd += c - t.cost_inherited_usd.unwrap_or(0.0),
             None => week.without_cost += 1,
         }
+        // The session's strip: a subagent's work is its call's time there.
+        let Ok(steps) = store.steps(Path::new(&t.path)) else { continue };
+        let tr = crate::track::of(&steps, t.traj_id, tz_offset_min);
+        week.model_ms += tr.model_ms;
+        week.tool_ms += tr.tool_ms;
+        week.away_ms += tr.away_ms;
+        for (d, ms) in tr.days {
+            if let Some(i) = (6 - (today - d)).try_into().ok().filter(|i: &usize| *i < 7) {
+                by_day[i] += ms;
+            }
+        }
     }
+    let (_, m0, d0) = civil(now - 6 * 86_400_000, tz_offset_min);
+    let (_, m1, d1) = civil(now, tz_offset_min);
+    week.range =
+        if m0 == m1 { format!("{m0}月{d0}日–{d1}日") } else { format!("{m0}月{d0}日–{m1}月{d1}日") };
+    week.days = (0..7)
+        .map(|i| {
+            let label = if i == 6 {
+                "今天".to_string()
+            } else {
+                format!("{}日", civil(now - (6 - i) as i64 * 86_400_000, tz_offset_min).2)
+            };
+            (label, by_day[i])
+        })
+        .collect();
     // Active time and cost of the week's files, subagents included (their work is the
     // session's).
-    for t in all.iter().filter(|t| t.started.is_some_and(|s| now - s < WEEK && s <= now)) {
+    for t in all.iter().filter(this_week) {
         if part_of_another(t)
             && let Some(c) = t.cost_usd
         {
@@ -270,22 +475,117 @@ pub fn home(data: &Path, now: i64, limit: usize, tz_offset_min: i32) -> Result<H
         ts.sort_unstable();
         week.active_ms += ts.windows(2).map(|w| (w[1] - w[0]).min(IDLE)).sum::<i64>();
     }
-    Ok(HomeVm { resume, recent, week })
+    Ok(HomeVm { resume, resume_meta, recent, week, datasets })
+}
+
+/// The 接着看 card's strip: the session's strip as the reader draws it, where you stopped on
+/// it and the turn you were on.
+#[derive(Clone, Debug)]
+pub struct ResumeStrip {
+    pub path: String,
+    pub strip: std::sync::Arc<crate::strip::Strip>,
+    pub at: Option<tscope_model::Millis>,
+    pub turn: usize,
+}
+
+/// Reads the session (once per place: front ends keep it).
+pub fn resume_strip(p: &Place, tz_offset_min: i32) -> Option<ResumeStrip> {
+    let t = crate::open(Path::new(&p.path)).ok()?;
+    let nav = crate::nav::ReaderNav::new(t, false, tz_offset_min);
+    let strip = nav.top_strip();
+    let at = p.seq.and_then(|s| strip.time_of(s));
+    Some(ResumeStrip { path: p.path.clone(), strip, at, turn: p.turn })
+}
+
+/// Your message right after an interrupt, from the index's glyphs (the reader also goes by the
+/// words of a message, which the index does not keep).
+fn corrected(glyphs: &str) -> bool {
+    let g: Vec<char> = glyphs.chars().filter(|c| *c != '!').collect();
+    g.windows(2).any(|w| w[0] == 'I' && w[1] == 'U')
+}
+
+/// Datasets with their tasks and how many samples passed (the outcome rule of
+/// [`crate::outcome`], your verdicts included).
+fn home_datasets(data: &Path, all: &[tscope_store::rows::TrajRow]) -> Vec<HomeDataset> {
+    let labels = crate::outcome::labels_at(data);
+    let mut by: std::collections::BTreeMap<&str, (std::collections::HashSet<&str>, usize, usize)> = Default::default();
+    for t in all.iter().filter(|t| t.harness == "dataset") {
+        let Some(name) = t.dataset.as_deref() else { continue };
+        let e = by.entry(name).or_default();
+        e.0.insert(t.task_id.as_deref().unwrap_or(&t.native_id));
+        let raw = match (t.resolved, t.reward, t.pass_at) {
+            (Some(r), _, _) => Some(r),
+            (None, Some(r), Some(p)) => Some(r >= p - 1e-9),
+            (None, Some(r), None) => Some(r > 0.0),
+            _ => None,
+        };
+        let (human, note) = labels.as_ref().map(|l| crate::outcome::human_of(l, t.traj_id)).unwrap_or_default();
+        let o = crate::outcome::decide(
+            raw,
+            t.infra.unwrap_or(false),
+            t.exit_status.as_deref(),
+            human.as_deref(),
+            note.as_deref(),
+        );
+        match o.outcome {
+            Some("pass") => {
+                e.1 += 1;
+                e.2 += 1;
+            }
+            Some(_) => e.2 += 1,
+            None => {}
+        }
+    }
+    by.into_iter()
+        .map(|(name, (tasks, pass, judged))| HomeDataset {
+            name: name.to_string(),
+            tasks: tasks.len(),
+            passed: (judged > 0).then(|| pass as f64 / judged as f64),
+        })
+        .collect()
 }
 
 /// The home page as text (`tscope home`), for snapshots and scripts.
 pub fn dump(h: &HomeVm) -> String {
     let mut out = String::new();
     if let Some((p, text)) = &h.resume {
-        out.push_str(&format!("接着看  {}  {text}\n\n", p.title));
+        out.push_str(&format!("接着看  {}  {text}\n", p.title));
+        out.push_str(&format!("        {}\n\n", h.resume_meta));
     }
     out.push_str("最近的会话\n");
     for r in &h.recent {
         let mark = if r.live { "● " } else { "  " };
         let err = if r.errors > 0 { format!("  报错 {}", r.errors) } else { String::new() };
         out.push_str(&format!("{mark}{}  ·  {}  ·  {}{err}\n", r.title, r.sub, r.when));
+        let fails = if r.track.failed() > 0 { format!("  ✗ {}", r.track.failed()) } else { String::new() };
+        let corrected = if r.corrected { "  你纠正" } else { "" };
+        out.push_str(&format!(
+            "    {}{}  {}  {}{corrected}  {} 段{fails}  {}  {}\n",
+            r.day,
+            if r.day.is_empty() { "" } else { " " },
+            r.clock,
+            r.meta,
+            r.track.turns.len(),
+            r.active,
+            r.money
+        ));
     }
     out.push_str(&format!("\n这一周  {}\n", week_text(&h.week)));
+    let w = &h.week;
+    out.push_str(&format!(
+        "  {}  在干活 {}：模型在想 {}，跑工具 {}，你离开 {}\n",
+        w.range,
+        duration_text(w.work_ms()),
+        duration_text(w.model_ms),
+        duration_text(w.tool_ms),
+        duration_text(w.away_ms)
+    ));
+    let days: Vec<String> = w.days.iter().map(|(l, ms)| format!("{l} {}", duration_text(*ms))).collect();
+    out.push_str(&format!("  每天：{}\n", days.join(" · ")));
+    for d in &h.datasets {
+        let pass = d.passed.map(|p| format!("{:.0}%", p * 100.0)).unwrap_or_else(|| "没有评测".into());
+        out.push_str(&format!("数据集  {}  {} 题 · {pass}\n", d.name, d.tasks));
+    }
     out
 }
 
