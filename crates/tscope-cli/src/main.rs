@@ -422,6 +422,20 @@ enum DatasetCmd {
         #[arg(long)]
         data: Option<PathBuf>,
     },
+    /// The 数据集 page as text: every dataset, and the one named in full.
+    Show {
+        name: Option<String>,
+        #[arg(long)]
+        utc_offset: Option<String>,
+        #[arg(long)]
+        data: Option<PathBuf>,
+    },
+    /// Take a dataset out of the index (the files it came from stay).
+    Remove {
+        name: String,
+        #[arg(long)]
+        data: Option<PathBuf>,
+    },
     /// A dataset's tasks: samples, passed, average steps, how they ended.
     Tasks {
         name: String,
@@ -796,6 +810,29 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let data =
                 data.or_else(tscope_service::index::default_root).context("找不到放索引的目录，用 --data 指定")?;
             print!("{}", tscope_service::group::dump(&tscope_service::group::group_at(&data, &name, &task)?));
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Dataset { cmd: DatasetCmd::Show { name, utc_offset, data } } => {
+            let data =
+                data.or_else(tscope_service::index::default_root).context("找不到放索引的目录，用 --data 指定")?;
+            let tz = match utc_offset.or_else(|| std::env::var("TSCOPE_UTC_OFFSET").ok()) {
+                Some(o) => parse_offset(&o).with_context(|| format!("看不懂时区偏移 {o}"))?,
+                None => 0,
+            };
+            let (config, home) = (tscope_service::sources::config_root(), std::env::var_os("HOME").map(PathBuf::from));
+            let now = tscope_service::home::now_ms();
+            let cards = tscope_service::dataset_view::cards(&data, config.as_deref(), now, tz)?;
+            let page = name
+                .map(|n| tscope_service::dataset_view::page(&data, &n, config.as_deref(), home.as_deref(), now, tz))
+                .transpose()?;
+            print!("{}", tscope_service::dataset_view::dump(&cards, page.as_ref()));
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Dataset { cmd: DatasetCmd::Remove { name, data } } => {
+            let data =
+                data.or_else(tscope_service::index::default_root).context("找不到放索引的目录，用 --data 指定")?;
+            tscope_service::datasets::remove(&data, &name)?;
+            println!("移除了 {name}（只删了索引里的，原来的文件没动）");
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Dataset { cmd: DatasetCmd::List { data } } => {

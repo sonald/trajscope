@@ -337,6 +337,10 @@ pub fn import_mapped(
         name, mapping.name, sources, rows, n, mapping.fields.infra
     );
     fs::write(tmp.join("dataset.toml"), about)?;
+    // The mapping it was read with, for 认出来的格式 and 改映射 (it may be one never saved).
+    if let Ok(text) = toml::to_string(&mapping) {
+        fs::write(tmp.join(MAPPING), text)?;
+    }
     let dir = root(data).join(slug(&name));
     let _ = fs::remove_dir_all(&dir);
     fs::rename(&tmp, &dir)?;
@@ -414,6 +418,15 @@ pub fn user_mappings(config: Option<&Path>) -> Vec<Mapping> {
         .unwrap_or_default();
     files.sort();
     files.iter().filter_map(|f| toml::from_str(&fs::read_to_string(f).ok()?).ok()).collect()
+}
+
+/// Beside a dataset's `dataset.toml`: the mapping its rows were read with.
+pub const MAPPING: &str = "mapping.toml";
+
+/// The mapping the dataset `name` was read with, as written at its import (none for one
+/// imported before that was written).
+pub fn mapping_in(data: &Path, name: &str) -> Option<Mapping> {
+    toml::from_str(&fs::read_to_string(root(data).join(slug(name)).join(MAPPING)).ok()?).ok()
 }
 
 /// Your mappings, then the presets that ship: a file is matched against them in this order.
@@ -600,6 +613,26 @@ pub fn locate(data: &Path, locator: &str) -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
+/// Take a dataset out of the index at `data`: its imported rows go and the index forgets them.
+/// The files it was imported from are not touched.
+pub fn remove(data: &Path, name: &str) -> Result<()> {
+    remove_files(data, name)?;
+    let mut store = crate::index::open_store(data)?;
+    crate::index::index_scan(&mut store, &crate::index::scan(&source(data)), &mut |_| {})?;
+    Ok(())
+}
+
+/// The first half of [`remove`]: the imported rows go; indexing the datasets folder again
+/// makes the index forget them (the desktop app's own indexing pass does it).
+pub fn remove_files(data: &Path, name: &str) -> Result<()> {
+    let dir = root(data).join(slug(name));
+    if !dir.join("dataset.toml").is_file() {
+        bail!("没有叫 {name} 的数据集");
+    }
+    fs::remove_dir_all(&dir)?;
+    Ok(())
+}
+
 /// A dataset imported into the index, as its `dataset.toml` says.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 pub struct Listed {
@@ -607,6 +640,12 @@ pub struct Listed {
     pub preset: String,
     pub rows: usize,
     pub trajectories: usize,
+    /// The files its rows were read from.
+    #[serde(default)]
+    pub sources: Vec<String>,
+    /// Endings counted as the environment's problem when it was imported.
+    #[serde(default)]
+    pub infra: Vec<String>,
 }
 
 /// The datasets imported into the index at `data`, by name (cheap: no index is opened).

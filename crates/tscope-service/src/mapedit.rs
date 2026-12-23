@@ -83,6 +83,14 @@ impl MapEdit {
         MapEdit { dataset: dataset.to_string(), rows, columns, mapping, preset, preview, saved: None }
     }
 
+    /// The rows of an imported dataset with the mapping it was imported with (改映射 on the
+    /// 数据集 page); `preset` when that mapping is a preset, unchanged.
+    pub fn with(dataset: &str, rows: Vec<Value>, columns: Vec<String>, mapping: Mapping, preset: bool) -> MapEdit {
+        let preview = preview(&rows, &mapping);
+        let preset = preset.then(|| mapping.name.clone());
+        MapEdit { dataset: dataset.to_string(), rows, columns, mapping, preset, preview, saved: None }
+    }
+
     pub fn get(&self, f: Field) -> String {
         let x = &self.mapping.fields;
         let v = match f {

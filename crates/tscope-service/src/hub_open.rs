@@ -44,6 +44,9 @@ pub struct HubOpen {
     data: PathBuf,
     config: Option<PathBuf>,
     endpoint: Option<String>,
+    /// 改映射 for a dataset already imported (the 数据集 page's `m`): its files on this
+    /// computer, read again with the changed mapping instead of downloading.
+    pub local: Option<Vec<PathBuf>>,
 }
 
 /// What the box asks to run on a thread.
@@ -211,7 +214,36 @@ impl HubOpen {
             data,
             config,
             endpoint,
+            local: None,
         }
+    }
+
+    /// 改映射 for the imported dataset `name` (from `files`, with `mapping`): the box opens on
+    /// the mapping; Enter imports the files again with it.
+    pub fn local(
+        data: PathBuf,
+        config: Option<PathBuf>,
+        name: &str,
+        files: Vec<PathBuf>,
+        mapping: tscope_adapters::hf::Mapping,
+    ) -> HubOpen {
+        let mut h = HubOpen::new(data, config.clone(), None);
+        h.name = name.to_string();
+        h.files = files.len();
+        h.bytes = files.iter().filter_map(|f| std::fs::metadata(f).ok()).map(|m| m.len()).sum();
+        let mut rows = Vec::new();
+        if let Some(f) = files.first() {
+            let _ = crate::datasets::for_each_row(f, &mut |r| {
+                rows.push(r);
+                if rows.len() >= PEEK_ROWS { anyhow::bail!("enough") } else { Ok(()) }
+            });
+        }
+        let columns = rows.first().and_then(Value::as_object).map(|o| o.keys().cloned().collect()).unwrap_or_default();
+        let preset = crate::datasets::presets(config.as_deref()).iter().any(|p| p.name == mapping.name);
+        h.edit = Some(MapEdit::with(name, rows, columns, mapping, preset));
+        h.local = Some(files);
+        h.stage = Stage::Mapping;
+        h
     }
 
     fn hub(&self) -> Hub {
@@ -259,7 +291,7 @@ impl HubOpen {
                     self.stage = Stage::Mapping;
                     self.cursor = 0;
                 }
-                "backspace" => {
+                "backspace" if self.local.is_none() => {
                     self.stage = Stage::Typing;
                     self.name.pop();
                 }
@@ -326,6 +358,19 @@ impl HubOpen {
     }
 
     fn get(&mut self) {
+        if let (Some(files), Some(e)) = (&self.local, &self.edit) {
+            self.stage = Stage::Getting;
+            let job = next_job();
+            self.job = Some(job);
+            self.work = Some(Work::Import {
+                job,
+                files: files.clone(),
+                mapping: Box::new(e.mapping.clone()),
+                name: self.name.clone(),
+                data: self.data.clone(),
+            });
+            return;
+        }
         self.stage = Stage::Getting;
         *self.progress.lock().expect("not poisoned") = Default::default();
         let job = next_job();
@@ -387,6 +432,10 @@ impl HubOpen {
     pub fn size_line(&self) -> Option<String> {
         match self.stage {
             Stage::Listing => Some("正在问 Hub 这个数据集有哪些文件，读前几行……".into()),
+            Stage::Listed | Stage::Mapping if self.local.is_some() => {
+                Some(format!("{} 个文件共 {}，在本机：Enter 按改过的映射重新导入。", self.files, size_text(self.bytes)))
+            }
+            Stage::Getting if self.local.is_some() => Some("正在重新导入……".into()),
             Stage::Listed | Stage::Mapping if self.missing == 0 => {
                 Some(format!("{} 个数据文件共 {}，已经都在本机。", self.files, size_text(self.bytes)))
             }
@@ -412,6 +461,7 @@ impl HubOpen {
         match self.stage {
             Stage::Typing | Stage::Failed => "Enter 查看 · Esc 关掉",
             Stage::Listing | Stage::Getting => "Esc 关掉",
+            Stage::Listed if self.local.is_some() => "Enter 重新导入 · m 改映射 · Esc 关掉",
             Stage::Listed if self.edit.is_some() => "Enter 下载并打开 · m 改映射 · Esc 关掉",
             Stage::Listed => "Enter 下载并打开 · Esc 关掉",
             Stage::Mapping if self.typing.is_some() => "Enter 改好了 · Esc 不改",
@@ -438,6 +488,7 @@ impl HubOpen {
         let lines = |n| e.map(|e| e.sample_lines(n)).unwrap_or_default();
         json!({
             "stage": format!("{:?}", self.stage).to_lowercase(),
+            "local": self.local.is_some(),
             "name": self.name,
             "size": self.size_line(),
             "status": e.filter(|_| matches!(self.stage, Stage::Listed | Stage::Mapping)).map(MapEdit::status),

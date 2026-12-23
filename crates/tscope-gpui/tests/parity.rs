@@ -239,6 +239,31 @@ fn stats_state(p: Option<&tscope_service::stats::Page>) -> Value {
     })
 }
 
+/// 数据集 (design/v4 b3-datasets): the cards and the chosen one as both draw them, and the
+/// first Delete's question.
+fn datasets_state(
+    cards: &[tscope_service::dataset_view::Card],
+    page: Option<&tscope_service::dataset_view::Page>,
+    removing: Option<&String>,
+    notice: Option<&String>,
+) -> Value {
+    let kinds = |c: &tscope_service::dataset_view::Card| c.kinds.iter().map(|k| k.n).collect::<Vec<_>>();
+    json!({
+        "cards": cards.iter().map(|c| json!([c.name, c.rate, kinds(c), c.about])).collect::<Vec<_>>(),
+        "page": page.map(|p| json!({
+            "name": p.card.name,
+            "steps": p.steps.as_ref().map(|b| b.note.clone()),
+            "endings": p.endings.iter().map(|e| [e.name.clone(), e.n.to_string()]).collect::<Vec<_>>(),
+            "format": p.format.iter().map(|f| [f.what.clone(), f.column.clone()]).collect::<Vec<_>>(),
+            "judges": p.judges.iter().map(|j| [j.name.clone(), j.trial.clone(), j.run.clone()]).collect::<Vec<_>>(),
+            "repos": p.repos.iter().map(|r| [r.name.clone(), r.rate.clone()]).collect::<Vec<_>>(),
+        })),
+        "removing": removing,
+        // Up to where the file is named (each side writes ~ for its own home).
+        "question": removing.and(notice).map(|n| n.split('（').next().unwrap_or_default().to_string()),
+    })
+}
+
 fn shell_state(s: &Shell) -> Value {
     let screen = serde_json::to_value(s.screen).unwrap();
     let mut v = json!({"screen": screen, "export": sheet_state(s.export.as_ref())});
@@ -249,7 +274,10 @@ fn shell_state(s: &Shell) -> Value {
             v["sessions"] =
                 sessions_state(s.selected_session(), s.selected_hit(), s.filter_at, s.menu, &s.filter, &s.choices)
         }
-        tscope_service::shell::Screen::Datasets => v["cursor"] = json!(s.cursor),
+        tscope_service::shell::Screen::Datasets => {
+            v["cursor"] = json!(s.cursor);
+            v["datasets"] = datasets_state(&s.ds_cards, s.ds_page.as_ref(), s.ds_removing.as_ref(), s.notice.as_ref());
+        }
         tscope_service::shell::Screen::Stats => {
             v["cursor"] = json!(s.cursor);
             v["stats"] = stats_state(s.stats.as_ref());
@@ -303,7 +331,12 @@ fn gpui_state(app: &Entity<AppView>, cx: &mut VisualTestContext) -> Value {
                 sessions_state(v.selected_session(), v.selected_hit(), v.filter_at, v.menu, &v.filter, &v.choices)
             })
         }
-        Screen::Datasets => out["cursor"] = json!(cursor),
+        Screen::Datasets => {
+            out["cursor"] = json!(cursor);
+            out["datasets"] = app.read_with(cx, |v, _| {
+                datasets_state(&v.ds_cards, v.ds_page.as_ref(), v.ds_removing.as_ref(), v.notice.as_ref())
+            });
+        }
         Screen::Stats => {
             out["cursor"] = json!(cursor);
             out["stats"] = app.read_with(cx, |v, _| stats_state(v.stats.as_ref()));
@@ -347,6 +380,7 @@ fn settle(app: &Entity<AppView>, cx: &mut VisualTestContext) {
             v.is_searching()
                 || v.is_loading_tasks()
                 || v.is_loading_stats()
+                || v.is_loading_datasets()
                 || v.is_filtering()
                 || v.is_judging()
                 || v.is_exporting()

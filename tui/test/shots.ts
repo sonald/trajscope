@@ -18,7 +18,7 @@ const bin = join(root, "target", "debug", "tscope")
 const dir = mkdtempSync(join(tmpdir(), "tscope-shots-"))
 // FILE "-": no session of its own, the SHOT_DATA index as it is (the 主页 over a synthetic week).
 const index = join(dir, "index")
-if (process.env.SHOT_DATA) cpSync(process.env.SHOT_DATA, index, { recursive: true })
+if (process.env.SHOT_DATA) cpSync(process.env.SHOT_DATA, index, { recursive: true, preserveTimestamps: true })
 if (file !== "-") {
   const projects = join(dir, "home", ".claude", "projects", "-work-shop-api")
   mkdirSync(projects, { recursive: true })

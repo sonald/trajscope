@@ -2,6 +2,7 @@
 //! with the home page (board Home, 05 M2-7) and searching every session (board Sessions,
 //! 05 M2-6), and the reader. Started without a file.
 
+mod datasets;
 mod dropped;
 mod export;
 mod first;
@@ -192,6 +193,16 @@ pub struct AppView {
     filtering: Option<Task<()>>,
     /// Datasets in the index: (name, trajectories, tasks).
     pub datasets: Vec<(String, usize, usize)>,
+    /// 数据集: the imported datasets in page order, their cards, the chosen one in full (read
+    /// off the main thread), and the one a first Delete asked about.
+    pub ds_list: Vec<tscope_service::datasets::Listed>,
+    pub ds_cards: Vec<tscope_service::dataset_view::Card>,
+    pub ds_page: Option<tscope_service::dataset_view::Page>,
+    pub ds_removing: Option<String>,
+    ds_cards_work: Option<Task<()>>,
+    ds_page_work: Option<Task<()>>,
+    /// 改映射 from the 数据集 page: the dataset's files, imported again instead of downloading.
+    pub map_local: Option<Vec<PathBuf>>,
     /// The dataset whose tasks are shown, the tab, and the table.
     pub dataset: Option<String>,
     pub task_tab: tscope_service::tasks::Verdict,
@@ -389,6 +400,13 @@ impl AppView {
             kept_stale: true,
             filtering: None,
             datasets: Vec::new(),
+            ds_list: Vec::new(),
+            ds_cards: Vec::new(),
+            ds_page: None,
+            ds_removing: None,
+            ds_cards_work: None,
+            ds_page_work: None,
+            map_local: None,
             dataset: None,
             task_tab: tscope_service::tasks::Verdict::All,
             task_table: None,
@@ -489,6 +507,9 @@ impl AppView {
         if finished && !self.job_state.finished {
             self.job_state = st;
             self.load_recent(cx);
+            if self.screen == Screen::Datasets {
+                self.load_datasets(cx);
+            }
             if let Some(name) = self.open_when_indexed.take() {
                 self.datasets = tscope_service::tasks::datasets_at(&self.o.data).unwrap_or_default();
                 if self.datasets.iter().any(|d| d.0 == name) {
@@ -737,6 +758,11 @@ impl AppView {
         self.loading_stats.is_some()
     }
 
+    /// The datasets page's cards or chosen dataset still being read.
+    pub fn is_loading_datasets(&self) -> bool {
+        self.ds_cards_work.is_some() || self.ds_page_work.is_some()
+    }
+
     /// 周 / 月: the span's own query goes in the box.
     pub fn set_stats_span(&mut self, span: tscope_service::stats::Span, window: &mut Window, cx: &mut Context<Self>) {
         self.stats_span = span;
@@ -748,15 +774,6 @@ impl AppView {
     pub fn set_stats_query(&mut self, tql: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.stats_query.update(cx, |s, cx| s.set_value(tql.to_string(), window, cx));
         self.run_stats(cx);
-    }
-
-    /// The datasets page.
-    pub fn enter_datasets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.screen = Screen::Datasets;
-        self.cursor = 0;
-        self.datasets = tscope_service::tasks::datasets_at(&self.o.data).unwrap_or_default();
-        window.focus(&self.focus, cx);
-        cx.notify();
     }
 
     /// A dataset's task table, worked out off the main thread.
@@ -842,6 +859,7 @@ impl AppView {
     /// Open the 打开 HuggingFace 数据集 dialog.
     pub fn open_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.opening = Some(Opening::Typing);
+        self.map_local = None;
         self.ds_input.update(cx, |s, cx| s.focus(window, cx));
         cx.notify();
     }
@@ -850,6 +868,7 @@ impl AppView {
         // A download keeps going in the background only while the dialog shows it.
         self.getting = None;
         self.opening = None;
+        self.map_local = None;
         self.editing_map = false;
         self.map_inputs.clear();
         window.focus(&self.focus, cx);
@@ -911,6 +930,27 @@ impl AppView {
     /// Download what is missing, import, and index; then show the tasks.
     pub fn get_dataset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Opening::Listed { name, .. }) = self.opening.clone() else { return };
+        // 改映射 from the 数据集 page: its own files again, with the mapping as it is now.
+        if let (Some(files), Some(m)) = (self.map_local.clone(), self.map_edit.as_ref().map(|e| e.mapping.clone())) {
+            self.opening = Some(Opening::Getting { name: name.clone(), file: "重新导入".into(), have: 0, size: 0 });
+            let (data, n) = (self.o.data.clone(), name.clone());
+            let work = cx.background_spawn(async move {
+                tscope_service::datasets::import_mapped(&data, &files, Some(m), Some(&n), &[])
+            });
+            self.getting = Some(cx.spawn_in(window, async move |this, cx| {
+                let result = work.await;
+                let _ = this.update_in(cx, |v, window, cx| {
+                    match result {
+                        Ok(_) => v.index_imported(&name, window, cx),
+                        Err(e) => v.opening = Some(Opening::Failed(format!("{e:#}"))),
+                    }
+                    v.getting = None;
+                    cx.notify();
+                });
+            }));
+            cx.notify();
+            return;
+        }
         self.opening = Some(Opening::Getting { name: name.clone(), file: String::new(), have: 0, size: 0 });
         let (data, asked, progress) = (self.o.data.clone(), name.clone(), self.get_progress.clone());
         let mapping = self.map_edit.as_ref().and_then(tscope_service::mapedit::MapEdit::to_import);
@@ -944,18 +984,7 @@ impl AppView {
             let result = work.await;
             let _ = this.update_in(cx, |v, window, cx| {
                 match result {
-                    Ok(tscope_service::remote::Got::Ready { .. }) => {
-                        v.opening = Some(Opening::Indexing { name: name.clone() });
-                        v.open_when_indexed = Some(name.clone());
-                        let source = tscope_service::datasets::source(&v.o.data);
-                        if v.job.state().sources.iter().any(|s| s.source.root == source.root) {
-                            v.job.again();
-                        } else {
-                            v.job.add(source);
-                        }
-                        v.job_state = v.job.state();
-                        v.watch_job(window, cx);
-                    }
+                    Ok(tscope_service::remote::Got::Ready { .. }) => v.index_imported(&name, window, cx),
                     Ok(tscope_service::remote::Got::Declined) => v.opening = None,
                     Err(e) => v.opening = Some(Opening::Failed(format!("{e:#}"))),
                 }
@@ -964,6 +993,20 @@ impl AppView {
             });
         }));
         cx.notify();
+    }
+
+    /// Imported `name`: index the datasets folder again, then show its tasks.
+    fn index_imported(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.opening = Some(Opening::Indexing { name: name.to_string() });
+        self.open_when_indexed = Some(name.to_string());
+        let source = tscope_service::datasets::source(&self.o.data);
+        if self.job.state().sources.iter().any(|s| s.source.root == source.root) {
+            self.job.again();
+        } else {
+            self.job.add(source);
+        }
+        self.job_state = self.job.state();
+        self.watch_job(window, cx);
     }
 
     /// The page that searches every session, with the keys in its box.
@@ -1229,6 +1272,11 @@ impl AppView {
             }
             return true;
         }
+        if self.screen == Screen::Datasets && self.ds_removing.is_some() && key != "delete" {
+            // Anything but a second Delete leaves the dataset in.
+            (self.ds_removing, self.notice) = (None, None);
+            cx.notify();
+        }
         let no_box = matches!(
             self.screen,
             Screen::Home
@@ -1245,7 +1293,7 @@ impl AppView {
             Screen::Datasets | Screen::Tasks | Screen::Group | Screen::Stats | Screen::Settings | Screen::Review
         );
         let len = match self.screen {
-            Screen::Datasets => tscope_service::datasets::listed(&self.o.data).len(),
+            Screen::Datasets => self.ds_list.len(),
             Screen::Tasks => self.task_table.as_ref().map_or(0, |t| t.rows.len()),
             Screen::Group => self.group.as_ref().map_or(0, |g| g.samples.len()),
             Screen::Stats => self.stats.as_ref().map_or(0, |p| p.top.len()),
@@ -1284,20 +1332,23 @@ impl AppView {
                 self.cursor = (self.cursor + 1).min(len.saturating_sub(1));
                 self.settings_keyed();
                 self.stats_scroll.scroll_to_item(self.cursor);
+                if self.screen == Screen::Datasets {
+                    self.load_ds_page(cx);
+                }
             }
             (_, "k" | "up") if lists => {
                 self.cursor = self.cursor.saturating_sub(1);
                 self.settings_keyed();
                 self.stats_scroll.scroll_to_item(self.cursor);
+                if self.screen == Screen::Datasets {
+                    self.load_ds_page(cx);
+                }
             }
             // 打开 HuggingFace 数据集, as the terminal has it.
             (Screen::Datasets, "o") => self.open_dialog(window, cx),
-            (Screen::Datasets, "enter") => {
-                if let Some(d) = tscope_service::datasets::listed(&self.o.data).get(self.cursor) {
-                    let name = d.name.clone();
-                    self.show_tasks(&name, cx);
-                }
-            }
+            (Screen::Datasets, "enter") => self.open_dataset_tab(tscope_service::tasks::Verdict::All, cx),
+            (Screen::Datasets, "delete") => self.remove_dataset(window, cx),
+            (Screen::Datasets, "m") => self.map_dataset(window, cx),
             (Screen::Tasks, "enter") => {
                 if let Some(t) =
                     self.task_table.as_ref().and_then(|t| t.rows.get(self.cursor)).map(|r| r.task_id.clone())
@@ -1548,51 +1599,6 @@ impl AppView {
 impl AppView {
     /// 数据集 (board Data-open, behind its dialog): the datasets imported, and the way to open
     /// one from the Hub.
-    fn datasets_page(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let listed = tscope_service::datasets::listed(&self.o.data);
-        let head = div()
-            .flex()
-            .items_end()
-            .gap(px(16.))
-            .child(
-                div()
-                    .flex_1()
-                    .text_size(px(24.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .line_height(relative(1.3))
-                    .child("数据集"),
-            )
-            .when(!listed.is_empty(), |d| {
-                d.child(
-                    button("open-ds", "打开 HuggingFace 数据集", false, p)
-                        .on_click(cx.listener(|this, _, window, cx| this.open_dialog(window, cx))),
-                )
-            });
-        let body = if listed.is_empty() {
-            div()
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap(px(16.))
-                .py(px(48.))
-                .border_t_1()
-                .border_color(p.line)
-                .child(div().text_color(p.muted).child("还没有打开过数据集。"))
-                .child(
-                    button("open-ds-empty", "打开 HuggingFace 数据集", true, p)
-                        .on_click(cx.listener(|this, _, window, cx| this.open_dialog(window, cx))),
-                )
-        } else {
-            div().flex().flex_col().children(listed.into_iter().enumerate().map(|(i, d)| {
-                let name = d.name.clone();
-                let sub = format!("{} 行 · {} 条轨迹 · 预设 {}", d.rows, d.trajectories, d.preset);
-                list_row(("ds", i), None, &d.name, &sub, "", false, i == self.cursor, p, &self.o.theme)
-                    .on_click(cx.listener(move |this, _, _, cx| this.show_tasks(&name, cx)))
-            }))
-        };
-        div().flex_1().min_h_0().flex().justify_center().child(Self::column(1080.).gap(px(28.)).child(head).child(body))
-    }
-
     /// One dataset's tasks (board Data-tasks): tabs by verdict, a table of tasks.
     fn tasks_page(&self, p: Palette, cx: &mut Context<Self>) -> Div {
         let name = self.dataset.clone().unwrap_or_default();
@@ -2102,9 +2108,13 @@ impl Render for AppView {
                 .flex_col()
                 .child(self.nav(p, cx))
                 .child(self.sessions_page(p, window, cx)),
-            Screen::Datasets => {
-                div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.datasets_page(p, cx))
-            }
+            Screen::Datasets => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(self.nav(p, cx))
+                .child(self.datasets_page(p, window, cx)),
             Screen::Tasks => {
                 div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.tasks_page(p, cx))
             }

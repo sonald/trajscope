@@ -249,7 +249,8 @@ fn the_shell_opens_what_is_dropped_by_what_it_is() {
     let names: Vec<(String, usize)> = sh.datasets.iter().map(|d| (d.name.clone(), d.trajectories)).collect();
     assert_eq!(
         names.iter().map(|(n, t)| (n.as_str(), *t)).collect::<Vec<_>>(),
-        [("run-b-vf-results", 2), ("vf-results", 3), ("vf-results-2", 1)]
+        // In the order they came in (design/v4 b3-datasets).
+        [("vf-results", 3), ("run-b-vf-results", 2), ("vf-results-2", 1)]
     );
 
     // Over a box nothing opens underneath it.

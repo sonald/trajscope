@@ -363,3 +363,62 @@ fn two_samples_compared() {
     assert_eq!(c.rows[3].left.as_ref().unwrap().title, "edit 1");
     assert_eq!(c.rows[3].right.as_ref().unwrap().step, 4);
 }
+
+/// v4 5a: the 数据集 page's cards and page against the synthetic rows' hand count, and
+/// removing one: the index forgets it, the file it came from stays.
+#[test]
+fn the_datasets_page_and_removing_one() {
+    use tscope_service::dataset_view::{cards, page, remove_question};
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("index");
+    let all = fixtures_gen::dataset_rows();
+    let mut files = Vec::new();
+    for (preset, rows) in &all {
+        let f = jsonl(dir.path(), &preset.replace('/', "_"), rows);
+        import(&data, &f, None, Some(preset)).unwrap();
+        files.push(f);
+    }
+    index(&data);
+    let now = 1_797_000_000_000;
+    let c = cards(&data, None, now, 8 * 3600).unwrap();
+    assert_eq!(c.len(), all.len());
+    // CodeScout: 2 tasks × 2 rollouts, 1 of 4 passed; one task mixed, one all failed.
+    let cs = c.iter().find(|c| c.name == "OpenHands/CodeScout_Training_Rollouts").unwrap();
+    assert_eq!((cs.tasks, cs.samples, cs.passed, cs.evaluated, cs.rate.as_str()), (2, 4, 1, 4, "25%"));
+    let kinds: Vec<(&str, usize)> = cs.kinds.iter().map(|k| (k.kind, k.n)).collect();
+    assert_eq!(kinds, [("mixed", 1), ("passed", 0), ("failed", 1), ("unevaluated", 0), ("infra", 0)]);
+    assert!(cs.sub.starts_with("2 道题 × 2 条采样"), "{}", cs.sub);
+    // SWE-Gym: one task each passed, failed, not evaluated.
+    let p = page(&data, "SWE-Gym/OpenHands-Sampled-Trajectories", None, None, now, 8 * 3600).unwrap();
+    let kinds: Vec<usize> = p.card.kinds.iter().map(|k| k.n).collect();
+    assert_eq!(kinds, [0, 1, 1, 1, 0]);
+    assert_eq!(p.card.rate, "50%");
+    assert!(p.meta.starts_with("SWE-Gym/OpenHands-Sampled-Trajectories 的格式 · 本机文件 "), "{}", p.meta);
+    assert!(p.format.iter().any(|f| f.what == "题目"), "{:?}", p.format);
+    assert_eq!(p.repos.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["demo"]);
+    assert!(page(&data, "nope", None, None, now, 0).is_err());
+
+    // The mapping each was read with is kept beside it (for 认出来的格式 and 改映射).
+    let m = tscope_service::datasets::mapping_in(&data, "OpenHands/CodeScout_Training_Rollouts").unwrap();
+    assert_eq!(m.name, "OpenHands/CodeScout_Training_Rollouts");
+    let (src, _) =
+        tscope_service::dataset_view::mapping_for(&data, "OpenHands/CodeScout_Training_Rollouts", None).unwrap();
+    assert_eq!(src, [files[1].clone()]);
+
+    // Removing: asked first, then only the index's copy goes.
+    let q = remove_question(&data, "OpenHands/CodeScout_Training_Rollouts", None, "Delete");
+    assert!(q.starts_with("再按一次 Delete 移除 OpenHands/CodeScout_Training_Rollouts（只删索引里的，"), "{q}");
+    let before = std::fs::read(&files[1]).unwrap();
+    tscope_service::datasets::remove(&data, "OpenHands/CodeScout_Training_Rollouts").unwrap();
+    assert_eq!(std::fs::read(&files[1]).unwrap(), before, "the file it came from is untouched");
+    let store = open_store_reader(&data).unwrap();
+    let q = Query::open(&store).unwrap();
+    assert_eq!(
+        q.number("select count(*) from trajectories where dataset = 'OpenHands/CodeScout_Training_Rollouts'").unwrap(),
+        0
+    );
+    drop(q);
+    drop(store);
+    assert_eq!(cards(&data, None, now, 0).unwrap().len(), all.len() - 1);
+    assert!(tscope_service::datasets::remove(&data, "OpenHands/CodeScout_Training_Rollouts").is_err());
+}

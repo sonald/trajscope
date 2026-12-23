@@ -88,6 +88,8 @@ name = "数据集"
 parent = "list"
 [scope.datasets.actions]
 open_hub = { keys = ["o"], name = "打开 HuggingFace 数据集" }
+remove = { keys = ["delete"], name = "移除（只删索引里的，原文件不动）" }
+mapping = { keys = ["m"], name = "改映射" }
 back = { keys = ["escape"], name = "回主页" }
 
 [scope.tasks]

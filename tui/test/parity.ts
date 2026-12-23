@@ -53,6 +53,23 @@ function state(vm: any, rows: any[]): any {
     }
     case "datasets":
       s.cursor = vm.cursor
+      // 数据集 (design/v4 b3-datasets): the cards, the chosen one, the first Delete's question.
+      s.datasets = {
+        cards: p.datasets.map((c: any) => [c.name, c.rate, c.kinds.map((k: any) => k.n), c.about]),
+        page: p.page
+          ? {
+              name: p.page.card.name,
+              steps: p.page.steps ? p.page.steps.note : null,
+              endings: p.page.endings.map((e: any) => [e.name, String(e.n)]),
+              format: p.page.format.map((f: any) => [f.what, f.column]),
+              judges: p.page.judges.map((j: any) => [j.name, j.trial, j.run]),
+              repos: p.page.repos.map((r: any) => [r.name, r.rate]),
+            }
+          : null,
+        removing: p.removing ?? null,
+        // Up to where the file is named (each side writes ~ for its own home).
+        question: p.removing ? vm.notice.split("（")[0] : null,
+      }
       break
     case "stats":
       s.cursor = vm.cursor

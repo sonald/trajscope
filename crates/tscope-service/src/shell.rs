@@ -83,6 +83,11 @@ pub struct Shell {
     pub found_total: usize,
     // 数据集
     pub datasets: Vec<crate::datasets::Listed>,
+    /// The 数据集 page: every dataset's card, the chosen one in full, and the one a first
+    /// Delete asked about.
+    pub ds_cards: Vec<crate::dataset_view::Card>,
+    pub ds_page: Option<crate::dataset_view::Page>,
+    pub ds_removing: Option<String>,
     pub dataset: Option<String>,
     pub task_tab: Verdict,
     pub tasks: Option<crate::tasks::TaskTable>,
@@ -197,6 +202,9 @@ impl Shell {
             found_every: Vec::new(),
             found_total: 0,
             datasets: Vec::new(),
+            ds_cards: Vec::new(),
+            ds_page: None,
+            ds_removing: None,
             dataset: None,
             task_tab: Verdict::All,
             tasks: None,
@@ -251,7 +259,7 @@ impl Shell {
         self.screen = Screen::Home;
         self.home =
             crate::home::home(&self.data, self.now(), crate::home::HOME_ROWS, self.tz_offset_min).unwrap_or_default();
-        self.datasets = crate::datasets::listed(&self.data);
+        self.datasets = crate::dataset_view::ordered(&self.data);
         self.cursor = self.cursor.min(self.home.recent.len().saturating_sub(1));
         match &self.home.resume {
             Some((p, _)) => {
@@ -450,8 +458,72 @@ impl Shell {
 
     pub fn enter_datasets(&mut self) {
         self.screen = Screen::Datasets;
-        self.datasets = crate::datasets::listed(&self.data);
+        self.datasets = crate::dataset_view::ordered(&self.data);
+        let config = self.config();
+        self.ds_cards = crate::dataset_view::cards(&self.data, config.as_deref(), self.now(), self.tz_offset_min)
+            .unwrap_or_default();
         self.cursor = 0;
+        (self.ds_page, self.ds_removing) = (None, None);
+        self.sync_dataset_page();
+    }
+
+    /// The chosen dataset in full, read again when the cursor moved to another.
+    fn sync_dataset_page(&mut self) {
+        let Some(name) = self.datasets.get(self.cursor).map(|d| d.name.clone()) else {
+            self.ds_page = None;
+            return;
+        };
+        if self.ds_page.as_ref().is_some_and(|p| p.card.name == name) {
+            return;
+        }
+        let (config, home) = (self.config(), std::env::var_os("HOME").map(PathBuf::from));
+        self.ds_page = crate::dataset_view::page(
+            &self.data,
+            &name,
+            config.as_deref(),
+            home.as_deref(),
+            self.now(),
+            self.tz_offset_min,
+        )
+        .ok();
+    }
+
+    /// Delete on 数据集: the first asks, the second takes it out of the index.
+    fn remove_dataset(&mut self) {
+        let Some(name) = self.datasets.get(self.cursor).map(|d| d.name.clone()) else { return };
+        if self.ds_removing.as_deref() != Some(name.as_str()) {
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            let key = self.keymap.hint("datasets.remove");
+            self.notice = Some(crate::dataset_view::remove_question(&self.data, &name, home.as_deref(), &key));
+            self.ds_removing = Some(name);
+            return;
+        }
+        self.ds_removing = None;
+        match crate::datasets::remove(&self.data, &name) {
+            Ok(()) => {
+                if self.dataset.as_deref() == Some(name.as_str()) {
+                    (self.dataset, self.tasks, self.group, self.compare) = (None, None, None, None);
+                }
+                let at = self.cursor;
+                self.enter_datasets();
+                self.cursor = at.min(self.datasets.len().saturating_sub(1));
+                self.sync_dataset_page();
+                self.notice = Some(format!("移除了 {name}（原来的文件没动）"));
+            }
+            Err(e) => self.fail(e),
+        }
+    }
+
+    /// `m` on 数据集: 改映射 for the chosen dataset, its files read again with the change.
+    fn map_dataset(&mut self) {
+        let Some(name) = self.datasets.get(self.cursor).map(|d| d.name.clone()) else { return };
+        let config = self.config();
+        match crate::dataset_view::mapping_for(&self.data, &name, config.as_deref()) {
+            Ok((files, m)) => {
+                self.hub_open = Some(crate::hub_open::HubOpen::local(self.data.clone(), config, &name, files, m))
+            }
+            Err(e) => self.notice = Some(e),
+        }
     }
 
     pub fn show_tasks(&mut self, name: &str) {
@@ -741,10 +813,18 @@ impl Shell {
     pub fn key(&mut self, k: &str) -> bool {
         // Your keys become the actions' standard keys; a default you moved does nothing.
         let Some(k) = self.keymap.translate(&self.scopes(), k) else { return false };
+        if self.screen == Screen::Datasets && self.ds_removing.is_some() && k != "delete" {
+            // Anything but a second Delete leaves the dataset in.
+            self.ds_removing = None;
+            self.notice = None;
+        }
         let used = self.key_inner(&k);
         self.pump();
         if self.screen == Screen::Sessions {
             self.update_preview();
+        }
+        if self.screen == Screen::Datasets {
+            self.sync_dataset_page();
         }
         used
     }
@@ -1360,6 +1440,14 @@ impl Shell {
                 self.screen = Screen::Group;
                 true
             }
+            (Screen::Datasets, "delete") => {
+                self.remove_dataset();
+                true
+            }
+            (Screen::Datasets, "m") => {
+                self.map_dataset();
+                true
+            }
             (Screen::Datasets | Screen::Stats, "escape") => {
                 self.enter_home();
                 true
@@ -1558,7 +1646,18 @@ impl Shell {
                 "status": crate::sessions::found_status(&self.found, self.found_every.len(), self.found_total, &self.query, false),
             }),
             Screen::Datasets => json!({
-                "datasets": self.datasets.iter().map(|d| json!({"name": d.name, "preset": d.preset, "rows": d.rows, "trajectories": d.trajectories})).collect::<Vec<_>>(),
+                "title": "数据集",
+                "count": crate::dataset_view::count_text(self.ds_cards.len()),
+                "datasets": self.ds_cards,
+                "page": self.ds_page,
+                "removing": self.ds_removing,
+                "legend": crate::dataset_view::KINDS.iter().map(|k| json!({"kind": crate::dataset_view::kind_code(*k), "name": k.text()})).collect::<Vec<_>>(),
+                "keys": {
+                    "down": self.keymap.hint("list.down"), "up": self.keymap.hint("list.up"),
+                    "open": self.keymap.hint("list.open"), "hub": self.keymap.hint("datasets.open_hub"),
+                    "remove": self.keymap.hint("datasets.remove"), "mapping": self.keymap.hint("datasets.mapping"),
+                    "back": self.keymap.hint("datasets.back"), "judges": self.keymap.hint("global.judges"),
+                },
             }),
             Screen::Tasks => match &self.tasks {
                 Some(t) => json!({

@@ -344,8 +344,10 @@ function hints(vm: Json): string {
       if (f?.at != null) return `←/→ 换筛选   Enter 展开   ${k.clear_filters ?? "Ctrl+R"} 清掉筛选   Esc 回列表`
       return `${k.move ?? "↑/↓"} 选   ${k.open ?? "Enter"} 打开   ${k.filters ?? "Tab"} 到筛选   ${k.clear ?? "Esc"} 清空/回主页   ${k.export ?? "Ctrl+E"} 导出   ${k.help ?? "F1"} 全部快捷键`
     }
-    case "datasets":
-      return "j/k 移动 · Enter 打开 · o 打开 HuggingFace 数据集 · Esc 回主页"
+    case "datasets": {
+      const k = vm.page?.keys ?? {}
+      return `${k.down ?? "j"}/${k.up ?? "k"} 选   ${k.open ?? "Enter"} 题目表   ${k.hub ?? "o"} 打开   ${k.remove ?? "Delete"} 移除   ${k.mapping ?? "m"} 改映射   ${k.back ?? "Esc"} 回主页`
+    }
     case "tasks":
       return "j/k 移动 · Tab 换页签 · Enter 看这道题的采样 · Ctrl+E 导出 · Backspace 回数据集"
     case "group":
@@ -1290,19 +1292,191 @@ function preview(frame: Frame, R: Rect, p: Json, keys: Json, st: Styles, ui: Ui)
   }
 }
 
+/** `n` cells of one kind of task (design/v4 B3): 有对有错 grey, 全对 ink, 全错 red (solid cells
+ *  when the palette is known), 未评测 ░, 环境问题 ╱. */
+function kindCells(frame: Frame, x: number, y: number, n: number, kind: string, st: Styles) {
+  if (n <= 0) return
+  const c = st.pal
+  if (kind === "unevaluated") return text(frame, x, y, "░".repeat(n), st.muted)
+  if (kind === "infra") return text(frame, x, y, "╱".repeat(n), st.muted)
+  const color = c && (kind === "mixed" ? c.line2 : kind === "passed" ? c.ink : c.bad)
+  if (color) text(frame, x, y, " ".repeat(n), frame.styles.style({ bg: color }))
+  else text(frame, x, y, "█".repeat(n), kind === "passed" ? st.base : kind === "failed" ? st.bad : st.kind.track)
+}
+
+/** The tasks by kind as one bar `w` cells wide, a cell between kinds. */
+function kindBar(frame: Frame, x: number, y: number, w: number, kinds: Json[], st: Styles) {
+  const shown = kinds.filter((k) => k.n > 0)
+  const total = Math.max(1, shown.reduce((a, k) => a + k.n, 0))
+  const room = w - (shown.length - 1)
+  let cx = x
+  shown.forEach((k, i) => {
+    const n = i === shown.length - 1 ? x + w - cx : Math.max(1, Math.round((k.n / total) * room))
+    kindCells(frame, cx, y, n, k.kind, st)
+    cx += n + 1
+  })
+}
+
+function swatchCell(frame: Frame, x: number, y: number, kind: string, st: Styles) {
+  kindCells(frame, x, y, 1, kind, st)
+}
+
+/** 数据集 (design/v4 b3-datasets): the datasets as cards on the left (a bar of their tasks by
+ *  kind, the share of samples that passed), the chosen one on the right. */
 function datasets(frame: Frame, r: Rect, vm: Json, st: Styles) {
+  const p = vm.page
+  const keys = p.keys ?? {}
+  const LW = Math.min(60, Math.max(40, Math.floor(r.columns * 0.3)))
   let y = r.y
-  title(frame, r, y++, "数据集", st)
-  y++
-  const ds = vm.page.datasets
-  if (!ds.length) {
-    put(frame, r.x, y, "还没有打开过数据集。按 o 打开 HuggingFace 上的数据集。", r.columns, st.muted)
+  const x0 = put2(frame, r.x, y, p.title ?? "数据集", st.bold)
+  put(frame, x0 + 2, y, p.count ?? "", LW - (x0 + 2 - r.x), st.muted)
+  y += 2
+  box(frame, { x: r.x, y, columns: LW, rows: 3 }, st)
+  put(frame, r.x + 2, y + 1, "打开 HuggingFace 数据集：组织/名字", LW - 8, st.muted)
+  right(frame, r.x + LW - 5, y + 1, keys.hub ?? "o", 3, st.bold)
+  y += 3
+  put(frame, r.x, y, "也可以把文件或目录的路径粘贴进来", LW, st.muted)
+  y += 2
+  const cards: Json[] = p.datasets ?? []
+  if (!cards.length) put(frame, r.x, y, "还没有导入过数据集。", LW, st.muted)
+  cards.forEach((c, i) => {
+    if (y + 4 > r.y + r.rows) return
+    const on = i === vm.cursor
+    if (on) {
+      paint(frame, { x: r.x, y, columns: LW, rows: 4 }, st.sel)
+      for (let k = 0; k < 4; k++) text(frame, r.x, y + k, "▌", st.selBold)
+    }
+    const cx = r.x + 2
+    const cw = LW - 3
+    put(frame, cx, y, c.name, cw - 8, on ? st.selBold : st.bold)
+    right(frame, cx, y, c.rate, cw, on ? st.selBold : st.bold)
+    kindBar(frame, cx, y + 1, Math.min(28, cw - 12), c.kinds ?? [], st)
+    right(frame, cx, y + 1, "采样通过", cw, on ? st.sel : st.muted)
+    // × is ambiguous-width in terminals: x.
+    put(frame, cx, y + 2, String(c.sub).replace(" × ", " x "), cw, on ? st.sel : st.muted)
+    put(frame, cx, y + 3, c.about, cw, on ? st.sel : st.muted)
+    y += 5
+  })
+  if (cards.length && y < r.y + r.rows) {
+    let lx = r.x + 2
+    for (const k of p.legend ?? []) {
+      swatchCell(frame, lx, y, k.kind, st)
+      lx = put2(frame, lx + 2, y, k.name, st.muted) + 3
+    }
+  }
+  for (let yy = r.y; yy < r.y + r.rows; yy++) text(frame, r.x + LW + 2, yy, "│", st.kind.track)
+  const g = p.page
+  const RX = r.x + LW + 5
+  const RW = r.x + r.columns - RX
+  if (!g) {
+    if (cards.length) put(frame, RX, r.y, "正在读……", RW, st.muted)
     return
   }
-  ds.forEach((d: Json, i: number) => {
-    const on = i === vm.cursor
-    line(frame, r, y++, d.name, `${d.rows} 行 · ${d.trajectories} 条轨迹`, st, on ? st.sel : undefined, on ? st.sel : undefined)
-    put(frame, r.x + 2, y++, `预设 ${d.preset}`, r.columns - 2, st.muted)
+  // The name and where it came from; the tasks by kind; the kinds as tabs into the task table.
+  let ry = r.y
+  const open = `${keys.open ?? "Enter"} 打开题目表`
+  const nx = put2(frame, RX, ry, g.card.name, st.bold)
+  put(frame, nx + 2, ry, g.meta, RX + RW - nx - 2 - widthOf(open) - 3, st.muted)
+  right(frame, RX, ry, open, RW, st.bold)
+  ry += 2
+  kindBar(frame, RX, ry, RW, g.card.kinds, st)
+  ry += 2
+  let tx = put2(frame, RX, ry, `全部 ${g.card.tasks}`, st.bold) + 4
+  for (const k of g.card.kinds as Json[]) {
+    if (!k.n) continue
+    swatchCell(frame, tx, ry, k.kind, st)
+    tx = put2(frame, tx + 2, ry, `${k.name} ${k.n}`, st.muted) + 4
+  }
+  ry += 2
+  const half = Math.floor((RW - 4) / 2)
+  const R2 = RX + half + 4
+  // 走了几步 and 怎么结束的.
+  let ly = ry
+  put(frame, RX, ly++, "走了几步", half, st.bold)
+  if (g.steps) {
+    for (const l of wrap(g.steps.note, half)) put(frame, RX, ly++, l, half, st.muted)
+    ly++
+    const bins: [number, number][] = g.steps.bins
+    const most = Math.max(1, ...bins.map(([a, b]) => Math.max(a, b)))
+    const up = 5
+    const down = 4
+    const pitch = Math.max(2, Math.floor(half / Math.max(1, bins.length)))
+    const bw = Math.max(1, Math.min(4, Math.floor(pitch / 2)))
+    const base = ly + up
+    for (let c = RX; c < RX + pitch * bins.length; c++) text(frame, c, base, "─", st.kind.track)
+    bins.forEach(([a, b], i) => {
+      const bx = RX + i * pitch + Math.floor((pitch - bw) / 2)
+      const na = a ? Math.max(1, Math.round((a / most) * up)) : 0
+      const nb = b ? Math.max(1, Math.round((b / most) * down)) : 0
+      for (let k = 0; k < na; k++) kindCells(frame, bx, base - 1 - k, bw, "passed", st)
+      for (let k = 0; k < nb; k++) kindCells(frame, bx, base + 1 + k, bw, "failed", st)
+    })
+    ly = base + down + 1
+    for (const [i, label] of g.steps.ticks as [number, string][]) put(frame, RX + i * pitch, ly, label, pitch * 3, st.muted)
+    right(frame, RX, ly, "步数", pitch * bins.length, st.muted)
+    ly++
+  } else put(frame, RX, ly++, "这份数据的采样没有分步", half, st.muted)
+  let ey = ry
+  put(frame, R2, ey++, "怎么结束的", half, st.bold)
+  ey++
+  const ends: Json[] = g.endings ?? []
+  if (!ends.length) put(frame, R2, ey++, "这份数据没有记结束方式", half, st.muted)
+  const emost = Math.max(1, ...ends.map((e) => e.n))
+  const ebar = Math.max(6, half - 22)
+  for (const e of ends) {
+    put(frame, R2, ey, e.name, 10, undefined)
+    const n = Math.max(1, Math.round((e.n / emost) * ebar))
+    if (e.infra) text(frame, R2 + 11, ey, "╱".repeat(n), st.muted)
+    else text(frame, R2 + 11, ey, "▆".repeat(n), st.muted)
+    put(frame, R2 + 12 + n, ey, String(e.n), 8, st.muted)
+    ey++
+  }
+  // 认出来的格式 and 判定列.
+  ry = Math.max(ly, ey) + 1
+  let fy = ry
+  const fx = put2(frame, RX, fy, "认出来的格式", st.bold)
+  put(frame, fx + 2, fy, g.format_by, half - (fx + 2 - RX) - 10, st.muted)
+  right(frame, RX, fy++, `${keys.mapping ?? "m"} 改映射`, half, st.muted)
+  for (const f of g.format ?? []) {
+    put(frame, RX, fy, f.what, 8, undefined)
+    const cx2 = put2(frame, RX + 9, fy, f.column, st.bold, half - 9)
+    put(frame, cx2 + 2, fy, f.note, RX + half - cx2 - 2, st.muted)
+    fy++
+  }
+  let jy = ry
+  put(frame, R2, jy, "判定列", half, st.bold)
+  right(frame, R2, jy++, `${keys.judges ?? "p"} 加一列`, half, st.muted)
+  const js: Json[] = g.judges ?? []
+  if (!js.length) put(frame, R2, jy++, "还没有判定列问过这个数据集", half, st.muted)
+  for (const j of js) {
+    const run = j.run ?? ""
+    const jx = put2(frame, R2, jy, j.name, undefined, half - widthOf(run) - 2)
+    put(frame, jx + 2, jy, j.trial, R2 + half - jx - 2 - widthOf(run) - 2, j.failed ? st.bad : st.muted)
+    right(frame, R2, jy, run, half, undefined)
+    jy++
+  }
+  // 按仓库: a column per repository, passed (ink) over failed (red), the best first.
+  ry = Math.max(fy, jy) + 1
+  const repos: Json[] = g.repos ?? []
+  if (!repos.length || ry + 6 > r.y + r.rows) return
+  const rx = put2(frame, RX, ry, "按仓库", st.bold)
+  put(frame, rx + 2, ry++, "题目名 __ 前面那段；黑色是通过的采样，红色是没通过的，按通过率排", RW - (rx + 2 - RX), st.muted)
+  ry++
+  const h = Math.max(3, Math.min(6, r.y + r.rows - ry - 2))
+  const pitch = Math.max(8, Math.floor(RW / repos.length))
+  const shown = repos.slice(0, Math.floor(RW / pitch))
+  const rmost = Math.max(1, ...shown.map((x) => x.passed + x.failed))
+  const base = ry + h + 1
+  shown.forEach((x, i) => {
+    const all = x.passed + x.failed
+    const cells = Math.max(1, Math.round((all / rmost) * h))
+    const pass = x.passed ? Math.max(1, Math.round((x.passed / all) * cells)) : 0
+    const bx = RX + i * pitch + Math.floor((pitch - 2) / 2)
+    for (let k = 0; k < cells; k++) kindCells(frame, bx, base - 1 - k, 2, k >= cells - pass ? "passed" : "failed", st)
+    const pct = String(x.rate)
+    put(frame, RX + i * pitch + Math.floor((pitch - widthOf(pct)) / 2), base - 1 - cells, pct, pitch, undefined)
+    const name = truncate(x.name, pitch - 1)
+    put(frame, RX + i * pitch + Math.max(0, Math.floor((pitch - widthOf(name)) / 2)), base, name, pitch - 1, st.muted)
   })
 }
 

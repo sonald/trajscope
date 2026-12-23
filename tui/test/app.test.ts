@@ -329,6 +329,65 @@ test("datasets: the task table, a task's samples, one sample and its card", asyn
   assert.equal(a.ui.vm.screen, "tasks")
 })
 
+test("数据集 (v4 5a): the cards and the chosen one; m opens 改映射; Delete asks, then takes it out of the index only", async () => {
+  // An index of its own: this test removes a dataset.
+  const data = join(dir, "ds-index")
+  for (const name of ["demo/flags", "demo/two"]) execFileSync(bin, ["dataset", "add", join(dir, "rows.jsonl"), "--name", name, "--data", data])
+  const before = readFileSync(join(dir, "rows.jsonl"), "utf8")
+  const a = await start({ data, columns: 213 })
+  await a.press("d")
+  assert.equal(a.ui.vm.screen, "datasets")
+  const p = a.ui.vm.page
+  assert.deepEqual(p.datasets.map((c: any) => c.name), ["demo/flags", "demo/two"])
+  assert.equal(p.count, "2 个，都在本机")
+  assert.equal(p.page.card.name, "demo/flags")
+  assert.equal(p.page.card.rate, "25%")
+  assert.deepEqual(p.page.card.kinds.map((k: any) => k.n), [1, 0, 1, 0, 0])
+  for (const s of [/走了几步/, /怎么结束的/, /认出来的格式/, /25% 采样通过|25%/, /Delete 移除/, /m 改映射/]) assert.match(a.screen(), s)
+  await a.press("j")
+  assert.equal(a.ui.vm.page.page.card.name, "demo/two")
+  // m: 改映射 on its own file; Esc back to what it would import, Esc again closes it.
+  await a.press("m")
+  assert.equal(a.ui.vm.hub_open?.local, true)
+  assert.equal(a.ui.vm.hub_open.stage, "mapping")
+  await a.press("escape")
+  assert.equal(a.ui.vm.hub_open.stage, "listed")
+  assert.match(a.screen(), /Enter 按改过的映射重新导入/)
+  await a.press("escape")
+  assert.equal(a.ui.vm.hub_open, null)
+  // m again: 奖励 (the 8th row) emptied, Esc, Enter imports its file again with that; the
+  // dataset keeps the mapping it was read with (m shows it again), the file stays as it was.
+  await a.press("m", ...Array(7).fill("j"), "enter", ...Array(12).fill("backspace"), "enter", "escape", "enter")
+  for (let i = 0; i < 400 && a.ui.vm.hub_open; i++) {
+    await new Promise((r) => setTimeout(r, 25))
+    await a.idle()
+  }
+  assert.equal(a.ui.vm.hub_open, null)
+  assert.equal(a.ui.vm.screen, "tasks")
+  assert.equal(a.ui.vm.notice, "demo/two 导入好了")
+  await a.press("d")
+  const again = a.ui.vm.page.datasets.map((c: any) => [c.name, c.rate, c.kinds.map((k: any) => k.n)])
+  assert.deepEqual(again, [["demo/flags", "25%", [1, 0, 1, 0, 0]], ["demo/two", "25%", [1, 0, 1, 0, 0]]])
+  assert.equal(readFileSync(join(dir, "rows.jsonl"), "utf8"), before)
+  await a.press("j")
+  assert.equal(a.ui.vm.page.page.card.preset, "我的/demo/two")
+  assert.deepEqual(a.ui.vm.page.page.format.map((f: any) => f.what), ["题目", "一步", "结果", "结束方式"])
+  await a.press("m")
+  assert.match(a.ui.vm.hub_open.found, /奖励 0\/4/)
+  await a.press("escape", "escape")
+  // Delete asks; another key takes the question back.
+  await a.press("delete")
+  assert.match(a.ui.vm.notice, /^再按一次 Delete 移除 demo\/two（只删索引里的，/)
+  assert.equal(a.ui.vm.page.removing, "demo/two")
+  await a.press("k")
+  assert.equal(a.ui.vm.page.removing, null)
+  await a.press("j", "delete", "delete")
+  assert.deepEqual(a.ui.vm.page.datasets.map((c: any) => c.name), ["demo/flags"])
+  assert.match(a.ui.vm.notice, /移除了 demo\/two（原来的文件没动）/)
+  assert.equal(readFileSync(join(dir, "rows.jsonl"), "utf8"), before)
+  assert.equal(readdirSync(join(data, "datasets")).length, 1)
+})
+
 test("stats: a query typed and run", async () => {
   const a = await start()
   await a.press("t")
@@ -588,7 +647,8 @@ test("打开 HuggingFace 数据集: o on 数据集, the first rows, 改映射, s
   try {
     const a = await start({ config, data: join(dir, "index-hub"), env: { ...process.env, HF_ENDPOINT: `http://127.0.0.1:${port}` } })
     await a.press("d")
-    assert.match(a.screen(), /按 o 打开 HuggingFace 上的数据集/)
+    assert.match(a.screen(), /还没有导入过数据集。/)
+    assert.match(a.screen(), /打开 HuggingFace 数据集：组织\/…/)
     await a.press("o")
     assert.match(a.screen(), /打开 HuggingFace 数据集/)
     await a.type("demo/qa")
@@ -630,6 +690,8 @@ function rgbOf256(i: number): number {
 }
 /** Block marks: bars and strips, drawn as graphics, not read as text. */
 const MARKS = "▆▚█━▌▁▂▃▄▅▇"
+/** Lines that only divide: the rule between panes, a box's edges. */
+const RULES = "│─┌┐└┘"
 
 function contrast(a: number, b: number): number {
   const lum = (c: number) =>
@@ -670,16 +732,20 @@ test("主题: at 256 colours and true colour the chosen theme's background is pa
     await a.press("d")
     const theme = a.ui.vm.theme
     assert.ok(theme?.colors, name)
-    // Everywhere the theme's background, but the cursor's row, which is the selection's.
+    // Everywhere the theme's background, but the cursor's row, which is the selection's, and the
+    // bars of tasks by kind (design/v4 B3: cells painted 有对有错 / 全对 / 全错).
     const bgs = new Set<string>()
     for (let y = 0; y < 40; y++) for (let x = 0; x < 120; x += 7) bgs.add(String(a.t.cell(x, y).bg).toLowerCase())
     const [bg, sel] = [theme.colors.bg.toLowerCase(), theme.colors.sel.toLowerCase()]
+    const bars = new Set(["line2", "ink", "bad"].map((k) => String(theme.colors[k]).toLowerCase()))
     assert.ok(bgs.has(bg) && bgs.has(sel), `${name}: ${[...bgs]}`)
-    assert.ok([...bgs].every((b) => b === bg || b === sel), `${name}: ${[...bgs]}`)
+    assert.ok([...bgs].every((b) => b === bg || b === sel || bars.has(b)), `${name}: ${[...bgs]}`)
     const cells = at256(a.t)
     assert.ok(cells.length > 50, `${name}: ${cells.length}`)
     for (const c of cells) {
       assert.ok(c.fg >= 0 && c.bg >= 0, `${name}: ${JSON.stringify(c)} drawn in the terminal's own colour`)
+      // The rule between the panes and a box's edge are decoration, drawn faint (as on 会话 and 统计).
+      if (RULES.includes(c.ch)) continue
       const r = contrast(rgbOf256(c.fg), rgbOf256(c.bg))
       assert.ok(r >= 4.5, `${name}: "${c.ch}" ${c.fg} on ${c.bg} contrast ${r.toFixed(2)}`)
     }

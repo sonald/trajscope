@@ -4,6 +4,7 @@ pub mod activity;
 pub mod ask;
 pub mod changes;
 pub mod compare;
+pub mod dataset_view;
 pub mod datasets;
 pub mod detail;
 pub mod dump;
