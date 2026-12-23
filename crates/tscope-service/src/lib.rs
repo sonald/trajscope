@@ -20,6 +20,7 @@ pub mod html;
 pub mod hub_open;
 pub mod index;
 pub mod judge;
+pub mod key_center;
 pub mod keymap;
 pub mod labels;
 pub mod lanes;

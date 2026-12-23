@@ -56,6 +56,8 @@ const BOX_W: f32 = 360.0;
 impl AppView {
     /// The 设置 page, on 模型.
     pub fn enter_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The page, not the key table (as the terminal app's core).
+        self.key_center = None;
         if self.settings.is_none() {
             let url = cx.new(|cx| InputState::new(window, cx).placeholder("https://api.anthropic.com"));
             let key =
@@ -244,6 +246,7 @@ impl AppView {
             Ok(Pressed::Test) => self.test_connection(cx),
             Ok(Pressed::Theme) => self.reload_theme(window, cx),
             Ok(Pressed::Nothing(n)) => self.notice = n,
+            Ok(Pressed::Keys) => self.open_keys(window, cx),
             Err(e) => self.notice = Some(format!("设置存不下：{e:#}")),
         }
         cx.notify();
@@ -399,7 +402,7 @@ impl AppView {
                     .child(div().text_size(px(15.)).text_color(p.muted).child("改了马上生效")),
             )
             .child(self.model_section(&page, &cur, p, cx))
-            .child(self.keys_section(&page, &cur, p));
+            .child(self.keys_section(&page, &cur, p, cx));
         let right = div()
             .flex()
             .flex_col()
@@ -662,19 +665,25 @@ impl AppView {
     }
 
     /// 快捷键: the table itself is edited in a later step; for now where it lives.
-    fn keys_section(&self, page: &Page, cur: &str, p: Palette) -> Div {
-        let on = cur == "keys";
+    /// 快捷键: what the table holds; Enter opens it (设置 › 快捷键, [`AppView::keys_page`]).
+    fn keys_section(&self, page: &Page, cur: &str, p: Palette, cx: &mut Context<Self>) -> Div {
+        let t = &self.o.theme;
+        let line = tscope_service::key_center::summary(&self.keymap, &tscope_service::labels::codebook(&self.o.data));
         div().mt(px(44.)).flex().flex_col().child(self.section_head(5, page, p)).child(
-            div()
-                .min_h(px(48.))
-                .mx(px(-16.))
-                .px(px(16.))
-                .rounded(px(8.))
-                .flex()
-                .items_center()
-                .when(on, |d| d.bg(p.sel))
-                .text_color(p.muted)
-                .child("帮助（?）里是全部快捷键；改键写在配置目录的 keys.json 里"),
+            self.set_row(page, "keys", cur, p, cx)
+                .min_h(px(52.))
+                .gap(px(16.))
+                .child(div().flex_1().min_w_0().truncate().child(line))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(px(13.))
+                        .text_color(p.muted)
+                        .child(kbd(self.keymap.hint("settings.toggle"), p, t))
+                        .child("打开整张表"),
+                ),
         )
     }
 

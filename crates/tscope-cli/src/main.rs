@@ -1383,6 +1383,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let config = config.or_else(tscope_service::sources::config_root);
             let (keymap, warning) = tscope_service::keymap::Keymap::load(config.as_deref());
             shell.keymap = keymap;
+            shell.set_keys_config(config.clone());
             if warning.is_some() {
                 shell.notice = warning;
             }

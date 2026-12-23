@@ -118,7 +118,7 @@ pub fn label(k: &str) -> String {
 }
 
 /// A key that types a character (it can't be a key in a text box).
-fn types_text(k: &str) -> bool {
+pub fn types_text(k: &str) -> bool {
     k == "space" || k.chars().count() == 1
 }
 
@@ -200,6 +200,12 @@ impl Keymap {
             }
             Err(e) => (km, Some(format!("{} 的格式不对，用默认的按键：{e}", path.display()))),
         }
+    }
+
+    /// When `config/keys.json` was last written (None: there is none): a front end reads the
+    /// table again when this changes, so a key changed in the other app works here too.
+    pub fn stamp(config: Option<&Path>) -> Option<std::time::SystemTime> {
+        std::fs::metadata(config?.join(FILE)).and_then(|m| m.modified()).ok()
     }
 
     /// Write the keys you changed to `config/keys.json` (nothing changed: the file goes).
@@ -395,6 +401,41 @@ impl Keymap {
             self.user.insert(action.into(), keys);
         }
         let now: Vec<Conflict> = self.conflicts(extra).into_iter().filter(|c| mine(c) && !had.contains(c)).collect();
+        if now.is_empty() {
+            Ok(())
+        } else {
+            self.user = before;
+            Err(now)
+        }
+    }
+
+    /// Give several actions their keys at once (a swap): all or nothing, refused when one of the
+    /// keys would reach another action in the same place. An empty list: back to the defaults.
+    pub fn bind_many(
+        &mut self,
+        changes: &[(&str, Vec<String>)],
+        extra: &[(&str, &str, &str)],
+    ) -> Result<(), Vec<Conflict>> {
+        let before = self.user.clone();
+        let touched = |c: &Conflict| changes.iter().any(|(a, _)| c.action == *a || c.with == *a);
+        let had: Vec<Conflict> = self.conflicts(extra).into_iter().filter(touched).collect();
+        for (action, keys) in changes {
+            let Some(a) = self.action(action) else {
+                self.user = before;
+                return Err(vec![Conflict {
+                    key: String::new(),
+                    action: action.to_string(),
+                    with: "没有这个动作".into(),
+                }]);
+            };
+            let keys: Vec<String> = keys.iter().map(|k| normalize(k)).collect();
+            if keys.is_empty() || keys == a.defaults {
+                self.user.remove(*action);
+            } else {
+                self.user.insert(action.to_string(), keys);
+            }
+        }
+        let now: Vec<Conflict> = self.conflicts(extra).into_iter().filter(|c| touched(c) && !had.contains(c)).collect();
         if now.is_empty() {
             Ok(())
         } else {

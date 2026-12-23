@@ -376,6 +376,7 @@ function hints(vm: Json): string {
     }
     case "settings": {
       const k = vm.page?.keys ?? {}
+      if (vm.page?.center) return vm.page.center.help
       if (vm.page?.edit) return `打字只是打字   ${k.save ?? "Enter"} 存下   ${k.cancel ?? "Esc"} 不改了`
       return `${k.sections ?? "1–5"} 跳到一节   ${k.down ?? "j"}/${k.up ?? "k"} 上下   ${k.toggle ?? "Enter"} 改这一项   ${k.space ?? "Space"} 开关   ${k.add ?? "a"} 添加目录   ${k.remove ?? "Delete"} 移除   ${k.rebuild ?? "Ctrl+R"} 重建索引   ${k.help ?? "?"} 全部快捷键   ${k.back ?? "Esc"} 回去`
     }
@@ -458,6 +459,10 @@ function wrap(s: string, width: number): string[] {
  *  发送 and 外观 on the right, 快捷键 under 模型. In a narrow terminal one column. The key is not
  *  typed here (desktop, or `tscope llm key`). */
 function settings(frame: Frame, r: Rect, vm: Json, st: Styles) {
+  if (vm.page?.center) {
+    keyCenter(frame, r, vm.page.center, st)
+    return
+  }
   // In a narrow terminal the one column can be taller than the screen: drawn once to find
   // where the cursor's row lands, then again moved up so that row shows.
   let off = 0
@@ -548,7 +553,7 @@ function settings(frame: Frame, r: Rect, vm: Json, st: Styles) {
     }
     y += 1
     section(L, y++, 5)
-    row(L, y++, "keys", "", "帮助（?）里是全部快捷键；改键写在配置目录的 keys.json 里", "", st.muted)
+    row(L, y++, "keys", "", p.keys_line ?? "", `${p.keys.toggle} 打开整张表`, undefined)
 
     // ---- right: 来源, 发送, 外观 (under the left in a narrow terminal)
     y = two ? r.y : y + 2
@@ -585,6 +590,87 @@ function settings(frame: Frame, r: Rect, vm: Json, st: Styles) {
   if (!two && curY - r.y > r.rows - 3) off = curY - r.y - (r.rows - 3)
   dry = false
   draw()
+}
+
+/** 设置 › 快捷键 (design/v4 tui-keys): the groups on the left, the open group's actions on the
+ *  right (or what a search found), scrolled to the selected one; under it what a new key
+ *  clashes with. */
+function keyCenter(frame: Frame, r: Rect, c: Json, st: Styles) {
+  const wide = r.columns >= 160
+  const L1 = wide ? 30 : 22
+  const nameW = wide ? 36 : 26
+  const keysW = wide ? 20 : 16
+  let y = r.y
+  let x = put2(frame, r.x, y, "设置 › ", st.muted)
+  x = put2(frame, x, y, "快捷键", st.bold)
+  put(frame, x + 2, y, c.sub, r.columns - (x + 2 - r.x) - 36, st.muted)
+  const box = c.stage === "search" ? `搜：${c.query}▏` : c.query ? `搜：${c.query}` : "/ 搜动作或按键"
+  put(frame, r.x + r.columns - 34, y, box, 34, c.stage === "search" ? st.sel : st.muted)
+  y += 2
+  // ---- left: the groups
+  c.groups.forEach((g: Json, i: number) => {
+    const yy = y + i * 2
+    if (yy >= r.y + r.rows) return
+    const on = i === c.group && !c.searching
+    if (on) put(frame, r.x, yy, "▌" + " ".repeat(L1 - 2), L1 - 1, st.sel)
+    put(frame, r.x + 2, yy, g.name, L1 - 16, on ? st.selBold : st.muted)
+    const n = String(g.count)
+    put(frame, r.x + L1 - 3 - n.length, yy, n, n.length, on ? st.sel : st.muted)
+    if (g.changed > 0) put(frame, r.x + L1 - 13, yy, `改过 ${g.changed}`, 8, on ? st.sel : st.muted)
+  })
+  for (let yy = r.y + 2; yy < r.y + r.rows; yy++) put(frame, r.x + L1, yy, "│", 1, st.muted)
+  // ---- right: the rows, one line each, with a heading where the page part changes
+  const X = r.x + L1 + 3
+  const W = r.columns - L1 - 3
+  const hx = put2(frame, X, y, c.heading, st.bold)
+  put(frame, hx + 2, y, c.heading_sub, W - (hx + 2 - X), st.muted)
+  y += 2
+  const lines: Json[] = []
+  let last = ""
+  let selAt = 0
+  c.rows.forEach((row: Json, i: number) => {
+    const sub = c.searching ? (row.sub ? `${row.group} · ${row.sub}` : row.group) : row.sub
+    if (sub && sub !== last) {
+      if (lines.length) lines.push({ kind: "gap" })
+      lines.push({ kind: "sub", text: sub })
+    }
+    last = sub
+    if (i === c.row) selAt = lines.length
+    lines.push({ kind: "row", row, i })
+    if (i === c.row && c.stage === "conflict" && c.conflict_sub) lines.push({ kind: "more", text: c.conflict_sub })
+  })
+  const room = r.y + r.rows - 2 - y
+  const off = Math.max(0, Math.min(selAt - Math.floor(room / 2), lines.length - room))
+  lines.slice(off, off + room).forEach((l: Json, k: number) => {
+    const yy = y + k
+    if (l.kind === "sub") put(frame, X, yy, l.text, W, st.muted)
+    if (l.kind === "more") put(frame, X + nameW + keysW, yy, l.text, W - nameW - keysW, st.muted)
+    if (l.kind !== "row") return
+    const row = l.row
+    const sel = l.i === c.row
+    const bg = sel ? st.sel : undefined
+    if (sel) put(frame, X - 2, yy, "▌" + " ".repeat(W + 1), W + 2, st.sel)
+    put(frame, X, yy, row.name, nameW - 2, sel ? st.selBold : row.fixed ? st.muted : bg)
+    let right = ""
+    let rightStyle = sel ? st.sel : st.muted
+    if (sel && c.stage === "capture") {
+      put(frame, X + nameW, yy, "按新键…", keysW, st.selBold)
+      right = "Esc 放弃"
+    } else if (sel && c.stage === "conflict") {
+      const kx = put2(frame, X + nameW, yy, `${c.old ?? ""} → `, st.sel)
+      put(frame, kx, yy, c.pressed ?? "", keysW, st.bad)
+      right = c.conflict ?? ""
+      rightStyle = st.bad
+    } else {
+      put(frame, X + nameW, yy, row.keys.join("  "), keysW - 2, bg)
+      if (row.fixed) right = "固定"
+      else if (row.changed) right = `改过 · ${row.was}`
+    }
+    if (right) put(frame, X + nameW + keysW, yy, right, W - nameW - keysW, rightStyle)
+  })
+  if (off + room < lines.length) put(frame, X, y + room, `往下还有 ${lines.length - off - room} 行`, W, st.muted)
+  // What the last key did, on the bottom line.
+  if (c.note) put(frame, X, r.y + r.rows - 1, c.note.text, W, c.note.bad ? st.bad : st.base)
 }
 
 /** 判定列 (design/v4 B3): the columns on the left; on the right the open one's question, its

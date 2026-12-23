@@ -153,6 +153,12 @@ pub struct Shell {
     set_sources: Vec<crate::index::SourceState>,
     pub set_edit: Option<(String, String)>,
     pub set_test: Option<(bool, String)>,
+    /// 设置 › 快捷键, when open.
+    pub key_center: Option<crate::key_center::Center>,
+    /// Where `keys.json` is (the config folder the table was read from); None: not saved.
+    pub keys_config: Option<PathBuf>,
+    /// When `keys.json` was last read: a change made in the other app is read again.
+    keys_stamp: Option<std::time::SystemTime>,
     set_removing: Option<usize>,
     index_job: Option<crate::index::Job>,
     set_tx: std::sync::mpsc::Sender<Result<String, String>>,
@@ -261,6 +267,9 @@ impl Shell {
             set_sources: Vec::new(),
             set_edit: None,
             set_test: None,
+            key_center: None,
+            keys_config: None,
+            keys_stamp: None,
             set_removing: None,
             index_job: None,
             set_tx,
@@ -703,6 +712,7 @@ impl Shell {
         self.notice = None;
         self.set_edit = None;
         self.set_test = None;
+        self.key_center = None;
         self.set_removing = None;
         self.set_sources = self.source_list().into_iter().map(crate::index::SourceState::scanned_now).collect();
         self.cursor = self.settings_page().first_row();
@@ -789,6 +799,7 @@ impl Shell {
                         self.set_edit = Some((f.to_string(), sp::edit_start(config.as_deref(), f, &page)));
                     }
                     Ok(Pressed::Test) => self.settings_test(),
+                    Ok(Pressed::Keys) => self.key_center = Some(crate::key_center::Center::new()),
                     Ok(Pressed::Theme) => self.theme = Default::default(),
                     Ok(Pressed::Nothing(n)) => self.notice = n,
                     Err(e) => self.notice = Some(format!("设置存不下：{e:#}")),
@@ -836,6 +847,56 @@ impl Shell {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// A key in 设置 › 快捷键. False: not the table's.
+    fn center_key(&mut self, k: &str) -> bool {
+        let Some(mut c) = self.key_center.take() else { return false };
+        let config = self.keys_config.clone();
+        let mut cx = crate::key_center::Ctx { km: &mut self.keymap, config: config.as_deref(), data: &self.data };
+        let out = c.key(k, &mut cx);
+        self.key_center = Some(c);
+        use crate::key_center::Out;
+        match out {
+            Out::Used => true,
+            Out::Changed => {
+                self.keys_stamp = crate::keymap::Keymap::stamp(self.keys_config.as_deref());
+                true
+            }
+            Out::Leave => {
+                self.key_center = None;
+                if let Some(i) = self.settings_page().section_row(5) {
+                    self.cursor = i;
+                }
+                true
+            }
+            Out::Help => {
+                self.help = true;
+                true
+            }
+            Out::Unused => false,
+        }
+    }
+
+    /// Where `keys.json` is: changes in 设置 › 快捷键 are saved there, and read again when the
+    /// other app changes it.
+    pub fn set_keys_config(&mut self, config: Option<PathBuf>) {
+        self.keys_stamp = crate::keymap::Keymap::stamp(config.as_deref());
+        self.keys_config = config;
+    }
+
+    /// `keys.json` changed (in the other app): read the table again.
+    fn reload_keys(&mut self) {
+        let Some(config) = self.keys_config.as_deref() else { return };
+        let stamp = crate::keymap::Keymap::stamp(Some(config));
+        if stamp != self.keys_stamp {
+            self.keys_stamp = stamp;
+            let (km, warning) = crate::keymap::Keymap::load(Some(config));
+            self.keymap = km;
+            if warning.is_some() {
+                self.notice = warning;
+            }
         }
     }
 
@@ -1119,6 +1180,11 @@ impl Shell {
                 self.set_query(&q);
             }
             Screen::Stats if self.editing => self.stats_query.push_str(text),
+            Screen::Settings if self.key_center.as_ref().is_some_and(|c| c.typing()) => {
+                if let Some(c) = &mut self.key_center {
+                    c.type_text(text);
+                }
+            }
             Screen::Settings if self.set_edit.is_some() => {
                 if let Some((_, t)) = &mut self.set_edit {
                     t.push_str(text);
@@ -1157,6 +1223,13 @@ impl Shell {
 
     /// A key by name (`j`, `enter`, `backspace`, `escape`, `down`…). False when nothing used it.
     pub fn key(&mut self, k: &str) -> bool {
+        self.reload_keys();
+        // Waiting for a new key in 设置 › 快捷键: the key as pressed.
+        if self.screen == Screen::Settings && !self.help && self.key_center.as_ref().is_some_and(|c| c.raw()) {
+            let used = self.center_key(&crate::keymap::normalize(k));
+            self.pump();
+            return used;
+        }
         // Your keys become the actions' standard keys; a default you moved does nothing.
         let Some(k) = self.keymap.translate(&self.scopes(), k) else { return false };
         if self.screen == Screen::Datasets && self.ds_removing.is_some() && k != "delete" {
@@ -1570,6 +1643,9 @@ impl Shell {
             Screen::Group => vec!["group"],
             Screen::Compare => vec!["compare"],
             Screen::Stats => vec!["stats"],
+            Screen::Settings if self.key_center.is_some() => {
+                vec![self.key_center.as_ref().map_or("settings.keys", crate::key_center::Center::scope)]
+            }
             Screen::Settings if self.set_edit.is_some() => vec!["settings.edit"],
             Screen::Settings => vec!["settings"],
             Screen::Review => vec!["review"],
@@ -1612,6 +1688,15 @@ impl Shell {
         if k == "ctrl+e" && matches!(self.screen, Screen::Sessions | Screen::Tasks | Screen::Review | Screen::Reader) {
             self.open_export();
             return true;
+        }
+        if self.screen == Screen::Settings && !self.help && self.key_center.is_some() {
+            if self.center_key(k) {
+                return true;
+            }
+            // Not the table's: only the page keys (h s d t p r ,) go on from here.
+            if !self.keymap.scope("global").is_some_and(|g| g.actions.iter().any(|a| a.defaults[0] == k)) {
+                return false;
+            }
         }
         if self.screen == Screen::Settings && !self.help && self.settings_key(k) {
             return true;
@@ -2162,6 +2247,11 @@ impl Shell {
                 v["edit"] = self.set_edit.as_ref().map_or(Value::Null, |(f, t)| json!({"field": f, "text": t}));
                 v["test"] = self.set_test.as_ref().map_or(Value::Null, |(bad, t)| json!({"bad": bad, "text": t}));
                 v["removing"] = json!(self.set_removing);
+                v["keys_line"] = json!(crate::key_center::summary(&self.keymap, &crate::labels::codebook(&self.data)));
+                v["center"] = match &self.key_center {
+                    Some(c) => json!(c.vm(&self.keymap, &crate::labels::codebook(&self.data))),
+                    None => Value::Null,
+                };
                 v["keys"] = json!({
                     "sections": format!("{}–{}", km.hint("settings.section_1"), km.hint("settings.section_5")),
                     "down": km.hint("settings.down"), "up": km.hint("settings.up"),

@@ -9,6 +9,7 @@ mod first;
 mod group;
 mod home;
 mod judges;
+mod keys;
 mod mapping;
 mod review;
 mod sessions;
@@ -278,6 +279,12 @@ pub struct AppView {
     hub_endpoint: Option<String>,
     /// Every key, with the ones you changed (shared/keys.toml, keys.json).
     pub keymap: Rc<tscope_service::keymap::Keymap>,
+    /// When `keys.json` was read (the other app may write it).
+    keys_stamp: Option<std::time::SystemTime>,
+    /// 设置 › 快捷键, open; its search box and its column.
+    pub key_center: Option<tscope_service::key_center::Center>,
+    key_search: Option<Entity<InputState>>,
+    keys_scroll: ScrollHandle,
 }
 
 const POLL: Duration = Duration::from_millis(100);
@@ -301,6 +308,7 @@ impl AppView {
         crate::theme::sync_components(&o.theme, dark, cx);
         let first = tscope_service::home::is_first_open(&o.data);
         let (keymap, key_warning) = tscope_service::keymap::Keymap::load(o.config.as_deref());
+        let keys_stamp = tscope_service::keymap::Keymap::stamp(o.config.as_deref());
         let list = match (&o.home, &o.config) {
             (Some(h), Some(c)) => sources::load(h, c),
             (Some(h), None) => sources::defaults(h),
@@ -476,6 +484,10 @@ impl AppView {
             map_inputs: Vec::new(),
             hub_endpoint: None,
             keymap: Rc::new(keymap),
+            keys_stamp,
+            key_center: None,
+            key_search: None,
+            keys_scroll: ScrollHandle::new(),
             found_every: Vec::new(),
             cursor: 0,
             keyed: false,
@@ -1221,6 +1233,7 @@ impl AppView {
             Screen::Compare => vec!["compare"],
             Screen::Stats if focused(&self.stats_query) => vec!["stats.query"],
             Screen::Stats => vec!["stats"],
+            Screen::Settings if let Some(c) = &self.key_center => vec![c.scope()],
             Screen::Settings if self.settings_typing(window, cx) => vec!["settings.edit"],
             Screen::Settings => vec!["settings"],
             Screen::Review if focused(&self.review_query) => vec!["review.query"],
@@ -1290,6 +1303,15 @@ impl AppView {
         if self.screen == Screen::Review && !self.review_query_focused(window, cx) && self.review_press(key, window, cx)
         {
             return true;
+        }
+        if self.screen == Screen::Settings && self.key_center.is_some() {
+            if self.center_key(key, window, cx) {
+                return true;
+            }
+            // The table keeps the keys but the pages' own (h s d t p r ,).
+            if !self.keymap.scope("global").is_some_and(|s| s.actions.iter().any(|a| a.defaults[0] == key)) {
+                return false;
+            }
         }
         if self.screen == Screen::Settings && !self.settings_typing(window, cx) && self.settings_press(key, window, cx)
         {
@@ -1821,7 +1843,8 @@ impl Render for AppView {
                 .flex()
                 .flex_col()
                 .child(self.nav(p, cx))
-                .child(self.settings_page(p, window, cx)),
+                .when_some(self.key_center.as_ref().map(|_| ()), |d, _| d.child(self.keys_page(p, window, cx)))
+                .when(self.key_center.is_none(), |d| d.child(self.settings_page(p, window, cx))),
             Screen::Judges => {
                 div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.judges_page(p, window, cx))
             }
@@ -1852,7 +1875,21 @@ impl Render for AppView {
             .track_focus(&self.focus)
             // On the search page the box has the keys; these are the page's before it sees them.
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                this.reload_keys(cx);
+                // 快捷键 waiting for a new key: the key as pressed, not as the table has it.
+                if this.screen == Screen::Settings && this.key_center.as_ref().is_some_and(|c| c.raw()) {
+                    if let Some(k) = key_name(&ev.keystroke) {
+                        this.center_key(&tscope_service::keymap::normalize(&k), window, cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 let Some(k) = this.key_of(&ev.keystroke, window, cx) else { return };
+                if this.keys_typing(window, cx) && matches!(k.as_str(), "enter" | "escape" | "up" | "down") {
+                    this.center_key(&k, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 let page_key = this.screen == Screen::Sessions && this.sessions_takes(&k);
                 let dialog_key = this.opening.is_some() && k == "escape" || this.export.is_some() || k == "ctrl+e";
                 if this.editing_map && matches!(k.as_str(), "tab" | "shift+tab") {
@@ -1886,7 +1923,11 @@ impl Render for AppView {
                 }
             }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                if this.settings_typing(window, cx) || this.judge_typing(window, cx) || this.tql_typing(window, cx) {
+                if this.settings_typing(window, cx)
+                    || this.judge_typing(window, cx)
+                    || this.tql_typing(window, cx)
+                    || this.keys_typing(window, cx)
+                {
                     return;
                 }
                 // A letter typed into a search or query box is the box's, not a page key.

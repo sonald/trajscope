@@ -102,6 +102,12 @@ function state(vm: any, rows: any[]): any {
       s.row = vm.page.rows[vm.cursor]?.id
       const m = vm.page.model
       s.settings = { enabled: m.enabled, kind: m.kind, model: m.model, confirm_first: m.confirm_first, key: m.key }
+      // 设置 › 快捷键 (v4 6b): what the table says it holds, and, open, where its keys are.
+      const c = vm.page.center
+      s.keys = {
+        line: vm.page.keys_line,
+        open: c ? { group: c.groups[c.group].id, row: c.rows[c.row]?.id ?? null, stage: c.stage, query: c.query, note: c.note ? c.note.text : null } : null,
+      }
       break
     }
     case "review": {

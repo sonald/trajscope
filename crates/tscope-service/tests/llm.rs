@@ -388,9 +388,14 @@ fn settings_page_sections_places_font_and_folders() {
         sh.key(k);
         assert_eq!(row(&sh), want, "{k}");
     }
+    // 快捷键: Enter opens the whole table (v4 6b), Esc comes back to this row.
     sh.key("5");
+    assert!(sh.vm()["page"]["keys_line"].as_str().unwrap().contains("个动作"));
     sh.key("enter");
-    assert!(sh.vm()["notice"].as_str().unwrap_or_default().contains("keys.json"), "{}", sh.vm()["notice"]);
+    assert_eq!(sh.vm()["page"]["center"]["stage"], "browse");
+    sh.key("escape");
+    assert!(sh.key_center.is_none());
+    assert_eq!(row(&sh), "keys");
     // The place, with when it was said; 恢复 asks there again.
     let vm = sh.vm();
     assert_eq!(vm["page"]["places"][0]["name"], "shop-api");

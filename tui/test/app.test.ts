@@ -2,7 +2,7 @@
 // driven by key scripts with no terminal (createTestApp). Synthetic sessions only.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
@@ -884,10 +884,57 @@ test("settings: on, the next model, the send box, 1–5, 字号; the key is not 
   await a.press("enter")
   assert.equal(a.ui.vm.page.edit, null)
   assert.match(readFileSync(join(config, "appearance.toml"), "utf8"), /font_size = 18/)
-  await a.press("5", "enter")
-  assert.match(a.screen(), /keys\.json/)
+  // 快捷键: what the table holds; Enter opens it, Esc comes back to this row.
+  await a.press("5")
+  assert.match(a.screen(), /\d+ 个动作 · 都是默认的 · 标注键 4 个/)
+  await a.press("enter")
+  assert.match(a.screen(), /设置 › 快捷键/)
+  await a.press("escape")
+  assert.equal(a.ui.vm.page.center, null)
+  assert.equal(a.ui.vm.page.rows[a.ui.vm.cursor].id, "keys")
   await a.press("escape")
   assert.equal(a.ui.vm.screen, "home")
+})
+
+test("设置 › 快捷键 (v4 6b): a search, a clash and its swap offered, a new key saved and used in the reader; keys.json from the other app read on the next key", async () => {
+  const config = join(dir, "config-keys")
+  const a = await start({ config, columns: 213 })
+  await a.press(",", "5", "enter")
+  assert.match(a.screen(), /设置 › 快捷键/)
+  const c = () => a.ui.vm.page.center
+  // A search by name: letters are typed into it, not keys.
+  await a.press("/")
+  assert.equal(c().stage, "search")
+  await a.type("下一回合")
+  await a.press("enter")
+  assert.equal(c().rows[c().row].id, "reader.next_turn")
+  // c is 复制's: said on the spot, nothing changes until Enter (swap) or Esc.
+  await a.press("enter", "c")
+  assert.equal(c().stage, "conflict")
+  assert.match(a.screen(), /c 已经是「复制」的键/)
+  await a.press("escape")
+  assert.equal(c().stage, "browse")
+  assert.ok(!existsSync(join(config, "keys.json")))
+  // x is free: taken and saved.
+  await a.press("enter", "x")
+  assert.match(a.screen(), /改过 · 默认 \]/)
+  assert.deepEqual(JSON.parse(readFileSync(join(config, "keys.json"), "utf8")).keys, { "reader.next_turn": ["x"] })
+  // Esc clears the search, Esc again is 设置; in a reader x is the next turn, ] nothing.
+  await a.press("escape", "escape")
+  assert.equal(a.ui.vm.page.rows[a.ui.vm.cursor].id, "keys")
+  assert.match(a.screen(), /改过 1 个/)
+  await a.press("h", "j", "enter", "2", "[")
+  const t0 = a.ui.vm.page.turn
+  await a.press("x")
+  assert.equal(a.ui.vm.page.turn, t0 + 1)
+  await a.press("]")
+  assert.equal(a.ui.vm.page.turn, t0 + 1)
+  // The desktop app writes keys.json: the next key here is read with it.
+  writeFileSync(join(config, "keys.json"), JSON.stringify({ version: 1, keys: { "reader.next_turn": ["z"] } }))
+  await a.press("[", "z")
+  assert.equal(a.ui.vm.page.turn, t0 + 1)
+  await a.press("[", "x")
+  assert.equal(a.ui.vm.page.turn, t0)
 })
 
 test("judge columns: the page, and a trial refused without enough labels (nothing sent)", async () => {

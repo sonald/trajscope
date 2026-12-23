@@ -38,5 +38,8 @@
   {"name": "export-reader", "steps": [{"keys": ["j", "enter", "ctrl+e", "tab", "tab", "tab", "enter"]}]},
   {"name": "replay", "steps": [{"keys": ["j", "enter", "1", "space", "space", "=", "=", "3"]}]},
   {"name": "keys-changed", "keymap": {"list.down": ["J"], "reader.prev_turn": ["H"], "reader.copy_menu": ["y"], "global.datasets": ["D"]}, "steps": [{"keys": ["d", "j", "J", "enter", "2", "H", "c", "["]}]},
-  {"name": "keys-changed-pages", "keymap": {"global.datasets": ["D"], "tasks.next_tab": ["n"]}, "steps": [{"keys": ["d", "D", "enter", "tab", "n", "n"]}]}
+  {"name": "keys-changed-pages", "keymap": {"global.datasets": ["D"], "tasks.next_tab": ["n"]}, "steps": [{"keys": ["d", "D", "enter", "tab", "n", "n"]}]},
+  {"name": "keys-center", "steps": [{"keys": [",", "5", "enter", "/"]}, {"type": "下一回合"}, {"keys": ["enter", "enter", "x"]}]},
+  {"name": "keys-center-use", "steps": [{"keys": [",", "5", "enter", "/"]}, {"type": "下一回合"}, {"keys": ["enter", "enter", "x", "escape", "escape", "h", "j", "enter", "2", "x", "x", "]"]}]},
+  {"name": "keys-center-swap", "steps": [{"keys": [",", "5", "enter", "/"]}, {"type": "下一回合"}, {"keys": ["enter", "enter", "c", "enter"]}]}
 ]

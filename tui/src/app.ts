@@ -61,7 +61,7 @@ function typing(vm: Json): boolean {
   if (vm.screen === "review") return !!vm.editing || !!vm.page?.note
   if (vm.screen === "reader") return !!vm.page?.search?.on || !!vm.page?.note || vm.page?.ask?.stage === "typing"
   if (vm.screen === "judges") return vm.page?.new?.step === "question"
-  if (vm.screen === "settings") return !!vm.page?.edit
+  if (vm.screen === "settings") return !!vm.page?.edit || vm.page?.center?.stage === "search"
   return false
 }
 

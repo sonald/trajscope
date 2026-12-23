@@ -494,3 +494,64 @@ fn the_settings_page_on_the_keyboard(cx: &mut TestAppContext) {
     assert!(extra.join("2026-03-01T10-00-00-000Z_fork.jsonl").is_file());
     assert!(!fs::read_to_string(config.join("sources.toml")).unwrap_or_default().contains("elsewhere"));
 }
+
+/// v4 6b: 设置 › 快捷键 on the keyboard: a search, a new key for 下一回合 (saved to keys.json,
+/// the old one free), a clash said with the swap offered, and the new key used in the reader.
+#[gpui::test]
+fn the_key_table_changes_a_key_and_the_reader_takes_it(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    home_with_sessions(&dir.path().join("home"));
+    let config = dir.path().join("config");
+    cx.update(gpui_kit::init);
+    let (app, cx) = cx.add_window_view(|window, cx| AppView::new(opts(dir.path()), window, cx));
+    wait_job(&app, cx);
+    app.update_in(cx, |v, window, cx| v.enter_settings(window, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("5 enter");
+    let stage = |cx: &mut VisualTestContext| {
+        app.read_with(cx, |v, _| {
+            let c = v.key_center.as_ref().expect("the table is open");
+            let vm = c.vm(&v.keymap, &tscope_service::labels::codebook(&dir.path().join("index")));
+            (vm.stage, vm.rows.get(vm.row).map(|r| r.id.clone()), vm.note.map(|n| n.text))
+        })
+    };
+    assert_eq!(stage(cx).0, "browse");
+    // A search by name, typed in its box (letters are not keys there).
+    cx.simulate_keystrokes("/");
+    assert_eq!(stage(cx).0, "search");
+    cx.simulate_input("下一回合");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(stage(cx).1.as_deref(), Some("reader.next_turn"));
+    // c is 复制's: said there, and nothing changes until Enter or Esc.
+    cx.simulate_keystrokes("enter c");
+    let (st, _, _) = stage(cx);
+    assert_eq!(st, "conflict");
+    let said = app.read_with(cx, |v, _| v.key_center.as_ref().unwrap().vm(&v.keymap, &[]).conflict.unwrap_or_default());
+    assert!(said.contains("复制"), "{said}");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(app.read_with(cx, |v, _| v.keymap.keys("reader.next_turn").to_vec()), vec!["]".to_string()]);
+    // x is free: taken, saved, and ] goes back to doing nothing.
+    cx.simulate_keystrokes("enter x");
+    assert_eq!(app.read_with(cx, |v, _| v.keymap.keys("reader.next_turn").to_vec()), vec!["x".to_string()]);
+    let saved = fs::read_to_string(config.join("keys.json")).unwrap();
+    assert!(saved.contains("reader.next_turn") && saved.contains("\"x\""), "{saved}");
+    // Esc clears the search, Esc again is back on 设置's 快捷键 row.
+    cx.simulate_keystrokes("escape escape");
+    assert!(app.read_with(cx, |v, _| v.key_center.is_none()));
+    assert_eq!(app.read_with(cx, |v, _| v.settings_data().row(v.cursor).to_string()), "keys");
+    // In a reader: x is the next turn, ] is nothing now.
+    cx.simulate_keystrokes("h j enter 2");
+    cx.run_until_parked();
+    let turn = |cx: &mut VisualTestContext| {
+        let r = app.read_with(cx, |v, _| v.reader().cloned()).expect("a reader");
+        r.read_with(cx, |r, _| r.nav.current().map(|t| t.index))
+    };
+    // (It opens on the last turn: one back first.)
+    cx.simulate_keystrokes("[");
+    let t0 = turn(cx);
+    cx.simulate_keystrokes("x");
+    let t1 = turn(cx);
+    assert_eq!(t1, t0.map(|t| t + 1));
+    cx.simulate_keystrokes("]");
+    assert_eq!(turn(cx), t1);
+}

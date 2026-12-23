@@ -159,6 +159,43 @@ name = "设置（在输入框里，打字只是打字）"
 save = { keys = ["enter"], name = "存下" }
 cancel = { keys = ["escape"], name = "不改了" }
 
+# 设置 › 快捷键 itself: these keys are fixed (固定), so the table can always be opened, searched
+# and put back to its defaults.
+[scope."settings.keys"]
+name = "快捷键表"
+parent = "global"
+[scope."settings.keys".actions]
+down = { keys = ["j", "down"], name = "下一个" }
+up = { keys = ["k", "up"], name = "上一个" }
+next_group = { keys = ["tab"], name = "下一组" }
+prev_group = { keys = ["shift+tab"], name = "上一组" }
+edit = { keys = ["enter"], name = "改这个键" }
+reset = { keys = ["delete"], name = "这个键恢复默认" }
+reset_all = { keys = ["R"], name = "全部恢复默认" }
+search = { keys = ["/"], name = "搜动作或按键" }
+help = { keys = ["?"], name = "全部快捷键" }
+back = { keys = ["escape", "backspace"], name = "回设置" }
+
+[scope."settings.keys.search"]
+name = "快捷键表（搜索框里）"
+typing = true
+[scope."settings.keys.search".actions]
+down = { keys = ["down"], name = "下一个" }
+up = { keys = ["up"], name = "上一个" }
+done = { keys = ["enter"], name = "到列表里" }
+clear = { keys = ["escape"], name = "清掉搜索" }
+
+[scope."settings.keys.capture"]
+name = "快捷键表（等你按新键）"
+[scope."settings.keys.capture".actions]
+cancel = { keys = ["escape"], name = "放弃，不改" }
+
+[scope."settings.keys.conflict"]
+name = "快捷键表（新键已经有用处）"
+[scope."settings.keys.conflict".actions]
+swap = { keys = ["enter"], name = "两个对换" }
+give_up = { keys = ["escape"], name = "放弃，不改" }
+
 [scope.review]
 name = "审查"
 parent = "list"

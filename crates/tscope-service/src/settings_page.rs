@@ -230,6 +230,8 @@ pub enum Pressed {
     Test,
     /// The colours changed: draw with the new ones.
     Theme,
+    /// 快捷键: open the table.
+    Keys,
     /// Nothing to change here; a line to show, maybe.
     Nothing(Option<String>),
 }
@@ -237,6 +239,9 @@ pub enum Pressed {
 /// Enter on row `row`.
 pub fn press(config: Option<&Path>, page: &Page, row: usize) -> Result<Pressed> {
     let id = page.row(row);
+    if id == "keys" {
+        return Ok(Pressed::Keys);
+    }
     let Some(config) = config else { return Ok(Pressed::Nothing(None)) };
     Ok(match id {
         "on" => {
@@ -276,7 +281,7 @@ pub fn press(config: Option<&Path>, page: &Page, row: usize) -> Result<Pressed> 
             s.save(config)?;
             Pressed::Saved
         }
-        "keys" => Pressed::Nothing(Some("改键的界面在这一节，下一步做；现在可以改配置目录里的 keys.json".into())),
+        "keys" => Pressed::Keys,
         _ => Pressed::Nothing(None),
     })
 }

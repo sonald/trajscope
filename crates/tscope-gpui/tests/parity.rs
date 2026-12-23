@@ -189,6 +189,24 @@ fn settings_state(config: &Path) -> Value {
     json!({"enabled": v.enabled, "kind": v.kind, "model": v.model, "confirm_first": v.confirm_first, "key": v.key})
 }
 
+/// 设置 › 快捷键 (v4 6b): what the table says it holds, and, open, where its keys are.
+fn keys_state(
+    c: Option<&tscope_service::key_center::Center>,
+    km: &tscope_service::keymap::Keymap,
+    data: &Path,
+) -> Value {
+    let book = tscope_service::labels::codebook(data);
+    let line = tscope_service::key_center::summary(km, &book);
+    let open = c.map_or(Value::Null, |c| {
+        let vm = c.vm(km, &book);
+        json!({
+            "group": vm.groups[vm.group].id, "row": vm.rows.get(vm.row).map(|r| r.id.clone()), "stage": vm.stage,
+            "query": vm.query, "note": vm.note.map(|n| n.text),
+        })
+    });
+    json!({"line": line, "open": open})
+}
+
 /// 05 M6-2: the export sheet, without where it writes (the file name has the minute in it,
 /// and the second side's name gets a -2).
 fn sheet_state(s: Option<&tscope_service::export::Sheet>) -> Value {
@@ -331,6 +349,7 @@ fn shell_state(s: &Shell) -> Value {
             v["cursor"] = json!(s.cursor);
             v["row"] = json!(s.settings_page().row(s.cursor));
             v["settings"] = settings_state(&s.llm.as_ref().unwrap().config);
+            v["keys"] = keys_state(s.key_center.as_ref(), &s.keymap, &s.data);
         }
         tscope_service::shell::Screen::Judges => {
             v["judges"] = s.judges.as_ref().map_or(Value::Null, |p| serde_json::to_value(p.vm()).unwrap());
@@ -397,6 +416,9 @@ fn gpui_state(app: &Entity<AppView>, cx: &mut VisualTestContext) -> Value {
             out["cursor"] = json!(cursor);
             out["row"] = json!(app.read_with(cx, |v, _| v.settings_data().row(cursor).to_string()));
             out["settings"] = settings_state(&root().join("target/parity/data/config"));
+            out["keys"] = app.read_with(cx, |v, _| {
+                keys_state(v.key_center.as_ref(), &v.keymap, &root().join("target/parity/data/index"))
+            });
         }
         // 05 M5-7: the whole page (both draw the service's view model).
         // 01 L-3: the queue and where the cursor is.
@@ -539,11 +561,14 @@ fn the_desktop_app_and_the_core_agree(cx: &mut TestAppContext) {
         let g = gpui_state(&app, vcx);
         no_labels();
         llm_settings(&dir.join("config"), script["llm"].as_bool().unwrap_or(false));
+        // The desktop app may have changed keys (设置 › 快捷键): the core starts from the script's.
+        keys_json(&dir.join("config"), script.get("keymap"));
         // The core.
         no_place();
         let mut sh = Shell::new(&dir.join("index"), 0);
         sh.home_dir = Some(dir.join("home"));
         sh.keymap = tscope_service::keymap::Keymap::load(Some(&dir.join("config"))).0;
+        sh.set_keys_config(Some(dir.join("config")));
         sh.filter = tscope_service::filter::Filter::everything();
         sh.export_dir = Some(exports.clone());
         sh.llm = Some(llm.clone());
