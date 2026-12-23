@@ -37,11 +37,22 @@ impl AppView {
             .min()
             .unwrap_or(now)
             .max(now - MONTHS + 1);
-        let months = (now - oldest + 1).max(1);
-        let most = self.job_state.sources.iter().flat_map(|s| s.months.iter().map(|m| m.1)).max().unwrap_or(1).max(1);
         let name_w = (inner * 0.17).max(200.0);
         let count_w = 178.0;
-        let hist_w = (months as f32 * (BAR + GAP) + 80.0).min(inner - name_w - count_w - 380.0).max(160.0);
+        let room = (inner - name_w - count_w - 380.0).max(160.0);
+        // When the months don't fit, the oldest go: this month always has its bar.
+        let fit = (((room - 80.0 + GAP) / (BAR + GAP)).floor() as i64).max(1);
+        let oldest = oldest.max(now - fit + 1);
+        let months = (now - oldest + 1).max(1);
+        let most = self
+            .job_state
+            .sources
+            .iter()
+            .flat_map(|s| s.months.iter().filter(|m| (oldest..=now).contains(&m.0)).map(|m| m.1))
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let hist_w = (months as f32 * (BAR + GAP) + 80.0).min(room);
         let axis = months as f32 * (BAR + GAP) - GAP;
         let head = |text: String| div().text_size(px(13.)).text_color(p.faint).child(text);
         let header = div()
@@ -202,17 +213,13 @@ fn source_line(
     let room = 46.0;
     let mut bars = div().flex_none().w(px(hist_w)).h(px(room)).relative();
     for &(m, n) in &s.months {
-        if m < oldest {
+        if m < oldest || m >= oldest + months {
             continue;
         }
         let x = (m - oldest) as f32 * (BAR + GAP);
-        if x + BAR > hist_w {
-            continue;
-        }
         let h = (n as f32 / most as f32 * room).max(3.0);
         bars = bars.child(div().absolute().left(px(x)).bottom_0().w(px(BAR)).h(px(h)).bg(p.line2));
     }
-    let _ = months;
     let pct = if s.total == 0 { 0.0 } else { s.done as f32 / s.total as f32 };
     let (fill, say) = if !s.scanned || missing {
         (0.0, String::new())
