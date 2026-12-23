@@ -110,6 +110,8 @@ pub struct Shell {
     /// The open session's file, followed as it is written (01 LV-2), and when it was last looked at.
     follower: Option<crate::follow::Follower>,
     followed: Option<std::time::Instant>,
+    /// What the 复制 menu last picked, numbered so the terminal puts each on the clipboard once.
+    copied: Option<(u64, crate::detail::CopyItem)>,
     /// The chosen theme's colours for the terminal app (06 M6-12), read once.
     theme: std::sync::OnceLock<Value>,
     /// What was dropped (06 M6-10) and is being imported or indexed: its job.
@@ -199,6 +201,7 @@ impl Shell {
             replay_clock: None,
             follower: None,
             followed: None,
+            copied: None,
             hub_tx,
             hub_rx,
             dropped: None,
@@ -969,7 +972,12 @@ impl Shell {
             return true;
         }
         if self.screen == Screen::Reader {
-            return self.reader_key(k);
+            let handled = self.reader_key(k);
+            if let Some(item) = self.reader.as_mut().and_then(ReaderNav::take_copied) {
+                let n = self.copied.as_ref().map_or(1, |c| c.0 + 1);
+                self.copied = Some((n, item));
+            }
+            return handled;
         }
         if self.screen == Screen::Judges
             && let Some(p) = &mut self.judges
@@ -1312,6 +1320,14 @@ impl Shell {
                             || (r.depth() > 0 && self.follower.as_ref().is_some_and(crate::follow::Follower::is_live)))
                 );
                 v["following"] = json!(r.following);
+                // The 复制 menu (its entries, by number) and what it last copied.
+                v["copy_menu"] = json!(r.copy_menu.then(|| r.copy_items().into_iter().map(|i| i.label).collect::<Vec<_>>()));
+                v["copied"] = json!(self.copied.as_ref().map(|(n, i)| json!({"n": n, "label": i.label, "text": i.text})));
+                // The 快捷键 card (design/v4 B1): four groups, keys as the table has them now.
+                v["help_card"] = json!(r.help.then(|| json!({
+                    "close": format!("{} 或 {} 关掉", self.keymap.hint("reader.help"), self.keymap.hint("reader.close")),
+                    "groups": r.help(&self.keymap).into_iter().map(|(name, rows)| json!({"name": name, "rows": rows})).collect::<Vec<_>>(),
+                })));
                 v
             }),
             Screen::Compare => {
@@ -1333,7 +1349,16 @@ impl Shell {
         };
         let ask_tql = matches!(self.screen, Screen::Stats | Screen::Review) && self.llm_ctx().is_some();
         json!({"screen": self.screen, "cursor": self.cursor, "keyed": self.keyed, "notice": self.notice, "editing": self.editing, "busy": self.busy(), "page": page,
-            "export": self.export.as_ref().map(|s| s.vm()), "ask_tql": ask_tql, "tql_ask": self.tql_ask.as_ref().map(|a| a.vm()),
+            "export": self.export.as_ref().map(|s| {
+                let mut v = json!(s.vm());
+                let k = &self.keymap;
+                let done = matches!(s.stage, crate::export::SheetStage::Done | crate::export::SheetStage::Failed);
+                v["keys"] = json!({
+                    "next": k.hint("export.next_format"), "go": k.hint("export.go"),
+                    "close": k.hint(if done { "export.done.close" } else { "export.close" }),
+                });
+                v
+            }), "ask_tql": ask_tql, "tql_ask": self.tql_ask.as_ref().map(|a| a.vm()),
             "hub_open": self.hub_open.as_ref().map(crate::hub_open::HubOpen::vm), "theme": self.theme_vm(), "nav": self.nav_vm()})
     }
 
@@ -1345,6 +1370,10 @@ impl Shell {
             "foot": k.hints(&foot),
             "close": k.hint("reader.close"), "copy": k.hint("reader.copy_menu"),
             "changes": k.hint("reader.show_changes"), "raw": k.hint("reader.open_raw"),
+            "copy_close": k.hint("reader.copy.close"),
+            "note_save": k.hint("reader.note.save"), "note_cancel": k.hint("reader.note.cancel"),
+            "ask": k.hint("reader.ask"), "send": k.hint("reader.ask.confirm.send"),
+            "send_back": k.hint("reader.ask.confirm.back"), "never": k.hint("reader.ask.confirm.never_again"),
         })
     }
 
@@ -1493,7 +1522,7 @@ fn reader_vm(r: &ReaderNav) -> Value {
         json!({
             "preview": p.preview, "turn": p.turn, "n": p.step.n, "head": p.head, "tag": p.tag, "title": p.title,
             "facts": p.facts, "lines": p.lines, "bad": p.bad, "prev": p.prev, "next": p.next,
-            "last_edit": p.last_edit,
+            "last_edit": p.last_edit, "note": p.note,
             "name": d.map(|d| d.name.clone()), "command": d.and_then(|d| d.command.clone()),
             "output_head": d.map(|d| head_lines(&d.output_head, 400, 64 * 1024)),
             "output_tail": d.map(|d| head_lines(&d.output_tail, 100, 16 * 1024)),

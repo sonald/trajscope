@@ -57,6 +57,8 @@ pub struct ReaderView {
     /// The 复制 menu's entries while it is open, and what was copied last.
     copy_items: Vec<CopyItem>,
     copied: Option<String>,
+    /// Labels on the whole session, for the title bar.
+    whole: Vec<String>,
     /// The search box (03 §2.2). An input component, so an input method can type into it.
     search: Entity<InputState>,
     /// How many subagents deep the list shows, and the scroll position of each level above.
@@ -252,6 +254,7 @@ impl ReaderView {
             outline: Rc::new(Vec::new()),
             copy_items: Vec::new(),
             copied: None,
+            whole: Vec::new(),
             search,
             depth: 0,
             scrolls: Vec::new(),
@@ -596,6 +599,7 @@ impl ReaderView {
         }
         self.card = self.nav.card();
         self.strip = Some(self.nav.strip());
+        self.whole = self.nav.trajectory_marks();
     }
 
     /// Open another session file in this window (a file dropped on it). If it cannot be read,
@@ -714,6 +718,23 @@ fn reply_body(key: &str, text: &str) -> AnyElement {
             .into_any_element(),
         None => div().child(text.to_string()).into_any_element(),
     }
+}
+
+/// A label on a step or a turn (design/v4 B1 标注): a small rounded tag, no colour of its own.
+/// A note shows as "笔记"; the step's pane holds it whole.
+fn chip(mark: &str, p: Palette) -> Div {
+    let name = if mark.starts_with("笔记：") { "笔记" } else { mark };
+    div()
+        .flex_none()
+        .px(px(8.))
+        .h(px(22.))
+        .flex()
+        .items_center()
+        .rounded(px(11.))
+        .bg(p.line)
+        .text_size(px(12.5))
+        .text_color(p.ink)
+        .child(name.to_string())
 }
 
 fn kbd(k: &str, p: Palette) -> Div {
@@ -848,6 +869,22 @@ impl ReaderView {
                     .child(div().flex_none().text_size(px(13.)).text_color(p.faint).child(meta)),
             )
             .children(badge)
+            .children(self.whole.iter().map(|m| {
+                // A label on the whole session (design/v4 B1): a dark pill beside the pages.
+                let name =
+                    if m.starts_with("笔记：") { "整条：有笔记".to_string() } else { format!("整条：{m}") };
+                div()
+                    .flex_none()
+                    .px(px(10.))
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(12.))
+                    .bg(p.ink)
+                    .text_color(p.bg)
+                    .text_size(px(12.5))
+                    .child(name)
+            }))
             .children(ask)
             .child(search)
             .child(
@@ -1100,7 +1137,8 @@ impl ReaderView {
                 .pr(px(40.))
                 .flex()
                 .flex_col()
-                .child(div().flex_1().min_h_0().child(list)),
+                .child(div().flex_1().min_h_0().child(list))
+                .children(self.note_band(p)),
         )
     }
 
@@ -1163,6 +1201,16 @@ impl ReaderView {
                 ),
         );
         col = col.child(said(&pane.facts, p).text_size(px(t.small)).text_color(p.muted));
+        if let Some(note) = &pane.note {
+            col = col.child(
+                div()
+                    .flex()
+                    .gap(px(10.))
+                    .text_size(px(t.small))
+                    .child(div().flex_none().text_color(p.faint).child("笔记"))
+                    .child(div().min_w_0().child(note.clone())),
+            );
+        }
         let detail = pane.detail.as_ref().map_err(|e| e.to_string());
         // 渲染 / 源文本 / 原始写法 (and 解析后 where a string holds JSON) and 复制 ▾ (03 §2.4
         // item 2, §8 C1 C2).
@@ -1215,21 +1263,25 @@ impl ReaderView {
                 .absolute()
                 .top(px(34.))
                 .right_0()
-                .w(px(300.))
-                .p(px(6.))
+                .w(px(320.))
+                .p(px(8.))
                 .bg(p.card)
                 .border_1()
                 .border_color(p.line2)
                 .rounded(px(10.))
+                .shadow_lg()
                 .flex()
-                .flex_col();
+                .flex_col()
+                .gap(px(2.));
             for (i, item) in self.copy_items.iter().enumerate() {
                 menu = menu.child(
                     div()
                         .id(("copy-item", i))
                         .px(px(10.))
-                        .py(px(6.))
+                        .h(px(40.))
+                        .items_center()
                         .rounded(px(6.))
+                        .when(i == 0, |d| d.bg(p.sel))
                         .flex()
                         .gap(px(10.))
                         .cursor_pointer()
@@ -1241,6 +1293,21 @@ impl ReaderView {
             }
             if self.copy_items.is_empty() {
                 menu = menu.child(div().px(px(10.)).py(px(6.)).text_color(p.faint).child("这一步没有可以复制的内容"));
+            } else {
+                menu = menu.child(
+                    div()
+                        .px(px(10.))
+                        .pt(px(6.))
+                        .pb(px(2.))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(px(12.))
+                        .text_color(p.faint)
+                        .child("按数字复制 ·")
+                        .child(kbd(&keys.hint("reader.copy.close"), p))
+                        .child("关掉"),
+                );
             }
             // Drawn after everything else, so the code blocks below do not cover it.
             bar = bar.child(deferred(menu).with_priority(1));
@@ -1783,41 +1850,55 @@ impl ReaderView {
     }
 
     fn help(&self, p: Palette) -> Div {
-        // From the key table (shared/keys.toml with your keys.json): what each key does here.
-        let scope = if self.nav.replay.is_some() { "reader.replay" } else { "reader" };
-        let llm_only = ["reader.ask", "reader.summaries"];
-        let mut keys: Vec<(String, String)> = Vec::new();
-        for sid in [scope, "reader"].into_iter().take(if scope == "reader" { 1 } else { 2 }) {
-            let Some(s) = self.keymap.scope(sid) else { continue };
-            for a in &s.actions {
-                if llm_only.contains(&a.id.as_str()) && !self.nav.llm_ready() {
-                    continue;
+        // The 快捷键 card (design/v4 B1): 移动 and 看 side by side, then 记 and 回放; every key
+        // from the key table (shared/keys.toml with your keys.json), your label keys from your
+        // label table.
+        let t = &self.theme;
+        let groups = self.nav.help(&self.keymap);
+        let group =
+            |(name, rows): &(&'static str, Vec<(String, String)>)| {
+                let mut g =
+                    div().flex().flex_col().flex_1().min_w_0().child(
+                        div().h(px(28.)).flex().items_end().text_size(px(t.small)).text_color(p.faint).child(*name),
+                    );
+                for (k, what) in rows {
+                    g = g.child(
+                        div()
+                            .h(px(36.))
+                            .flex()
+                            .items_center()
+                            .child(div().w(px(110.)).flex_none().font_family(t.mono.clone()).child(k.clone()))
+                            .child(div().min_w_0().truncate().child(what.clone())),
+                    );
                 }
-                let k = self.keymap.keys(&a.id).iter().map(|k| tscope_service::keymap::label(k)).collect::<Vec<_>>();
-                keys.push((k.join(" / "), a.name.clone()));
-            }
-        }
-        let codes = self.nav.codebook();
-        if !codes.is_empty() {
-            let k = codes.iter().map(|c| c.key.clone()).collect::<Vec<_>>().join(" ");
-            let names = codes.iter().map(|c| c.name.clone()).collect::<Vec<_>>().join(" / ");
-            keys.push((k, format!("标注 {names}；大写标整条（整条的通过、失败、环境问题会改判评测结果）")));
-        }
+                g
+            };
+        let close = format!("{} 或 {} 关掉", self.keymap.hint("reader.help"), self.keymap.hint("reader.close"));
         let mut card = div()
-            .w(px(560.))
+            .w(px(920.))
             .bg(p.card)
             .rounded(px(12.))
             .border_1()
             .border_color(p.line)
-            .p(px(24.))
+            .shadow_lg()
+            .px(px(32.))
+            .py(px(24.))
             .flex()
             .flex_col()
-            .gap(px(10.))
-            .child(div().text_size(px(17.)).font_weight(FontWeight::MEDIUM).child("快捷键"));
-        for (k, what) in keys {
-            card = card.child(
-                div().flex().gap(px(16.)).child(div().w(px(120.)).flex_none().text_color(p.muted).child(k)).child(what),
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(div().flex_1().text_size(px(17.)).font_weight(FontWeight::MEDIUM).child("快捷键"))
+                    .child(div().text_size(px(t.small)).text_color(p.muted).child(close)),
             );
+        for pair in groups.chunks(2) {
+            let mut row = div().flex().gap(px(48.));
+            for g in pair {
+                row = row.child(group(g));
+            }
+            card = card.child(row);
         }
         div().absolute().inset_0().flex().items_center().justify_center().child(card)
     }
@@ -1855,9 +1936,10 @@ fn row_element(
                 .flex_col()
                 .gap(px(12.))
                 .child(div().text_size(px(t.small)).text_color(p.faint).child(facts))
-                .children((!r.marks.is_empty()).then(|| {
-                    div().text_size(px(t.small)).text_color(p.accent).child(format!("标了：{}", r.marks.join(" · ")))
-                }))
+                .children(
+                    (!r.marks.is_empty())
+                        .then(|| div().flex().gap(px(6.)).children(r.marks.iter().map(|m| chip(m, p)))),
+                )
                 .child(
                     div()
                         .text_size(px(t.title))
@@ -1981,10 +2063,6 @@ fn row_element(
                                 .child(d)
                         })),
                 )
-                .children(
-                    (!r.marks.is_empty())
-                        .then(|| div().flex_none().text_size(px(13.)).text_color(p.accent).child(r.marks.join(" · "))),
-                )
                 .child(
                     div()
                         .flex_none()
@@ -1992,6 +2070,7 @@ fn row_element(
                         .text_color(if r.failed { p.bad } else { p.muted })
                         .child(r.fact.clone()),
                 )
+                .children(r.marks.iter().map(|m| chip(m, p)))
                 .children(r.track.as_ref().map(|tr| row_track(tr, false, p)))
                 .child(
                     div()
@@ -2127,7 +2206,8 @@ impl Render for ReaderView {
                     .flex()
                     .min_h_0()
                     .when(wide, |d| d.child(self.outline(p, cx)))
-                    .child(self.convo(p, cx));
+                    // While the panel asks, the conversation is faint but still moves.
+                    .child(self.convo(p, cx).when(panel.is_some(), |d| d.opacity(0.45)));
                 if let Some(a) = panel.take() {
                     b = b.child(a);
                 } else if let Some(d) = self.detail(p, cx) {
@@ -2218,7 +2298,6 @@ impl Render for ReaderView {
         // A dataset sample: how it was scored, on every page, above the strip.
         .children(self.card.as_ref().filter(|_| self.nav.depth() == 0).map(|c| card_element(c, p, &self.sample_keys())))
         .children(self.strip_row(p, window, cx))
-        .children(self.note_band(p))
         .children(self.nav.marked.clone().filter(|_| self.notice.is_none()).map(|m| {
             div()
                 .flex_none()
@@ -2242,8 +2321,9 @@ impl Render for ReaderView {
                 .child(n)
         }))
         .child(body)
+        // On other pages (M: a note on the whole session) the note bar is the window's foot.
+        .children(self.note_band(p).filter(|_| self.nav.page != Page::Convo))
         .when(self.nav.help, |d| d.child(self.help(p)))
-        .children(self.send_box(p, cx))
     }
 }
 

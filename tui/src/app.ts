@@ -25,6 +25,9 @@ export interface Ui {
   error?: string
   /** How many colours the terminal shows: a theme is used at 256 and true colour only. */
   colors: ColorDepth
+  /** The 复制 menu's last pick put on the clipboard (its number), and what to say until the next key. */
+  copiedN?: number
+  copiedNote?: string
 }
 
 /** A key as the core names it: `j`, `G`, `enter`, `shift+tab`, `space`, `ctrl+e` — the same
@@ -162,6 +165,13 @@ export function createApp(core: Backend, redraw: () => void = () => {}, colors: 
           stripAsked = false
         })
       }
+      // What the 复制 menu picked goes on the clipboard through the terminal (OSC 52), once.
+      const c = ui.vm?.page?.copied
+      if (c && c.n !== ui.copiedN) {
+        ui.copiedN = c.n
+        frame.copy(c.text)
+        ui.copiedNote = `已复制：${c.label}`
+      }
       draw(frame, ui)
       // The 原文 page drawn at another size than its lines were asked for: ask again.
       if (ui.vm?.page?.page === "raw" && ui.rawSize && `${ui.rawSize[0]}x${ui.rawSize[1]}` !== rawAsked) {
@@ -184,6 +194,7 @@ export function createApp(core: Backend, redraw: () => void = () => {}, colors: 
       const name = keyName(key)
       if (!name) return false
       if (name === "ctrl+c") return false
+      ui.copiedNote = undefined
       const text = typing(ui.vm) && key.name === "char" && !key.ctrl
       run(async () => {
         const r = text ? await core.call("type", { text: key.text }) : await core.call("key", { key: name })

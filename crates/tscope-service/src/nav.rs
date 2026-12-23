@@ -716,7 +716,7 @@ impl ReaderNav {
     /// What the 复制 menu offers for the selected step.
     pub fn copy_items(&self) -> Vec<CopyItem> {
         match self.detail() {
-            Some(Ok(d)) => copy_items(&d),
+            Some(Ok(d)) => copy_items(&d, &self.traj.path),
             _ => Vec::new(),
         }
     }
@@ -1826,6 +1826,55 @@ impl ReaderNav {
         held.as_ref().map(f)
     }
 
+    /// The 快捷键 card (design/v4 B1): four groups of `[keys, what]`, keys as the table has them
+    /// now. Your label keys head 记; asking the model only when it is set up.
+    pub fn help(&self, km: &crate::keymap::Keymap) -> Vec<(&'static str, Vec<(String, String)>)> {
+        let mut mark = Vec::new();
+        let codes = self.codebook();
+        if !codes.is_empty() {
+            let keys = codes.iter().map(|c| c.key.clone()).collect::<Vec<_>>().join(" ");
+            mark.push((keys, "你的标注表里的键（大写标整条）".to_string()));
+        }
+        let mut rest = vec![("reader.note reader.note_all", "笔记"), ("reader.copy_menu", "复制")];
+        if self.llm_ready() {
+            rest.push(("reader.ask reader.summaries", "问这条会话 / 回合摘要"));
+        }
+        rest.push(("reader.export", "导出这条"));
+        mark.extend(km.hints(&rest));
+        vec![
+            (
+                "移动",
+                km.hints(&[
+                    ("reader.down reader.up", "上下一行"),
+                    ("reader.prev_turn reader.next_turn", "上一回合 / 下一回合"),
+                    ("reader.next_highlight reader.prev_highlight", "下一个 / 上一个值得看的地方"),
+                    ("reader.enter", "打开这一步，或进入子代理"),
+                    ("reader.back", "退回上一个位置"),
+                ]),
+            ),
+            (
+                "看",
+                km.hints(&[
+                    ("reader.show_overview–reader.show_raw", "概览 对话 改动 原文"),
+                    ("reader.toggle_flat", "这一回合按轮 / 逐条"),
+                    ("reader.search", "搜索这条会话"),
+                    ("reader.open_raw", "这一步的原文"),
+                    ("reader.follow", "跟到最新"),
+                ]),
+            ),
+            ("记", mark),
+            (
+                "回放",
+                km.hints(&[
+                    ("reader.replay", "开始 / 暂停"),
+                    ("reader.replay.replay_faster reader.replay.replay_slower", "快一点 / 慢一点"),
+                    ("reader.replay.stop", "停下"),
+                    ("reader.replay.here", "停下并打开这一步"),
+                ]),
+            ),
+        ]
+    }
+
     pub fn codebook(&self) -> Vec<tscope_store::labels::Code> {
         if self.labels_dir.is_none() {
             return Vec::new();
@@ -1892,6 +1941,13 @@ impl ReaderNav {
             out.entry(l.seq).or_default().push(name);
         }
         out
+    }
+
+    /// Your note on a step (None: on the whole trajectory), whole; None when there is none.
+    pub fn note_on(&self, seq: Option<u32>) -> Option<String> {
+        self.labels_dir.as_ref()?;
+        let traj = crate::index::traj_id_of(&self.traj);
+        self.with_labels(false, |l| l.note(traj, seq).ok().flatten()).flatten().filter(|n| !n.trim().is_empty())
     }
 
     /// The marks on the whole trajectory, for the header.
@@ -2794,6 +2850,8 @@ pub struct Pane {
     /// The steps before and after it in the turn (上一步 / 下一步).
     pub prev: Option<usize>,
     pub next: Option<usize>,
+    /// Your note on this step, whole (beside the step only "笔记" shows).
+    pub note: Option<String>,
 }
 
 /// "18:08:50".
@@ -3019,6 +3077,7 @@ impl ReaderNav {
             last_edit: if failed { self.last_edit(ti, step.seq) } else { None },
             prev: at.checked_sub(1).map(|i| steps[i].n),
             next: steps.get(at + 1).map(|s| s.n),
+            note: self.note_on(Some(step.seq)),
             detail,
             step,
         })

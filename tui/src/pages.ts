@@ -526,32 +526,42 @@ function judgeBox(frame: Frame, area: Rect, s: Json, st: Styles) {
 
 /** 导出 (05 M6-2): what, how many, which format, where; nothing is written before Enter. */
 function exportBox(frame: Frame, area: Rect, s: Json, st: Styles) {
-  const w = Math.min(area.columns - 8, 84)
+  // design/v4 B1 导出: what in the title; 格式 (Tab 换), 大小, 写到, 脱敏; the keys on the last line.
+  const w = Math.min(area.columns - 8, 76)
   const inner = w - 4
-  const body: [string, any][] = []
-  for (const l of wrap(s.what, inner)) body.push([l, undefined])
-  body.push(["", undefined])
-  body.push([`大小  ${s.size}`, undefined])
-  body.push([`格式  ${s.formats.map(([n, on]: [string, boolean]) => (on ? `[${n}]` : n)).join("  ")}`, undefined])
-  body.push([`写到  ${s.to}`, undefined])
-  if (s.changes) for (const [i, l] of wrap(s.changes, inner - 6).entries()) body.push([`${i ? "      " : "脱敏  "}${l}`, undefined])
-  body.push(["", undefined])
-  for (const l of wrap(s.redaction, inner)) body.push([l, st.muted])
+  const what = String(s.what ?? "").split("（")[0]
+  const title = s.stage === "done" ? "导出好了" : s.stage === "writing" ? "正在导出……" : `导出${what}`
+  const fmt = (s.formats as [string, boolean][]).map(([n, on]) => {
+    const short = n.split(/\s+/)[0].replace("-Format", "")
+    return on ? `[${short}]` : ` ${short} `
+  }).join(" ")
+  const body: [string, string, any][] = [
+    ["格式", `${fmt}   ${s.keys?.next ?? "Tab"} 换`, undefined],
+    ["大小", s.size, undefined],
+    ["写到", s.to, undefined],
+    ["脱敏", "✓ 去掉密钥和本机路径", undefined],
+  ]
+  const extra: [string, any][] = []
+  if (s.changes) for (const l of wrap(s.changes, inner - 6)) extra.push([`      ${l}`, st.muted])
   if (s.result) {
-    body.push(["", undefined])
-    for (const l of wrap(s.result, inner)) body.push([l, s.stage === "failed" ? st.bad : undefined])
+    extra.push(["", undefined])
+    for (const l of wrap(s.result, inner)) extra.push([l, s.stage === "failed" ? st.bad : undefined])
   }
-  body.push(["", undefined])
-  body.push([s.help, st.bold])
-  const h = Math.min(area.rows - 2, body.length + 4)
+  const h = Math.min(area.rows - 2, body.length + extra.length + 7)
   const x = area.x + Math.floor((area.columns - w) / 2)
   const y0 = area.y + Math.max(1, Math.floor((area.rows - h) / 2))
-  for (let i = 0; i < h; i++) {
-    const edge = i === 0 ? `┌${"─".repeat(w - 2)}┐` : i === h - 1 ? `└${"─".repeat(w - 2)}┘` : `│${" ".repeat(w - 2)}│`
-    text(frame, x, y0 + i, edge, st.muted)
+  box(frame, { x, y: y0, columns: w, rows: h }, st)
+  put(frame, x + 2, y0 + 1, title, inner, st.bold)
+  let y = y0 + 3
+  for (const [k, v, style] of body) {
+    if (y >= y0 + h - 3) break
+    put(frame, x + 2, y, k, 4, st.muted)
+    put(frame, x + 8, y++, v, inner - 6, style)
   }
-  put(frame, x + 2, y0 + 1, s.stage === "done" ? "导出好了" : "导出", inner, st.bold)
-  body.slice(0, h - 4).forEach(([l, style], i) => put(frame, x + 2, y0 + 3 + i, l, inner, style))
+  for (const [l, style] of extra) if (y < y0 + h - 3) put(frame, x + 2, y++, l, inner, style)
+  const plan = s.stage === "plan"
+  const keys = plan ? `取消 ${s.keys?.close ?? "Esc"}   导出 ${s.keys?.go ?? "Enter"}` : `关掉 ${s.keys?.close ?? "Esc"}`
+  right(frame, x + 2, y0 + h - 2, keys, inner, st.bold)
 }
 
 /** 用一句话问 (M6-6): the sentence, then what goes out, then the wait or what went wrong. */
@@ -902,6 +912,8 @@ function reader(frame: Frame, area: Rect, ui: Ui, st: Styles) {
   const parts: [string, any][] = p.sub
     ? [[up, st.muted], [head, st.bold], [p.sub, st.muted], [live, st.accent]]
     : [[p.project ?? "", st.muted], [head, st.bold], [p.meta ?? "", st.muted], [live, st.accent]]
+  // Labels on the whole session: a pill each (design/v4 B1).
+  for (const m of (p.marks ?? []) as string[]) parts.push([` 整条：${m.startsWith("笔记：") ? "有笔记" : m} `, st.selBold])
   for (const [s, style] of parts) {
     if (!s || x >= area.x + room) continue
     const w = Math.min(widthOf(s), area.x + room - x)
@@ -938,21 +950,36 @@ function reader(frame: Frame, area: Rect, ui: Ui, st: Styles) {
     y += 4
   }
   const body: Rect = { x: area.x + 2, y, columns: area.columns - 4, rows: area.y + area.rows - 1 - y }
-  if (p.marks?.length) put(frame, body.x, y++, `整条标了：${p.marks.join(" · ")}`, body.columns, st.accent)
   if (p.search?.on || p.search?.query) {
     const s = p.search
     put(frame, body.x, y++, `/ ${s.query}${s.on ? "▏" : ""}   ${s.hits ? `第 ${s.at ?? "-"} / ${s.hits} 处` : s.query ? "没有找到" : ""}`, body.columns, st.muted)
   }
-  if (p.note) put(frame, body.x, y++, `笔记 · ${p.note.what}：${p.note.draft}▏`, body.columns, st.accent)
   if (p.replay?.line) put(frame, body.x, y++, p.replay.line, body.columns, st.accent)
   if (y > body.y) y++
-  // The ask panel on the right, but for the confirm box, which goes over the page.
+  // The ask panel on the right, the box shown before anything is sent at its foot.
   const a = p.ask
-  const side = a && a.stage !== "confirm" ? Math.max(30, Math.floor(body.columns * 0.4)) : 0
-  const rest: Rect = { ...body, y, columns: body.columns - (side ? side + 3 : 0), rows: area.y + area.rows - 1 - y }
+  const side = a ? Math.max(30, Math.floor(body.columns * 0.4)) : 0
+  // The note bar (design/v4 B1): the body's last line while the box is open.
+  const noteRows = p.note ? 2 : 0
+  if (p.note) {
+    const ny = area.y + area.rows - 2
+    const k = p.keys ?? {}
+    const keys = `${k.note_save ?? "Enter"} 记下   清空就删掉   ${k.note_cancel ?? "Esc"} 不改了`
+    const label = `笔记 · ${p.note.what}`
+    put(frame, body.x, ny, label, widthOf(label), st.bold)
+    const dx = body.x + widthOf(label) + 3
+    put(frame, dx, ny, `${p.note.draft}▏`, Math.max(0, body.columns - (dx - body.x) - widthOf(keys) - 3))
+    right(frame, body.x, ny, keys, body.columns, st.muted)
+  }
+  const rest: Rect = {
+    ...body,
+    y,
+    columns: body.columns - (side ? side + 3 : 0),
+    rows: area.y + area.rows - 1 - y - noteRows,
+  }
   page(frame, rest, ui, st, !!side)
-  if (side) askPanel(frame, { x: rest.x + rest.columns + 3, y, columns: side, rows: rest.rows }, a, st)
-  if (a?.stage === "confirm") confirmBox(frame, area, a, st)
+  if (side) askPanel(frame, { x: rest.x + rest.columns + 3, y, columns: side, rows: rest.rows }, a, p.keys ?? {}, st)
+  if (p.help_card) helpCard(frame, area, p.help_card, st)
 }
 
 const LEGEND: [string, string, string][] = [
@@ -1406,7 +1433,7 @@ function convo(frame: Frame, r: Rect, ui: Ui, st: Styles, asking: boolean) {
   const midW = r.columns - (leftW ? leftW + 3 : 0) - (paneW ? paneW + 3 : 0)
   if (leftW) outlineCol(frame, { x: r.x, y: r.y, columns: leftW, rows: r.rows }, p, st)
   rowsCol(frame, { x: midX, y: r.y, columns: midW, rows: r.rows }, ui, st)
-  if (paneW) paneCol(frame, { x: midX + midW + 3, y: r.y, columns: paneW, rows: r.rows }, p, ui.vm.page.keys ?? {}, st)
+  if (paneW) paneCol(frame, { x: midX + midW + 3, y: r.y, columns: paneW, rows: r.rows }, p, ui.vm.page.keys ?? {}, st, ui.copiedNote)
 }
 
 /** 值得看的地方, then the turns, each with a bar as long as it took. */
@@ -1504,7 +1531,7 @@ function rowsCol(frame: Frame, r: Rect, ui: Ui, st: Styles) {
       put(frame, r.x, y, hd?.facts ?? row.lead, r.columns, st.muted)
       put(frame, r.x, y + 1, row.title.split("\n")[0], r.columns, on ? st.selBold : st.bold)
       said(frame, r.x, y + 2, hd?.sub ?? [], r.columns, st)
-      if (row.marks?.length) put(frame, r.x, y + 3, `标了：${row.marks.join(" · ")}`, textW, st.accent)
+      if (row.marks?.length) chips(frame, r.x, y + 3, row.marks, textW, st)
       const axis: [number, string][] = p.axis ?? []
       if (axis.length > 1 && trackW) {
         const [first, last] = [axis[0], axis[axis.length - 1]]
@@ -1539,7 +1566,10 @@ function rowsCol(frame: Frame, r: Rect, ui: Ui, st: Styles) {
     if (on) text(frame, r.x, y, "▌", st.selBold)
     const indent = r.x + 1 + 2 * (row.depth ?? 0)
     let x = indent
-    const w = textW - (x - r.x)
+    // Labels go after the row's words, with their room kept: the title gives way, not them.
+    const marks: string[] = row.marks ?? []
+    const chipsW = marks.reduce((n, m) => n + widthOf(chipText(m, st)) + 1, 0)
+    const w = textW - (x - r.x) - chipsW
     const piece = (s: string, style: any) => {
       const max = w - (x - indent)
       if (!s || max <= 0) return
@@ -1548,12 +1578,9 @@ function rowsCol(frame: Frame, r: Rect, ui: Ui, st: Styles) {
       x += n + 2
     }
     const fold = row.open === true ? "▾ " : row.open === false ? "▸ " : ""
-    // Labels first: on a narrow terminal the title gives way, not what you marked.
-    const marks = row.marks?.length ? `[${row.marks.join(" · ")}]` : ""
     switch (row.kind) {
       case "round": {
         piece(row.lead, base ?? st.muted)
-        piece(marks, st.accent)
         const [title, fail] = splitFail(row.title)
         piece(fold + title, on ? st.selBold : base)
         if (fail) piece(fail, st.bad)
@@ -1563,21 +1590,19 @@ function rowsCol(frame: Frame, r: Rect, ui: Ui, st: Styles) {
       case "reads":
         piece(String(row.lead).padStart(3), base ?? st.muted)
         piece(row.tag, base ?? st.muted)
-        piece(marks, st.accent)
         piece(row.title, base)
         if (row.detail) piece(row.detail, base ?? st.muted)
         if (row.fact) piece(row.fact, row.failed ? st.bad : (base ?? st.muted))
         break
       case "segment":
         piece(fold + row.tag, base ?? st.muted)
-        piece(marks, st.accent)
         piece(row.title, base)
         if (row.fact) piece(row.fact, row.failed ? st.bad : (base ?? st.muted))
         break
       default:
-        piece(marks, st.accent)
         piece(String(row.title ?? "").split("\n")[0], base ?? st.muted)
     }
+    if (marks.length) chips(frame, x, y, marks, chipsW, st)
     if (row.track && trackW) track(frame, trackX, y, trackW, row, st, on || row.selected)
     right(frame, r.x + r.columns - rightW, y, row.right ?? "", rightW, base ?? st.muted)
     y++
@@ -1585,6 +1610,25 @@ function rowsCol(frame: Frame, r: Rect, ui: Ui, st: Styles) {
   // Fetch as many rows as there are lines: each takes at least one.
   ui.height = Math.max(1, r.rows)
   void drawn
+}
+
+/** A label as a chip (design/v4 B1 标注): its name on the panel colour, or in brackets where
+ *  the terminal keeps its own colours. A note shows as 笔记; the step's pane has it whole. */
+function chipText(mark: string, st: Styles): string {
+  const name = mark.startsWith("笔记：") ? "笔记" : mark
+  return st.panel ? ` ${name} ` : `[${name}]`
+}
+
+function chips(frame: Frame, x: number, y: number, marks: string[], max: number, st: Styles): number {
+  let used = 0
+  for (const m of marks) {
+    const s = chipText(m, st)
+    const w = widthOf(s)
+    if (used + w > max) break
+    put(frame, x + used, y, s, w, st.panel ?? st.muted)
+    used += w + 1
+  }
+  return used
 }
 
 /** "… → 运行测试 ✗ 1 项失败" as its two parts. */
@@ -1618,7 +1662,7 @@ function track(frame: Frame, x: number, y: number, w: number, row: Json, st: Sty
 
 /** The step on the right: where it is, what ran, how it ended, its output with what failed
  *  in red, the change made last before it failed, and where it is in the file. */
-function paneCol(frame: Frame, r: Rect, p: Json, keys: Json, st: Styles) {
+function paneCol(frame: Frame, r: Rect, p: Json, keys: Json, st: Styles, copied?: string) {
   const d = p.pane
   let y = r.y
   const end = r.y + r.rows
@@ -1630,14 +1674,19 @@ function paneCol(frame: Frame, r: Rect, p: Json, keys: Json, st: Styles) {
   put(frame, r.x, y, d.tag, tw, st.muted)
   put(frame, r.x + tw, y++, d.title, r.columns - tw, st.bold)
   said(frame, r.x, y++, d.facts ?? [], r.columns, st)
+  if (d.note) {
+    put(frame, r.x, y, "笔记", 4, st.muted)
+    for (const l of wrap(d.note, r.columns - 6).slice(0, 2)) put(frame, r.x + 6, y++, l, r.columns - 6)
+  }
   y++
   if (d.error) {
     put(frame, r.x, y++, `读不了这一步：${d.error}`, r.columns, st.bad)
     return
   }
-  const copy = keys.copy ? `${keys.copy} 复制` : ""
+  const copy = copied ?? (keys.copy ? `${keys.copy} 复制` : "")
   put(frame, r.x, y, `输出 · ${d.lines} 行`, r.columns - widthOf(copy) - 2, st.muted)
-  right(frame, r.x, y++, copy, r.columns, st.muted)
+  right(frame, r.x, y++, copy, r.columns, copied ? st.accent : st.muted)
+  const menuY = y
   // Room for the change and the 原文 line under the output.
   const edit = d.last_edit
   const below = 2 + (edit ? 2 + Math.min(edit.lines.length, 9) : 0)
@@ -1673,6 +1722,63 @@ function paneCol(frame: Frame, r: Rect, p: Json, keys: Json, st: Styles) {
     const open = keys.raw ? `${keys.raw} 打开` : ""
     put(frame, r.x, y, `原文 · ${d.file ?? ""} 第 ${d.raw_line ?? "-"} 行   ${open}`, r.columns, st.muted)
   }
+  // The 复制 menu (design/v4 B1), under 复制 at the pane's right, over the output.
+  const items: string[] | null = p.copy_menu ?? null
+  if (items) {
+    const foot = `按数字复制 · ${keys.copy_close ?? "Esc"} 关掉`
+    const inner = Math.max(widthOf(foot), ...items.map((l, i) => widthOf(`${i + 1}  ${l}`)))
+    const w = Math.min(r.columns, inner + 4)
+    const lines: [string, any][] = items.length
+      ? items.map((l, i) => [`${i + 1}  ${l}`, i === 0 ? st.selBold : undefined] as [string, any])
+      : [["这一步没有可以复制的内容", st.muted]]
+    box(frame, { x: r.x + r.columns - w, y: menuY, columns: w, rows: lines.length + 4 }, st)
+    lines.forEach(([l, style], i) => put(frame, r.x + r.columns - w + 2, menuY + 1 + i, l, w - 4, style))
+    put(frame, r.x + r.columns - w + 2, menuY + lines.length + 2, foot, w - 4, st.muted)
+  }
+}
+
+/** The 快捷键 card (design/v4 B1): 移动 beside 看, then 记 beside 回放; keys from the key table. */
+function helpCard(frame: Frame, area: Rect, h: Json, st: Styles) {
+  const groups: Json[] = h.groups ?? []
+  const pairs: Json[][] = []
+  for (let i = 0; i < groups.length; i += 2) pairs.push(groups.slice(i, i + 2))
+  const tallest = (pr: Json[]): number => {
+    let n = 0
+    for (const g of pr) n = Math.max(n, (g.rows as Json[]).length)
+    return n
+  }
+  let rows = 0
+  for (const pr of pairs) rows += 2 + tallest(pr)
+  const w = Math.min(area.columns - 4, 100)
+  const hgt = Math.min(area.rows - 2, rows + 5)
+  const x = area.x + Math.floor((area.columns - w) / 2)
+  const y0 = area.y + Math.max(1, Math.floor((area.rows - hgt) / 2))
+  box(frame, { x, y: y0, columns: w, rows: hgt }, st)
+  put(frame, x + 3, y0 + 1, "快捷键", 6, st.bold)
+  right(frame, x + 3, y0 + 1, h.close ?? "", w - 6, st.muted)
+  const colW = Math.floor((w - 6 - 4) / 2)
+  let y = y0 + 3
+  for (const pr of pairs) {
+    pr.forEach((g, gi) => {
+      const gx = x + 3 + gi * (colW + 4)
+      if (y < y0 + hgt - 1) put(frame, gx, y, g.name, colW, st.muted)
+      g.rows.forEach(([k, what]: [string, string], ri: number) => {
+        const ry = y + 1 + ri
+        if (ry >= y0 + hgt - 1) return
+        put(frame, gx, ry, k, 12, st.bold)
+        put(frame, gx + 13, ry, what, colW - 13)
+      })
+    })
+    y += 2 + tallest(pr)
+  }
+}
+
+/** A box drawn over what is under it: a line round it, blank inside. */
+function box(frame: Frame, b: Rect, st: Styles) {
+  for (let i = 0; i < b.rows; i++) {
+    const edge = i === 0 ? `┌${"─".repeat(b.columns - 2)}┐` : i === b.rows - 1 ? `└${"─".repeat(b.columns - 2)}┘` : `│${" ".repeat(b.columns - 2)}│`
+    text(frame, b.x, b.y + i, edge, st.muted)
+  }
 }
 
 /** Where a claim's grounds are, or that it has none. */
@@ -1680,74 +1786,74 @@ function cites(c: Json): string {
   return c.cites?.length ? c.cites.map((x: Json) => x.label).join(" · ") : "没有依据"
 }
 
-/** The ask panel: the question, then the model's answer, claim by claim. */
-function askPanel(frame: Frame, r: Rect, a: Json, st: Styles) {
+/** The ask panel (design/v4 B1 问这条会话): the question on the panel colour, the answer claim
+ *  by claim, numbered (the number goes to its first cited step); before anything is sent, what
+ *  goes, how much and to whom, in a box at its foot. */
+function askPanel(frame: Frame, r: Rect, a: Json, keys: Json, st: Styles) {
   let y = r.y
   const end = r.y + r.rows
   const more = (n = 1) => y + n <= end
-  put(frame, r.x, y++, a.kind === "summaries" ? "回合摘要" : "问这条会话", r.columns, st.bold)
+  const again = a.kind !== "summaries" && (a.stage === "answer" || a.stage === "failed")
+  const hints = `${again ? `${keys.ask ?? "a"} 再问   ` : ""}${keys.close ?? "Esc"} 关掉`
+  put(frame, r.x, y, a.kind === "summaries" ? "回合摘要" : "问这条会话", r.columns - widthOf(hints) - 2, st.bold)
+  right(frame, r.x, y++, hints, r.columns, st.muted)
   y++
+  // At the foot: the line being typed, or the box before sending.
+  let foot = end
   if (a.stage === "typing") {
-    for (const l of wrap(`问：${a.draft}▏`, r.columns)) if (more()) put(frame, r.x, y++, l, r.columns)
-    y++
-    if (more()) put(frame, r.x, y++, "先给你看要发什么、多少钱，再发送。", r.columns, st.muted)
-    return
+    foot = end - 2
+    const hint = `${keys.send ?? "Enter"} 问`
+    put(frame, r.x, end - 1, `问  ${a.draft}▏`, r.columns - widthOf(hint) - 2)
+    right(frame, r.x, end - 1, hint, r.columns, st.muted)
   }
-  if (a.kind !== "summaries") {
-    put(frame, r.x, y++, "你问", r.columns, st.muted)
-    for (const l of wrap(a.asked, r.columns)) if (more()) put(frame, r.x, y++, l, r.columns)
+  if (a.stage === "confirm") {
+    const s = a.send ?? { size: "", to: "", parts: [], ok: false }
+    const what = (s.parts as string[]).map((part) => part.split("：")[0]).join("、")
+    const info = wrap(`${what} · ${s.size} · 发给 ${s.to}`, r.columns - 4).slice(0, 3)
+    const never = `[${a.never_again ? "x" : " "}] 这个项目以后不用再问 ${keys.never ?? "x"}`
+    const go = s.ok ? `返回 ${keys.send_back ?? "Esc"}   发送 ${keys.send ?? "Enter"}` : `放不进，不能发送 · 返回 ${keys.send_back ?? "Esc"}`
+    const lines: [string, any][] = [["发送给模型之前", st.bold], ...info.map((l) => [l, st.muted] as [string, any])]
+    // The tick and the buttons on one line where they fit, else one under the other.
+    const one = widthOf(never) + widthOf(go) + 3 <= r.columns - 4
+    const h = lines.length + (one ? 4 : 5)
+    foot = end - h
+    box(frame, { x: r.x, y: foot, columns: r.columns, rows: h }, st)
+    lines.forEach(([l, style], i) => put(frame, r.x + 2, foot + 1 + i, l, r.columns - 4, style))
+    const ry = foot + 1 + lines.length + 1
+    put(frame, r.x + 2, ry, never, r.columns - 4)
+    right(frame, r.x + 2, one ? ry : ry + 1, go, r.columns - 4, s.ok ? st.bold : st.bad)
+  }
+  const fits = (n = 1) => y + n <= foot
+  if (a.kind !== "summaries" && a.asked) {
+    const q = wrap(a.asked, r.columns - 2).slice(0, 3)
+    if (st.panel) paint(frame, { x: r.x, y, columns: r.columns, rows: q.length }, st.panel)
+    for (const l of q) if (fits()) put(frame, r.x + 1, y++, l, r.columns - 2, st.panel)
     y++
+  } else if (a.stage === "typing" && fits()) {
+    put(frame, r.x, y++, "问这条会话里发生的事。发送之前，先给你看要发什么、多少钱。", r.columns, st.muted)
   }
   if (a.stage === "waiting") {
-    if (more()) put(frame, r.x, y++, "正在等模型回答……", r.columns, st.muted)
+    if (fits()) put(frame, r.x, y++, "正在等模型回答……", r.columns, st.muted)
     return
   }
   if (a.stage === "failed") {
-    for (const l of wrap(a.failed ?? "出错了", r.columns)) if (more()) put(frame, r.x, y++, l, r.columns, st.bad)
+    for (const l of wrap(a.failed ?? "出错了", r.columns)) if (fits()) put(frame, r.x, y++, l, r.columns, st.bad)
     return
   }
-  if (a.by && more()) put(frame, r.x, y++, a.by, r.columns, st.muted)
+  if (a.stage !== "answer") return
+  if (a.by && fits()) put(frame, r.x, y++, a.by, r.columns, st.muted)
   a.claims.forEach((c: Json, i: number) => {
     const lines = wrap(c.text, r.columns - 3)
     lines.forEach((l, j) => {
-      if (more()) put(frame, r.x, y++, `${j === 0 ? String(i + 1).padEnd(2) : "  "} ${l}`, r.columns)
+      if (fits()) put(frame, r.x, y++, `${j === 0 ? `${i + 1}.` : "  "} ${l}`, r.columns)
     })
-    if (more()) put(frame, r.x + 3, y++, cites(c), r.columns - 3, c.cites?.length ? st.accent : st.muted)
+    if (fits()) put(frame, r.x + 3, y++, cites(c), r.columns - 3, c.cites?.length ? st.accent : st.muted)
   })
-  if (a.cost && more(2)) {
+  if (a.cost && fits()) put(frame, r.x, y++, a.cost, r.columns, st.muted)
+  if (fits(2)) {
     y++
-    put(frame, r.x, y++, a.cost, r.columns, st.muted)
+    for (const l of wrap("按数字跳到引用的那一步 · 回答是模型写的，引用的步骤是原文", r.columns)) if (fits()) put(frame, r.x, y++, l, r.columns, st.muted)
   }
-}
-
-/** 发送给模型之前: what goes, to whom, how much; nothing goes without Enter. */
-function confirmBox(frame: Frame, area: Rect, a: Json, st: Styles) {
-  const w = Math.min(area.columns - 8, 76)
-  const inner = w - 4
-  const s = a.send ?? { size: "", to: "", parts: [], ok: false }
-  const body: [string, any][] = []
-  if (a.asked && a.kind !== "summaries") {
-    for (const l of wrap(`问题：${a.asked}`, inner)) body.push([l, undefined])
-    body.push(["", undefined])
-  }
-  body.push(["发送这些", st.muted])
-  for (const p of s.parts) for (const l of wrap(`· ${p}`, inner)) body.push([l, undefined])
-  body.push(["", undefined])
-  body.push([`大小  ${s.size}`, undefined])
-  body.push([`发给  ${s.to}`, undefined])
-  body.push(["", undefined])
-  body.push([`[${a.never_again ? "x" : " "}] 这个项目以后不用再问（空格）`, undefined])
-  body.push(["", undefined])
-  body.push(s.ok ? ["Enter 发送 · Esc 取消", st.bold] : ["太大了，放不进，不能发送 · Esc 取消", st.bad])
-  const h = Math.min(area.rows - 2, body.length + 4)
-  const x = area.x + Math.floor((area.columns - w) / 2)
-  const y0 = area.y + Math.max(1, Math.floor((area.rows - h) / 2))
-  for (let i = 0; i < h; i++) {
-    const edge = i === 0 ? `┌${"─".repeat(w - 2)}┐` : i === h - 1 ? `└${"─".repeat(w - 2)}┘` : `│${" ".repeat(w - 2)}│`
-    text(frame, x, y0 + i, edge, st.muted)
-  }
-  put(frame, x + 2, y0 + 1, "发送给模型之前", inner, st.bold)
-  body.slice(0, h - 4).forEach(([l, style], i) => put(frame, x + 2, y0 + 3 + i, l, inner, style))
 }
 
 /** How long, as the core writes it. */

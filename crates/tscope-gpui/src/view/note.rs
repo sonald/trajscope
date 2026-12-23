@@ -1,4 +1,4 @@
-//! 笔记 in the reader (01 L-1): `m` opens a box under the top bar for a note on the focused
+//! 笔记 in the reader (01 L-1): `m` opens a bar at the foot of the conversation for a note on the focused
 //! step, `M` for one on the whole trajectory. What the box is on and holds is [`ReaderNav`]'s.
 //!
 //! [`ReaderNav`]: tscope_service::nav::ReaderNav
@@ -36,23 +36,55 @@ impl ReaderView {
         cx.notify();
     }
 
-    /// The band under the top bar while the box is open.
+    /// The note bar while the box is open (design/v4 B1 标注和笔记): at the foot of the
+    /// conversation (of the window on other pages), what it is on, the line to write on, and
+    /// its keys from the key table.
     pub(super) fn note_band(&self, p: Palette) -> Option<Div> {
         let b = self.nav.note.as_ref()?;
+        let t = &self.theme;
+        let k = |a: &str| super::kbd(&self.keymap.hint(a), p);
         Some(
             div()
                 .flex_none()
+                .h(px(60.))
+                .px(px(32.))
                 .flex()
                 .items_center()
-                .gap(px(12.))
-                .px(px(20.))
-                .py(px(8.))
-                .bg(p.card)
-                .border_b_1()
+                .gap(px(16.))
+                .border_t_1()
                 .border_color(p.line)
-                .child(div().flex_none().text_color(p.muted).child(format!("笔记 · {}", b.what)))
-                .child(div().flex_1().min_w_0().child(Input::new(&self.note_input)))
-                .child(div().flex_none().text_color(p.faint).child("Enter 记下 · 清空就删掉 · Esc 不改了")),
+                .bg(p.bg)
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(t.small))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(format!("笔记 · {}", b.what)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .border_b_1()
+                        .border_color(p.ink)
+                        .child(Input::new(&self.note_input).appearance(false)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(px(t.small))
+                        .text_color(p.muted)
+                        .child(k("reader.note.save"))
+                        .child("记下")
+                        .child(div().w(px(10.)))
+                        .child("清空就删掉")
+                        .child(div().w(px(10.)))
+                        .child(k("reader.note.cancel"))
+                        .child("不改了"),
+                ),
         )
     }
 }

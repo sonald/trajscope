@@ -105,35 +105,34 @@ pub struct CopyItem {
     pub text: String,
 }
 
-/// What can be copied from a step. Lines and JSON subtrees are source bytes; decoded values
-/// only for strings; 解析后 JSON only where a string holds JSON.
-pub fn copy_items(d: &StepDetail) -> Vec<CopyItem> {
+/// What can be copied from a step (design/v4 B1 复制): the command (or the input), the output,
+/// both, the step's two lines as written in the file, and where they are (`path:line`). Text is
+/// decoded; the JSON is the file's own bytes.
+pub fn copy_items(d: &StepDetail, path: &str) -> Vec<CopyItem> {
     let mut out = Vec::new();
-    let mut add = |label: &str, text: &str| {
-        if !text.is_empty() {
-            out.push(CopyItem { label: label.to_string(), text: text.to_string() });
+    let mut add = |label: String, text: String| {
+        if !text.trim().is_empty() {
+            out.push(CopyItem { label, text });
         }
     };
-    if let Some(c) = &d.command {
-        add("命令（解码值）", c);
+    let (what, first) = match &d.command {
+        Some(c) => ("命令", c.clone()),
+        None => ("输入", d.input.clone()),
+    };
+    add(what.to_string(), first.clone());
+    let lines = d.output_text.lines().count();
+    add(format!("输出（{lines} 行）"), d.output_text.clone());
+    if !d.output_text.trim().is_empty() {
+        add(format!("{what}和输出"), format!("{first}\n\n{}", d.output_text));
     }
-    add("输入（JSON 子树，原文）", &d.input_literal);
-    if d.output_is_string {
-        add("输出（解码值）", &d.output_text);
-    } else {
-        add("输出（解码后的文本）", &d.output_text);
-    }
-    add("输出（JSON 子树，原文）", &d.output_literal);
-    if let Some(j) = &d.input_parsed {
-        add("输入（解析后 JSON）", j);
-    }
-    if let Some(j) = &d.output_parsed {
-        add("输出（解析后 JSON）", j);
-    }
-    add("调用这一行（原文）", &d.call_line);
+    let mut json = d.call_line.clone();
     if let Some(r) = &d.result_line {
-        add("结果这一行（原文）", r);
+        json.push('\n');
+        json.push_str(r);
     }
+    add("这一步的 JSON".into(), json);
+    let file = std::path::Path::new(path).file_name().map_or(path.into(), |f| f.to_string_lossy().into_owned());
+    add(format!("原文位置 {file}:{}", d.call.line), format!("{path}:{}", d.call.line));
     out
 }
 

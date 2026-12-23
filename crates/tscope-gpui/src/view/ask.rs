@@ -126,7 +126,10 @@ impl ReaderView {
     /// One claim: its text, then where its grounds are (each a link), or that it has none.
     fn claim(&self, i: usize, c: &ClaimVm, p: Palette, cx: &mut Context<Self>) -> Div {
         let mut d = div().flex().flex_wrap().items_baseline().gap(px(6.)).line_height(relative(1.65));
-        d = d.child(div().child(c.text.clone()));
+        // Numbered: the number is the key that goes to its first cited step.
+        d = d
+            .child(div().flex_none().text_color(p.muted).child(format!("{}.", i + 1)))
+            .child(div().child(c.text.clone()));
         if c.cites.is_empty() {
             return d.child(div().flex_none().text_size(px(13.)).text_color(p.faint).child("没有依据"));
         }
@@ -172,45 +175,54 @@ impl ReaderView {
         d.children(cost.map(|c| div().text_size(px(12.5)).text_color(p.faint).child(c)))
     }
 
-    /// The panel on the right (board Ask-answer).
+    /// The panel on the right (design/v4 B1 问这条会话): the question, the answer claim by claim,
+    /// and before anything is sent, what goes, how much and to whom, inside the panel.
     pub(super) fn ask_panel(&self, p: Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let a = self.nav.ask_vm()?;
         let t = &self.theme;
         let title = if a.kind == AskKind::Summaries { "回合摘要" } else { "问这条会话" };
+        let hint = |id: &'static str, key: String, what: &'static str| {
+            div()
+                .id(id)
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .cursor_pointer()
+                .text_size(px(t.small))
+                .text_color(p.muted)
+                .hover(|s| s.text_color(p.ink))
+                .child(kbd(&key, p))
+                .child(what)
+        };
+        let again = matches!(a.stage, Stage::Answer | Stage::Failed) && a.kind == AskKind::Question;
         let head = div()
             .flex_none()
             .h(px(56.))
             .flex()
             .items_center()
-            .gap(px(8.))
-            .pl(px(24.))
-            .pr(px(12.))
+            .gap(px(16.))
+            .px(px(24.))
             .border_b_1()
             .border_color(p.line)
             .child(div().flex_1().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(title))
+            .when(again, |d| {
+                d.child(hint("ask-again", self.keymap.hint("reader.ask"), "再问").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.press("a", cx);
+                    },
+                )))
+            })
             .child(
-                div()
-                    .id("ask-close")
-                    .size(px(32.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(8.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(p.sel))
-                    .on_click(cx.listener(|this, _, window, cx| this.close_ask(window, cx)))
-                    .child(Icon::new(IconName::Close).size(px(16.)).text_color(p.muted)),
+                hint("ask-close", self.keymap.hint("reader.close"), "关掉")
+                    .on_click(cx.listener(|this, _, window, cx| this.close_ask(window, cx))),
             );
         let mut body =
             div().id("ask-body").flex_1().min_h_0().overflow_y_scroll().p(px(24.)).flex().flex_col().gap(px(20.));
         if a.kind == AskKind::Question && !a.asked.is_empty() {
+            // What you asked, as a bubble.
             body = body.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(div().text_size(px(13.)).text_color(p.faint).child("你问"))
-                    .child(div().text_size(px(16.)).child(a.asked.clone())),
+                div().px(px(14.)).py(px(10.)).rounded(px(10.)).bg(p.sel).text_size(px(15.)).child(a.asked.clone()),
             );
         }
         body = match a.stage {
@@ -221,23 +233,30 @@ impl ReaderView {
             Stage::Failed => body.child(div().text_color(p.bad).child(a.failed.clone().unwrap_or_default())),
             Stage::Answer => {
                 let by = a.by.clone().unwrap_or_default();
-                body.child(self.model_block(by, &a.claims, a.cost.clone(), p, cx))
+                body.child(self.model_block(by, &a.claims, a.cost.clone(), p, cx)).child(
+                    div()
+                        .text_size(px(t.small))
+                        .text_color(p.faint)
+                        .child("按数字跳到引用的那一步 · 回答是模型写的，引用的步骤是原文"),
+                )
             }
         };
-        let foot = div()
-            .flex_none()
-            .px(px(24.))
-            .pt(px(16.))
-            .pb(px(20.))
-            .border_t_1()
-            .border_color(p.line)
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .child(div().flex_1().min_w_0().child(Input::new(&self.ask_input).suffix(kbd("a", p))))
-            .child(button("ask-send", "发送", false, p).on_click(cx.listener(|this, _, window, cx| {
-                this.submit_ask(window, cx);
-            })));
+        let foot = (a.stage == Stage::Typing || a.stage == Stage::Failed).then(|| {
+            div()
+                .flex_none()
+                .px(px(24.))
+                .pt(px(16.))
+                .pb(px(20.))
+                .border_t_1()
+                .border_color(p.line)
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(div().flex_1().min_w_0().child(Input::new(&self.ask_input).suffix(kbd("Enter", p))))
+                .child(button("ask-send", "问", false, p).on_click(cx.listener(|this, _, window, cx| {
+                    this.submit_ask(window, cx);
+                })))
+        });
         Some(
             div()
                 .id("ask")
@@ -246,63 +265,43 @@ impl ReaderView {
                 .h_full()
                 .border_l_1()
                 .border_color(p.line)
-                .bg(p.card)
+                .bg(p.bg)
                 .flex()
                 .flex_col()
                 .child(head)
                 .child(body)
-                .child(foot),
+                .children(self.send_box(p, cx))
+                .children(foot),
         )
     }
 
-    /// 发送给模型之前 (board Ask-send): what goes, how much, to whom. Nothing goes without 发送.
+    /// 发送给模型之前 (design/v4 B1), at the foot of the panel: what goes, how much, to whom.
+    /// Nothing goes without 发送.
     pub(super) fn send_box(&self, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
         let a = self.nav.ask_vm()?;
         if a.stage != Stage::Confirm {
             return None;
         }
         let s = a.send.clone()?;
-        let faint = |text: &'static str| div().text_size(px(13.)).text_color(p.faint).child(text);
-        let rows: Vec<Div> = s
-            .parts
-            .iter()
-            .map(|part| {
-                let (what, fact) = part.split_once('：').unwrap_or((part.as_str(), ""));
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(14.))
-                    .min_h(px(52.))
-                    .border_b_1()
-                    .border_color(p.line)
-                    .child(div().flex_1().min_w_0().child(what.to_string()))
-                    .child(
-                        div()
-                            .flex_none()
-                            .max_w(px(300.))
-                            .text_size(px(13.5))
-                            .text_color(p.faint)
-                            .child(fact.to_string()),
-                    )
-            })
-            .collect();
-        let fact = |k: &'static str, v: String| {
-            div().flex().gap(px(12.)).child(div().flex_none().w(px(72.)).text_color(p.faint).child(k)).child(v)
-        };
+        let t = &self.theme;
+        let k = |a: &str| kbd(&self.keymap.hint(a), p);
+        // "这条会话的摘录 · 约 3.8 万 token · 约 $0.12 · 发给 …": one line, the parts after it.
+        let what: Vec<&str> =
+            s.parts.iter().map(|part| part.split_once('：').map_or(part.as_str(), |(w, _)| w)).collect();
+        let line = format!("{} · {} · 发给 {}", what.join("、"), s.size, s.to);
         let never = a.never_again;
         let check = div()
             .id("ask-never")
             .flex()
             .items_center()
-            .gap(px(10.))
-            .min_h(px(44.))
+            .gap(px(8.))
             .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| {
                 this.press("x", cx);
             }))
             .child(
                 div()
-                    .size(px(18.))
+                    .size(px(16.))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -310,54 +309,63 @@ impl ReaderView {
                     .border_1()
                     .border_color(if never { p.ink } else { p.line2 })
                     .when(never, |d| d.bg(p.ink))
-                    .when(never, |d| d.child(Icon::new(IconName::Check).size(px(14.)).text_color(p.bg))),
+                    .when(never, |d| d.child(Icon::new(IconName::Check).size(px(12.)).text_color(p.bg))),
             )
-            .child("这个项目以后不用再问");
-        let mut buttons = div().flex().justify_end().items_center().gap(px(12.)).child(
-            button("ask-cancel", "取消", false, p).on_click(cx.listener(|this, _, _, cx| {
-                this.press("escape", cx);
-            })),
-        );
-        if s.ok {
-            buttons = buttons.child(button("ask-go", "发送", true, p).on_click(cx.listener(|this, _, _, cx| {
-                this.press("enter", cx);
-            })));
-        } else {
-            buttons = buttons.child(div().text_color(p.bad).child("有一段太大，单独一次也放不进，不能发送"));
-        }
-        let card = div()
-            .w(px(600.))
-            .bg(p.bg)
-            .rounded(px(12.))
-            .border_1()
-            .border_color(p.line)
-            .p(px(28.))
-            .flex()
-            .flex_col()
-            .gap(px(20.))
-            .child(
+            .child("这个项目以后不用再问")
+            .child(k("reader.ask.confirm.never_again"));
+        let mut row =
+            div().flex().items_center().gap(px(10.)).text_size(px(t.small)).child(check).child(div().flex_1()).child(
                 div()
+                    .id("ask-cancel")
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .cursor_pointer()
+                    .text_color(p.muted)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.press("escape", cx);
+                    }))
+                    .child("返回")
+                    .child(k("reader.ask.confirm.back")),
+            );
+        if s.ok {
+            row = row.child(
+                div()
+                    .id("ask-go")
+                    .flex_none()
+                    .h(px(34.))
+                    .px(px(14.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .bg(p.ink)
+                    .text_color(p.bg)
+                    .font_weight(FontWeight::MEDIUM)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.press("enter", cx);
+                    }))
+                    .child(format!("发送 {}", self.keymap.hint("reader.ask.confirm.send"))),
+            );
+        } else {
+            row = row.child(div().text_color(p.bad).child("有一段太大，单独一次也放不进，不能发送"));
+        }
+        Some(
+            div().flex_none().px(px(24.)).pb(px(24.)).child(
+                div()
+                    .p(px(18.))
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(p.line2)
+                    .bg(p.card)
                     .flex()
                     .flex_col()
-                    .gap(px(6.))
-                    .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child("发送给模型之前"))
-                    .child(div().text_color(p.muted).child("下面是这次要发出去的内容。按发送之前，什么都不会发出去。")),
-            )
-            .when(a.kind == AskKind::Question, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.))
-                        .child(faint("你的问题"))
-                        .child(div().text_size(px(16.)).child(a.asked.clone())),
-                )
-            })
-            .child(div().flex().flex_col().border_t_1().border_color(p.line).children(rows))
-            .child(div().flex().flex_col().gap(px(6.)).child(fact("大小", s.size)).child(fact("发给", s.to)))
-            .child(check)
-            .child(buttons);
-        Some(div().absolute().inset_0().flex().items_center().justify_center().bg(hsla(0., 0., 0., 0.28)).child(card))
+                    .gap(px(10.))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("发送给模型之前"))
+                    .child(div().text_size(px(t.small)).text_color(p.muted).child(line))
+                    .child(row),
+            ),
+        )
     }
 
     /// 模型写的摘要 on the 概览: kept summaries, or how to ask for them.

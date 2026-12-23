@@ -34,7 +34,9 @@ if (process.env.SHOT_DATA) cpSync(process.env.SHOT_DATA, index, { recursive: tru
 const none = join(dir, "none")
 execFileSync(bin, ["index", "--claude", join(dir, "home", ".claude", "projects"), "--codex", none, "--pi", none, "--data", index])
 
-const core = new Rpc(bin, ["--data", index, "--utc-offset", "+08:00"])
+// SHOT_CONFIG=DIR: a config folder (an llm.toml pointing at a stand-in service on this machine).
+const config = process.env.SHOT_CONFIG ? ["--config", process.env.SHOT_CONFIG] : []
+const core = new Rpc(bin, ["--data", index, "--utc-offset", "+08:00", ...config])
 let t: ReturnType<typeof createTestApp>
 const draw = () => {
   t?.frame.redraw()

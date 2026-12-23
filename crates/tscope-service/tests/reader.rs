@@ -314,24 +314,21 @@ fn literal_forms_and_copy_items() {
     assert!(d.result_line.as_ref().unwrap().contains(&d.output_literal));
     assert!(d.input_literal.starts_with('{') && d.call_line.contains(&d.input_literal));
     assert!(d.input_literal.contains(r#"a\\tb"#), "{}", d.input_literal);
-    let items = tscope_service::detail::copy_items(&d);
+    let path = o.root.join("c.jsonl").to_string_lossy().into_owned();
+    let items = tscope_service::detail::copy_items(&d, &path);
     let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
-    assert_eq!(
-        labels,
-        [
-            "命令（解码值）",
-            "输入（JSON 子树，原文）",
-            "输出（解码值）",
-            "输出（JSON 子树，原文）",
-            "调用这一行（原文）",
-            "结果这一行（原文）"
-        ]
-    );
+    let at = format!("原文位置 c.jsonl:{}", d.call.line);
+    assert_eq!(labels, ["命令", "输出（2 行）", "命令和输出", "这一步的 JSON", at.as_str()]);
     assert_eq!(items[0].text, "printf 'a\\tb'");
-    // The source line is the file's bytes, not a re-serialisation.
+    assert_eq!(items[1].text, "第一行\n\"引号\"\n");
+    assert_eq!(items[2].text, "printf 'a\\tb'\n\n第一行\n\"引号\"\n");
+    // The step's JSON is the file's bytes, not a re-serialisation: the call line, then the result's.
     let file = std::fs::read(o.root.join("c.jsonl")).unwrap();
     let span = d.call;
-    assert_eq!(items[4].text.as_bytes(), &file[span.offset as usize..span.offset as usize + span.len as usize]);
+    let call = &file[span.offset as usize..span.offset as usize + span.len as usize];
+    assert!(items[3].text.as_bytes().starts_with(call));
+    assert!(items[3].text.ends_with(d.result_line.as_deref().unwrap()));
+    assert_eq!(items[4].text, format!("{path}:{}", d.call.line));
 }
 
 /// A session with a rewind: turn 4 is sent again from where turn 2 was sent.
@@ -440,8 +437,11 @@ fn nested_json_is_parsed() {
     assert_eq!(input, json!({"sql": "select 1", "params": {"opts": [1, {"deep": true}]}}));
     let output: serde_json::Value = serde_json::from_str(d.output_parsed.as_deref().unwrap()).unwrap();
     assert_eq!(output, json!({"rows": [[1]], "meta": {"ms": 3}}));
-    let labels: Vec<_> = copy_items(&d).into_iter().map(|c| c.label).collect();
-    assert!(labels.contains(&"输入（解析后 JSON）".to_string()) && labels.contains(&"输出（解析后 JSON）".to_string()));
+    // The 复制 menu keeps to its five entries (design/v4 B1): 解析后 is a way to look at a step,
+    // not something to copy. A call with no command copies its input.
+    let labels: Vec<_> = copy_items(&d, "nj.jsonl").into_iter().map(|c| c.label).collect();
+    assert_eq!(labels[..4], ["输入", "输出（1 行）", "输入和输出", "这一步的 JSON"]);
+    assert!(labels[4].starts_with("原文位置 nj.jsonl:"), "{labels:?}");
     // Nothing nested: no 解析后, no such copy items.
     let d = step_detail(&t, calls[1], 0).unwrap();
     assert_eq!((d.input_parsed, d.output_parsed), (None, None));

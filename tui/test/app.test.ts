@@ -244,12 +244,39 @@ test("labels: a codebook key marks the focused row, the list shows it", async ()
   await a.press("b")
   assert.equal(a.ui.vm.page.marked, "标了 失败")
   assert.match(a.screen(), /标了 失败/)
-  // On the turn's message: said under its header.
-  assert.match(a.screen(), /标了：失败/)
+  // On the turn's message: a chip under its header (brackets: the test terminal keeps its colours).
+  assert.match(a.screen(), /\[失败\]/)
   // The same key again takes it off.
   await a.press("b")
   assert.equal(a.ui.vm.page.marked, "去掉 失败")
-  assert.doesNotMatch(a.screen(), /标了：失败/)
+  assert.doesNotMatch(a.screen(), /\[失败\]/)
+})
+
+test("copy and keys: the 复制 menu puts its pick on the clipboard, ? shows the keys in groups", async () => {
+  const a = await start()
+  await a.press("j", "j", "enter", "2", "n", "c")
+  const menu: string[] = a.ui.vm.page.copy_menu
+  assert.deepEqual(menu.slice(0, 4), ["命令", "输出（3 行）", "命令和输出", "这一步的 JSON"])
+  assert.match(menu[4], /^原文位置 basic\.jsonl:\d+$/)
+  assert.match(a.screen(), /1  命令/)
+  assert.match(a.screen(), /按数字复制 · Esc 关掉/)
+  await a.press("1")
+  assert.equal(a.ui.vm.page.copy_menu, null)
+  // Through the terminal (OSC 52): the command as it ran.
+  assert.deepEqual(a.t.copied(), ["cargo test"])
+  assert.match(a.screen(), /已复制：命令/)
+  // The next key takes the word away; the clipboard is not written again.
+  await a.press("j")
+  assert.doesNotMatch(a.screen(), /已复制/)
+  assert.deepEqual(a.t.copied(), ["cargo test"])
+  await a.press("?")
+  const card = a.ui.vm.page.help_card
+  assert.deepEqual(card.groups.map((g: any) => g.name), ["移动", "看", "记", "回放"])
+  assert.match(a.screen(), /快捷键 +.*\? 或 Esc 关掉/)
+  assert.match(a.screen(), /j k +上下一行/)
+  assert.match(a.screen(), /Ctrl\+E +导出这条/)
+  await a.press("escape")
+  assert.equal(a.ui.vm.page.help_card, null)
 })
 
 test("notes and the review queue: a note on a step, a label from the queue drops it off", async () => {
@@ -261,10 +288,11 @@ test("notes and the review queue: a note on a step, a label from the queue drops
   assert.ok(a.ui.vm.page.note, "the box is open")
   // Letters are typed into it, not reader keys.
   await a.type("jb 没重试")
-  assert.match(a.screen(), /笔记 · .*：jb 没重试▏/)
+  // The note bar at the foot: what it is on, the line, its keys.
+  assert.match(a.screen(), /笔记 · .* +jb 没重试▏ +Enter 记下 +清空就删掉 +Esc 不改了/)
   await a.press("enter")
   assert.equal(a.ui.vm.page.note, null)
-  assert.match(a.screen(), /笔记：jb 没重试/)
+  assert.match(a.screen(), /\[笔记\]/)
   // The queue: the session just noted is labelled, so it is not there.
   await a.press("backspace", "r")
   assert.equal(a.ui.vm.screen, "review")
@@ -314,7 +342,7 @@ test("asking: nothing goes before the confirm box, then the answer with its grou
     await a.press("a")
     assert.equal(a.ui.vm.page.ask.stage, "typing")
     await a.type("哪里出错了")
-    assert.match(a.screen(), /问：哪里出错了/)
+    assert.match(a.screen(), /问 +哪里出错了▏/)
     await a.press("enter")
     // The confirm box: what, to whom, how much. Nothing sent yet.
     assert.equal(a.ui.vm.page.ask.stage, "confirm")
@@ -324,6 +352,7 @@ test("asking: nothing goes before the confirm box, then the answer with its grou
     assert.equal(bodies.length, 0)
     await a.press("space")
     assert.match(a.screen(), /\[x\] 这个项目以后不用再问/)
+    assert.match(a.screen(), /返回 Esc +发送 Enter/)
     await a.press("enter")
     assert.equal(a.ui.vm.page.ask.stage, "answer", a.screen())
     assert.equal(bodies.length, 1)
@@ -331,6 +360,8 @@ test("asking: nothing goes before the confirm box, then the answer with its grou
     assert.match(a.screen(), /模型写的 · claude-opus-5-5/)
     assert.match(a.screen(), /解析器在空行处出错/)
     assert.match(a.screen(), /没有依据/)
+    assert.match(a.screen(), /1\. 解析器在空行处出错/)
+    assert.match(a.screen(), /按数字跳到引用的那一步/)
     // 1 goes to the first claim's grounds in the conversation.
     await a.press("1")
     assert.equal(a.ui.vm.page.page, "convo")
