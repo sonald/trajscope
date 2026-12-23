@@ -50,8 +50,9 @@ t = createTestApp({ ...made.app, columns, rows, ...(bg === "none" ? {} : { backg
 await made.idle()
 draw()
 for (const k of keys.split(" ").filter(Boolean)) {
-  // T:words types them, _ for a space.
+  // T:words types them, _ for a space; Q:text keeps its _ and takes @ for a space (a query).
   if (k.startsWith("T:")) t.type(k.slice(2).replace(/_/g, " "))
+  else if (k.startsWith("Q:")) t.type(k.slice(2).replace(/@/g, " "))
   else t.press(k)
   await made.idle()
   draw()

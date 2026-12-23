@@ -183,6 +183,19 @@ impl Labels {
             .optional()?)
     }
 
+    /// Take these labels off (a note with them), as an undo does.
+    pub fn remove(&self, labels: &[Label]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for l in labels {
+            tx.execute(
+                "DELETE FROM labels WHERE traj = ?1 AND seq = ?2 AND code = ?3",
+                params![l.traj as i64, key(l.seq), l.code],
+            )?;
+        }
+        tx.commit()?;
+        self.snapshot()
+    }
+
     pub fn add(&self, l: &Label) -> Result<()> {
         self.conn.execute(
             "INSERT OR REPLACE INTO labels (traj, path, seq, code, note, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",

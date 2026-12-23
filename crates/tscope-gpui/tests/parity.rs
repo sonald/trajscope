@@ -336,7 +336,9 @@ fn shell_state(s: &Shell) -> Value {
         }
         tscope_service::shell::Screen::Review => {
             v["cursor"] = json!(s.cursor);
-            v["review"] = s.review.as_ref().map_or(Value::Null, |r| serde_json::to_value(r.vm()).unwrap());
+            let book = tscope_service::labels::codebook(&s.data);
+            v["review"] = s.review.as_ref().map_or(Value::Null, |r| serde_json::to_value(r.vm(&book)).unwrap());
+            v["review_note"] = json!(s.review_note);
         }
         _ => {}
     }
@@ -398,8 +400,11 @@ fn gpui_state(app: &Entity<AppView>, cx: &mut VisualTestContext) -> Value {
         // 01 L-3: the queue and where the cursor is.
         Screen::Review => {
             out["cursor"] = json!(cursor);
-            out["review"] = app
-                .read_with(cx, |v, _| v.review.as_ref().map_or(Value::Null, |r| serde_json::to_value(r.vm()).unwrap()));
+            out["review"] =
+                app.read_with(cx, |v, _| v.review_vm().map_or(Value::Null, |r| serde_json::to_value(r).unwrap()));
+            out["review_note"] = app.read_with(cx, |v, cx| {
+                v.review_noting().then(|| v.review_note_input().read(cx).value().to_string()).into()
+            });
         }
         Screen::Judges => {
             out["judges"] = app

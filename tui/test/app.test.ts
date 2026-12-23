@@ -476,7 +476,7 @@ test("notes and the review queue: a note on a step, a label from the queue drops
   // Labels are written: a copy of the index, so the other tests see none.
   const data = mkdtempSync(join(tmpdir(), "tscope-tui-review-"))
   execFileSync("cp", ["-r", index, join(data, "index")])
-  const a = await start({ data: join(data, "index") })
+  const a = await start({ data: join(data, "index"), columns: 200 })
   await a.press("j", "j", "enter", "2", "m")
   assert.ok(a.ui.vm.page.note, "the box is open")
   // Letters are typed into it, not reader keys.
@@ -489,13 +489,34 @@ test("notes and the review queue: a note on a step, a label from the queue drops
   // The queue: the session just noted is labelled, so it is not there.
   await a.press("backspace", "r")
   assert.equal(a.ui.vm.screen, "review")
-  assert.match(a.screen(), /审查队列/)
+  assert.match(a.screen(), /审查 +按查询排一个队/)
   const before = a.ui.vm.page.rows.length
-  assert.match(a.ui.vm.page.progress, /^已标 1 \/ /)
+  assert.match(a.ui.vm.page.progress, /^1 条看过了 · /)
   await a.press("enter", "G", "backspace")
   assert.equal(a.ui.vm.screen, "review")
   assert.equal(a.ui.vm.page.rows.length, before - 1)
-  assert.match(a.ui.vm.page.progress, /^已标 2 \/ /)
+  assert.match(a.ui.vm.page.progress, /^2 条看过了 · /)
+  // 刚才 and how to undo it; the capitals of your label keys at the foot.
+  assert.match(a.screen(), /刚才 +✓ 整条标了 通过，从队里拿掉了：.* 撤销 Ctrl\+Z/)
+  assert.match(a.screen(), /G B I 你的标注键（大写 = 整条），在这里直接标 +M 整条的笔记/)
+  // A capital labels the one under the cursor here; Ctrl+Z puts it back.
+  const first = a.ui.vm.page.rows[a.ui.vm.cursor].title
+  await a.press("B")
+  assert.equal(a.ui.vm.page.rows.length, before - 2)
+  assert.equal(a.ui.vm.page.took.title, first)
+  await a.press("ctrl+z")
+  assert.equal(a.ui.vm.page.rows.length, before - 1)
+  assert.equal(a.ui.vm.page.rows[a.ui.vm.cursor].title, first)
+  // M: a note on it, typed (j is a letter there, not a skip); Enter takes it off.
+  await a.press("M")
+  await a.type("看过 j")
+  assert.match(a.screen(), /整条的笔记 .*\n.*▏看过 j▏/)
+  await a.press("enter")
+  assert.equal(a.ui.vm.page.rows.length, before - 2)
+  assert.equal(a.ui.vm.page.took.text, "写了一条笔记，从队里拿掉了")
+  // The selected one's preview beside the queue, its strip asked for.
+  assert.ok(a.ui.vm.page.preview, "preview")
+  assert.equal(a.ui.strip?.path, a.ui.vm.page.preview.path)
   // / edits the query: letters go to it (r is not a page key there).
   await a.press("/")
   await a.type("r")

@@ -48,23 +48,55 @@ fn the_review_queue(cx: &mut TestAppContext) {
     let (app, cx) = cx.add_window_view(|window, cx| AppView::new(o, window, cx));
     app.update_in(cx, |v, window, cx| v.enter_review(window, cx));
     cx.run_until_parked();
-    let vm = |cx: &mut VisualTestContext| app.read_with(cx, |v, _| (v.review.as_ref().unwrap().vm(), v.cursor));
-    let titles = |cx: &mut VisualTestContext| vm(cx).0.rows.iter().map(|r| r.title.clone()).collect::<Vec<_>>();
-    assert_eq!(vm(cx).0.progress, "已标 0 / 3 · 还有 3 条");
-    assert_eq!(titles(cx), ["s02.jsonl", "s01.jsonl", "s00.jsonl"]);
+    let vm = |cx: &mut VisualTestContext| app.read_with(cx, |v, _| (v.review_vm().unwrap(), v.cursor));
+    let titles = |cx: &mut VisualTestContext| {
+        vm(cx).0.rows.iter().map(|r| r["title"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(vm(cx).0.progress, "0 条看过了 · 还有 3 条");
+    assert_eq!(titles(cx), ["任务 2", "任务 1", "任务 0"]);
+    // The selected one's preview beside, as on 会话.
+    let previewed = |cx: &mut VisualTestContext| {
+        app.read_with(cx, |v, _| v.preview().map(|p| p.path.clone()).zip(v.selected_session().map(|r| r.path.clone())))
+    };
+    let (p, r) = previewed(cx).expect("a preview");
+    assert_eq!(p, r);
 
-    // j skips; Enter opens; a whole-trajectory label; back.
     cx.simulate_keystrokes("j enter");
     cx.run_until_parked();
     assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Reader);
     cx.simulate_keystrokes("G backspace");
     cx.run_until_parked();
     assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Review);
-    assert_eq!(vm(cx).0.progress, "已标 1 / 3 · 还有 2 条");
-    assert_eq!(titles(cx), ["s02.jsonl", "s00.jsonl"]);
+    assert_eq!(vm(cx).0.progress, "2 条看过了 · 还有 1 条");
+    assert_eq!(titles(cx), ["任务 2", "任务 0"]);
     assert_eq!(vm(cx).1, 1, "on the next one");
+    assert_eq!(vm(cx).0.took.unwrap().text, "整条标了 通过，从队里拿掉了");
+    // Ctrl+Z puts it back, the cursor on it.
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(titles(cx), ["任务 2", "任务 1", "任务 0"]);
+    assert_eq!(vm(cx).1, 1);
+    // A capital labels it here; M writes a note on the next (typed into its box), and that
+    // takes it off too.
+    cx.simulate_keystrokes("B");
+    assert_eq!(titles(cx), ["任务 2", "任务 0"]);
+    assert_eq!(vm(cx).0.took.unwrap().text, "整条标了 失败，从队里拿掉了");
+    cx.simulate_keystrokes("M");
+    assert!(app.read_with(cx, |v, _| v.review_noting()));
+    cx.simulate_input("看过 j");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(!app.read_with(cx, |v, _| v.review_noting()));
+    assert_eq!(titles(cx), ["任务 2"], "the j was typed into the note, not a skip");
+    assert_eq!(vm(cx).0.took.unwrap().text, "写了一条笔记，从队里拿掉了");
+    // Past the last one: seen through; Enter queues the skipped again.
+    cx.simulate_keystrokes("k j");
+    let e = vm(cx).0.empty.expect("seen through");
+    assert_eq!(e.head, "这一队 3 条都看过了");
+    assert!(e.again);
+    cx.simulate_keystrokes("enter");
+    assert!(vm(cx).0.empty.is_none());
+    assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Review);
 
-    // The query box: / focuses it, letters are typed (r is not a page key there), Enter runs.
     cx.simulate_keystrokes("/");
     app.update_in(cx, |v, window, cx| {
         v.review_query_input().update(cx, |s, cx| s.set_value("", window, cx));
@@ -73,9 +105,8 @@ fn the_review_queue(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Review, "Enter ran the query, it did not open a row");
-    assert_eq!(titles(cx), ["s02.jsonl"]);
-    assert_eq!(vm(cx).0.progress, "已标 0 / 1 · 还有 1 条");
-    // Backspace and arrows in the box are the box's: the page stays, one character goes.
+    assert_eq!(titles(cx), ["任务 2"]);
+    assert_eq!(vm(cx).0.progress, "0 条看过了 · 还有 1 条");
     cx.simulate_keystrokes("/");
     cx.simulate_input("xy");
     cx.simulate_keystrokes("backspace left");
@@ -83,12 +114,10 @@ fn the_review_queue(cx: &mut TestAppContext) {
     assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Review, "backspace in the box does not go home");
     let typed = app.read_with(cx, |v, cx| v.review_query_input().read(cx).value().to_string());
     assert_eq!(typed, "| where path ~ \"s02\" | select traj_id, pathx");
-    // An edit dropped with Esc: the page stays, the box shows the query that ran.
     cx.simulate_keystrokes("escape");
     assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Review);
     let shown = app.read_with(cx, |v, cx| v.review_query_input().read(cx).value().to_string());
     assert_eq!(shown, "| where path ~ \"s02\" | select traj_id, path");
-    // Esc on the page: home.
     cx.simulate_keystrokes("escape");
     assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Home);
 }

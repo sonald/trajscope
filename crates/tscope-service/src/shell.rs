@@ -113,6 +113,8 @@ pub struct Shell {
     // 判定列
     pub judges: Option<crate::judge::JudgePage>,
     pub review: Option<crate::labels::Review>,
+    /// 审查's note box (`M`): what is typed so far, for the whole trajectory under the cursor.
+    pub review_note: Option<String>,
     /// 导出 (05 M6-2): the plan sheet over the session list, the task table or the review queue
     /// (Ctrl+E); while it shows it has the keys.
     pub export: Option<crate::export::Sheet>,
@@ -227,6 +229,7 @@ impl Shell {
             llm: None,
             judges: None,
             review: None,
+            review_note: None,
             tql_ask: None,
             tql_tx,
             tql_rx,
@@ -312,9 +315,13 @@ impl Shell {
         self.update_preview();
     }
 
-    /// The session under the cursor on the 会话 page (nothing typed).
+    /// The session under the cursor on the 会话 page (nothing typed), or in 审查's queue.
     pub fn selected_session(&self) -> Option<&HomeRow> {
-        (self.screen == Screen::Sessions && self.query.trim().is_empty()).then(|| self.all.get(self.cursor)).flatten()
+        match self.screen {
+            Screen::Sessions if self.query.trim().is_empty() => self.all.get(self.cursor),
+            Screen::Review => self.review.as_ref().filter(|r| !r.finished).and_then(|r| r.rows.get(self.cursor)),
+            _ => None,
+        }
     }
 
     /// The search hit under the cursor (words typed): its session, itself, and which of the
@@ -707,7 +714,13 @@ impl Shell {
         self.screen = Screen::Review;
         self.cursor = 0;
         self.editing = false;
+        self.review_note = None;
         self.run_review(false);
+        // What left the queue while away is not this page's to undo.
+        if let Some(r) = &mut self.review {
+            r.took = None;
+        }
+        self.update_preview();
     }
 
     /// The queue again: from the query in the box (`edited`), else from the one it came from.
@@ -716,8 +729,74 @@ impl Shell {
         match &mut self.review {
             Some(r) if edited => r.run(&self.data, now),
             Some(r) => r.refresh(&self.data, now),
-            None => self.review = Some(crate::labels::Review::open(&self.data, now)),
+            None => self.review = Some(crate::labels::Review::open(&self.data, now, self.tz_offset_min)),
         }
+        let len = self.review.as_ref().map_or(0, |r| r.len());
+        self.cursor = self.cursor.min(len.saturating_sub(1));
+    }
+
+    /// 审查's own keys: the note box's; j skips; capitals label the one under the cursor whole;
+    /// `M` a note on it; Ctrl+Z puts the last one taken off back; past the last one, Enter
+    /// queues the skipped again.
+    fn review_key(&mut self, k: &str) -> bool {
+        let at = ms_now();
+        let i = self.cursor;
+        let (data, now) = (self.data.clone(), self.now());
+        if let Some(draft) = &mut self.review_note {
+            match k {
+                "enter" => {
+                    let text = std::mem::take(draft);
+                    self.review_note = None;
+                    if let Some(r) = &mut self.review
+                        && let Err(e) = r.note(&data, i, &text, at)
+                    {
+                        self.notice = Some(format!("记不下：{e:#}"));
+                    }
+                    self.clamp_review();
+                }
+                "escape" => self.review_note = None,
+                "backspace" => {
+                    draft.pop();
+                }
+                _ => {}
+            }
+            return true;
+        }
+        let taken = self.keymap.keys_in(&["review"]);
+        let Some(r) = &mut self.review else { return false };
+        match k {
+            "j" | "down" => {
+                if !r.finished {
+                    r.skip(i);
+                    if !r.finished {
+                        self.cursor = (i + 1).min(r.len().saturating_sub(1));
+                    }
+                }
+            }
+            "k" | "up" if r.finished => r.finished = false,
+            "enter" if r.finished => {
+                r.again();
+                self.cursor = 0;
+            }
+            "M" if !r.is_empty() && !r.finished => self.review_note = Some(String::new()),
+            "ctrl+z" => match r.undo(&data, now) {
+                Some(Ok(at)) => self.cursor = at,
+                Some(Err(e)) => self.notice = Some(format!("撤销不了：{e:#}")),
+                None => self.notice = Some("没有可撤销的".into()),
+            },
+            _ if k.chars().count() == 1 && k.chars().all(|c| c.is_uppercase()) && !r.finished => {
+                match r.mark(&data, i, k, &taken, at) {
+                    Some(Ok(())) => self.clamp_review(),
+                    Some(Err(e)) => self.notice = Some(format!("标不上：{e:#}")),
+                    None => return false,
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn clamp_review(&mut self) {
         let len = self.review.as_ref().map_or(0, |r| r.len());
         self.cursor = self.cursor.min(len.saturating_sub(1));
     }
@@ -868,6 +947,11 @@ impl Shell {
                     r.query.push_str(text);
                 }
             }
+            Screen::Review if self.review_note.is_some() => {
+                if let Some(n) = &mut self.review_note {
+                    n.push_str(text);
+                }
+            }
             Screen::Judges => {
                 if let Some(p) = &mut self.judges {
                     p.type_text(text);
@@ -900,7 +984,7 @@ impl Shell {
         }
         let used = self.key_inner(&k);
         self.pump();
-        if self.screen == Screen::Sessions {
+        if matches!(self.screen, Screen::Sessions | Screen::Review) {
             self.update_preview();
         }
         if self.screen == Screen::Datasets {
@@ -1277,6 +1361,7 @@ impl Shell {
             },
             Screen::Stats if self.editing => vec!["stats.query"],
             Screen::Review if self.editing => vec!["review.query"],
+            Screen::Review if self.review_note.is_some() => vec!["review.note"],
             Screen::Home => vec!["home"],
             Screen::Sessions if self.menu.is_some() => vec!["sessions.menu"],
             Screen::Sessions if self.filter_at.is_some() => vec!["sessions.filters"],
@@ -1388,6 +1473,9 @@ impl Shell {
                 }
                 _ => return false,
             }
+            return true;
+        }
+        if self.screen == Screen::Review && !self.help && self.review_key(k) {
             return true;
         }
         // 全部快捷键: over the page until a key closes it.
@@ -1892,9 +1980,7 @@ impl Shell {
                 }
                 None => Value::Null,
             },
-            Screen::Review => {
-                self.review.as_ref().map_or(Value::Null, |r| serde_json::to_value(r.vm()).unwrap_or(Value::Null))
-            }
+            Screen::Review => self.review.as_ref().map_or(Value::Null, |r| self.review_vm(r)),
         };
         let ask_tql = matches!(self.screen, Screen::Stats | Screen::Review) && self.llm_ctx().is_some();
         let help_card = self.help.then(|| {
@@ -1916,6 +2002,45 @@ impl Shell {
                 v
             }), "ask_tql": ask_tql, "tql_ask": self.tql_ask.as_ref().map(|a| a.vm()),
             "hub_open": self.hub_open.as_ref().map(crate::hub_open::HubOpen::vm), "theme": self.theme_vm(), "nav": self.nav_vm()})
+    }
+
+    /// 审查 as JSON: the queue, the keys (your label keys in capitals), the note box, the
+    /// selected one's preview as on 会话.
+    fn review_vm(&self, r: &crate::labels::Review) -> Value {
+        let codebook = crate::labels::codebook(&self.data);
+        let mut v = serde_json::to_value(r.vm(&codebook)).unwrap_or(Value::Null);
+        let km = &self.keymap;
+        let (labels, yielded) = crate::labels::queue_keys(&codebook, &km.keys_in(&["review"]));
+        let note = km.hint("review.note");
+        v["keys"] = json!({
+            "open": km.hint("list.open"), "back": km.hint("reader.back"), "skip": km.hint("list.down"),
+            "up": km.hint("list.up"), "query": km.hint("review.query"), "ask": km.hint("review.ask"),
+            "note": note, "undo": km.hint("review.undo"), "home": km.hint("review.back"),
+            "labels": labels.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(),
+            "label_names": labels.iter().map(|(k, c)| json!({"key": k, "name": c.name})).collect::<Vec<_>>(),
+            "yielded": yielded.iter().map(|c| format!("标注「{}」的大写让给了笔记", c.name)).collect::<Vec<_>>(),
+            "save": km.hint("review.note.save"), "cancel": km.hint("review.note.cancel"),
+        });
+        v["note"] = self
+            .review_note
+            .as_ref()
+            .map(|d| {
+                let title = self.selected_session().map(|r| r.title.clone()).unwrap_or_default();
+                json!({"draft": d, "title": title})
+            })
+            .into();
+        v["preview"] = self
+            .preview()
+            .map(|p| {
+                let row = self.selected_session();
+                let mut o = crate::sessions::overview_json(&p.overview, &p.strip);
+                o["meta"] = row.map(|r| r.span.clone()).into();
+                o["title"] = row.map(|r| r.title.clone()).into();
+                o["path"] = p.path.clone().into();
+                o
+            })
+            .into();
+        v
     }
 
     /// The reader's hint line and the detail pane's keys, from the key table.
@@ -1979,7 +2104,7 @@ impl Shell {
     }
 
     pub fn strip(&self, columns: usize) -> Value {
-        if self.screen == Screen::Sessions {
+        if matches!(self.screen, Screen::Sessions | Screen::Review) {
             // The preview's: the whole session, no turn standing out; for a search hit, its
             // turn stands out and the session's hits are ticked under it.
             let Some(p) = self.preview() else { return Value::Null };

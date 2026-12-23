@@ -297,7 +297,7 @@ export function draw(frame: Frame, ui: Ui) {
       judges(frame, inner, vm, st)
       break
     case "review":
-      review(frame, inner, vm, st)
+      review(frame, inner, vm, st, ui)
       break
     case "reader":
       reader(frame, { x: body.x, y: top.y, columns: body.columns, rows: body.rows + 1 }, ui, st)
@@ -393,8 +393,18 @@ function hints(vm: Json): string {
       const edit = p?.card?.edit ? `${k.edit ?? "e"} 改问题   ` : ""
       return `${k.down ?? "j"}/${k.up ?? "k"} 换一列   ${go}${k.rows ?? "↓"} 到下面的列表   ${edit}${k.new ?? "n"} 加一列   ${k.back ?? "Esc"} 回主页`
     }
-    case "review":
-      return vm.editing ? "改查询（要有 traj_id 列）· Enter 运行 · Esc 不改了" : `j/k 移动（往下就是跳过）· Enter 打开去标 · / 改查询${ask} · Ctrl+E 导出 · Esc 回主页`
+    case "review": {
+      const p = vm.page ?? {}
+      const k = p.keys ?? {}
+      if (vm.editing) return "改查询（要有 traj_id 列）· Enter 运行 · Esc 不改了"
+      if (p.note) return `打字写整条的笔记 · ${k.save ?? "Enter"} 记下，从队里拿掉 · ${k.cancel ?? "Esc"} 不写了`
+      if (p.empty) return `${p.empty.again ? `${k.open ?? "Enter"} 再看跳过的   ` : ""}${k.query ?? "/"} 改查询${ask}   ${k.home ?? "Esc"} 回主页`
+      const labels: string[] = k.labels ?? []
+      const yielded: string[] = k.yielded ?? []
+      const mark = labels.length ? `${labels.join(" ")} 你的标注键（大写 = 整条），在这里直接标   ` : ""
+      const note = `${k.note ?? "M"} 整条的笔记${yielded.length ? `（${yielded[0]}）` : ""}`
+      return `${k.open ?? "Enter"} 打开，看完 ${k.back ?? "Backspace"} 回来   ${k.skip ?? "j"} 跳过   ${mark}${note}   ${k.query ?? "/"} 改查询${ask}`
+    }
     case "stats":
       return vm.editing ? "改查询 · Enter 运行 · Esc 不改了" : `/ 改查询${ask} · w 周 · m 月 · j/k 移动 · Enter 打开`
     case "reader": {
@@ -2139,27 +2149,100 @@ function dayColumn(frame: Frame, x: number, y: number, w: number, days: [string,
 }
 
 /** 审查队列: what a query picks that has no label yet; labelled ones drop off on the way back. */
-function review(frame: Frame, r: Rect, vm: Json, st: Styles) {
+/** 审查 (design/v4 b3-review): the query, how far through, what was just taken off (Ctrl+Z),
+ *  the queue as two-line rows of 会话 with their small strips; the selected one's preview on
+ *  the right. Capitals label the one under the cursor whole, M writes a note on it. */
+function review(frame: Frame, r: Rect, vm: Json, st: Styles, ui: Ui) {
   const p = vm.page
   if (!p) return
-  let y = r.y
-  title(frame, r, y, "审查队列", st)
-  put(frame, r.x + 10, y, p.progress, r.columns - 10, st.muted)
+  const k = p.keys ?? {}
+  const PW = sessionsPreview(r.columns + 4)
+  const L: Rect = { x: r.x, y: r.y, columns: PW ? r.columns - PW - 4 : r.columns, rows: r.rows }
+  const x1 = L.x + L.columns
+  let y = L.y
+  const e = put2(frame, L.x, y, "审查", st.bold)
+  put(frame, e + 2, y, p.lead ?? "", x1 - e - 2, st.muted)
   y += 2
-  put(frame, r.x, y, "查询 ", 5, st.muted)
-  put(frame, r.x + 5, y++, p.query + (vm.editing ? "▏" : ""), r.columns - 5, vm.editing ? undefined : st.muted)
-  if (p.failed) for (const l of wrap(p.failed, r.columns)) put(frame, r.x, y++, l, r.columns, st.bad)
-  y++
-  if (p.empty) {
-    put(frame, r.x, y, p.empty, r.columns, st.muted)
-    return
+  // The query, in a line of its own; / to change it, a to ask for one.
+  const ask = vm.ask_tql ? `${k.ask ?? "a"} 用一句话问` : ""
+  const qx = put2(frame, L.x, y, "查询", st.muted) + 2
+  const room = x1 - qx - (ask ? widthOf(ask) + 3 : 0) - 3
+  put(frame, qx, y, p.query + (vm.editing ? "▏" : ""), room, vm.editing ? st.base : st.muted)
+  if (!vm.editing) put(frame, qx + room + 1, y, k.query ?? "/", 1, st.muted)
+  if (ask) right(frame, L.x, y, ask, L.columns, st.muted)
+  y += 2
+  // 12 条看过了 · 还有 34 条, after a bar.
+  const said = `${p.seen} 条看过了 · 还有 ${p.total - p.seen} 条`
+  const bw = Math.max(10, L.columns - widthOf(said) - 2)
+  const done = p.total ? Math.round((bw * p.seen) / p.total) : 0
+  if (done) text(frame, L.x, y, "━".repeat(done), st.kind.ink)
+  if (bw - done) text(frame, L.x + done, y, "━".repeat(bw - done), st.kind.track)
+  put(frame, L.x + bw + 2, y, said, widthOf(said), st.base)
+  y += 2
+  if (p.failed) for (const l of wrap(p.failed, L.columns).slice(0, 2)) put(frame, L.x, y++, l, L.columns, st.bad)
+  if (vm.notice) put(frame, L.x, y++, vm.notice, L.columns, st.bad)
+  // 刚才, or the note box.
+  if (p.note) {
+    const c = put2(frame, L.x, y, "整条的笔记", st.bold)
+    put(frame, c + 2, y++, p.note.title, x1 - c - 2, st.muted)
+    put(frame, L.x, y++, "▏" + p.note.draft + "▏", L.columns, st.base)
+    y++
+  } else if (p.took) {
+    const undo = `撤销 ${k.undo ?? "Ctrl+Z"}`
+    put(frame, L.x, y, "刚才", 4, st.muted)
+    put(frame, L.x + 6, y, `✓ ${p.took.text}：${p.took.title}`, L.columns - 8 - widthOf(undo), st.muted)
+    right(frame, L.x, y, undo, L.columns, st.muted)
+    y += 2
   }
-  const room = r.y + r.rows - y - (p.more ? 1 : 0)
-  const from = Math.max(0, vm.cursor - room + 1)
-  p.rows.slice(from, from + room).forEach((row: Json, i: number) => {
-    cols(frame, r, y++, [row.title, row.path], [Math.floor(r.columns * 0.45)], from + i === vm.cursor ? st.sel : undefined, [false, false])
-  })
-  if (p.more) put(frame, r.x, y, `另有 ${p.more} 条没列出`, r.columns, st.muted)
+  if (p.empty) {
+    const m = L.y + Math.floor(L.rows / 2) - 2
+    const mid = (s: string, yy: number, style?: any) => put(frame, L.x + Math.max(0, Math.floor((L.columns - widthOf(s)) / 2)), yy, s, L.columns, style)
+    mid(p.empty.head, Math.max(y + 1, m), st.bold)
+    if (p.empty.sub) mid(p.empty.sub, Math.max(y + 2, m + 1), st.muted)
+    const go = (p.empty.again ? `再看跳过的 ${k.open ?? "Enter"}   ` : "") + `改查询 ${k.query ?? "/"}`
+    mid(go, Math.max(y + 4, m + 3), st.muted)
+  } else {
+    // The queue: two lines a row, scrolled so the selected one shows.
+    const rows: Json[] = p.rows ?? []
+    const fit = Math.max(1, Math.floor((L.y + L.rows - y - (p.more ? 1 : 0)) / 2))
+    let top = Math.min(ui.reviewTop ?? 0, Math.max(0, rows.length - 1))
+    if (vm.cursor < top) top = vm.cursor
+    if (vm.cursor >= top + fit) top = vm.cursor - fit + 1
+    ui.reviewTop = top
+    rows.slice(top, top + fit).forEach((row, j) => {
+      const i = top + j
+      const sel = i === vm.cursor
+      if (sel) {
+        paint(frame, { x: L.x - 1, y, columns: L.columns + 1, rows: 2 }, st.sel)
+        text(frame, L.x - 1, y, "▌", st.selBold)
+        text(frame, L.x - 1, y + 1, "▌", st.selBold)
+      }
+      const when = row.day ? `${String(row.day).replace(/^\d+月/, "")} ${row.clock}` : row.clock
+      put(frame, L.x, y, when, 14, sel ? st.sel : st.muted)
+      const tx = L.x + 15
+      const titleW = Math.max(10, Math.floor((L.columns - 15) * 0.45))
+      const end = put2(frame, tx, y, row.title, sel ? st.selBold : st.base, titleW - (row.corrected ? 8 : 0))
+      if (row.corrected) put(frame, end + 2, y, "你纠正", 6, sel ? st.sel : st.bad)
+      put(frame, tx, y + 1, row.meta ?? "", titleW, sel ? st.sel : st.muted)
+      const sx = tx + titleW + 2
+      const sw = Math.max(4, x1 - 30 - sx)
+      const len = Math.max(3, Math.round(Math.min(1, (row.track?.ms ?? 0) / (90 * 60_000)) * sw))
+      const ce = cells(frame, y, sx, row.track ?? {}, len, !!row.live, st)
+      if (row.long) put(frame, ce, y, "›", 1, st.muted)
+      if (row.fails) right(frame, x1 - 28, y, `✗${row.fails}`, 4, sel ? st.sel : st.bad)
+      const d = row.active ?? ""
+      put(frame, x1 - 9 - widthOf(d), y, d, widthOf(d), sel ? st.sel : st.muted)
+      const m = String(row.money ?? "").replace(/ ([MK]) token$/, "$1 tok")
+      put(frame, x1 - widthOf(m), y, m, widthOf(m), sel ? st.sel : row.has_cost ? st.base : st.muted)
+      y += 2
+    })
+    if (p.more) put(frame, L.x, y, `另有 ${p.more} 条没列出`, L.columns, st.muted)
+  }
+  if (PW) {
+    for (let yy = r.y; yy < r.y + r.rows; yy++) text(frame, L.x + L.columns + 1, yy, "│", st.kind.track)
+    const pr: Rect = { x: L.x + L.columns + 3, y: r.y, columns: PW, rows: r.rows - 1 }
+    if (p.preview || p.rows?.length) preview(frame, pr, { preview: p.preview, list: { total: p.empty ? 0 : p.rows.length } }, k, st, ui)
+  }
 }
 
 const TABS: [string, string][] = [

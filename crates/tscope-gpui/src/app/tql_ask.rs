@@ -131,12 +131,6 @@ impl AppView {
     }
 
     /// Beside 运行 in the query row, when offered.
-    pub(super) fn tql_ask_button(&self, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        button("tql-open", "用一句话问", false, p).on_click(cx.listener(|this, _, window, cx| {
-            this.open_tql_ask(window, cx);
-        }))
-    }
-
     /// The box over the page.
     pub(super) fn tql_ask_box(&self, a: &TqlAsk, p: Palette, cx: &mut Context<Self>) -> Div {
         let vm = a.vm();

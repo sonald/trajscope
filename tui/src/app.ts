@@ -21,6 +21,8 @@ export interface Ui {
   listTop?: number
   /** The search results' first line shown. */
   foundTop?: number
+  /** 审查's first row shown. */
+  reviewTop?: number
   /** The 原文 page's lines on screen, `{from, rows, column}`. */
   raw?: Json
   /** The 原文 page's list rows and column cells, as last drawn. */
@@ -55,7 +57,8 @@ function typing(vm: Json): boolean {
   if (vm.hub_open) return !!vm.hub_open.typing
   // On 会话 letters are the search, except in a filter's open menu (j/k, space).
   if (vm.screen === "sessions") return vm.page?.filters?.menu == null && !vm.help_card
-  if (vm.screen === "stats" || vm.screen === "review") return !!vm.editing
+  if (vm.screen === "stats") return !!vm.editing
+  if (vm.screen === "review") return !!vm.editing || !!vm.page?.note
   if (vm.screen === "reader") return !!vm.page?.search?.on || !!vm.page?.note || vm.page?.ask?.stage === "typing"
   if (vm.screen === "judges") return vm.page?.new?.step === "question"
   return false
@@ -122,7 +125,7 @@ export function createApp(core: Backend, redraw: () => void = () => {}, colors: 
     const screen = ui.vm?.screen
     const columns = ui.columns ?? 120
     const page = ui.vm?.page
-    const preview = screen === "sessions" && !!(page?.preview || page?.hit) && sessionsPreview(columns) > 0
+    const preview = (screen === "sessions" || screen === "review") && !!(page?.preview || page?.hit) && sessionsPreview(columns) > 0
     if (screen !== "reader" && !(screen === "home" && ui.vm?.page?.resume) && !preview) {
       // Nothing to ask for: noted as asked at this width, or view() would ask again forever.
       ui.strip = undefined
@@ -131,7 +134,7 @@ export function createApp(core: Backend, redraw: () => void = () => {}, colors: 
     }
     // 主页: 接着看's strip, as wide as the left column.
     // 会话: the preview's, as wide as its column.
-    const width = screen === "home" ? homeLeft(columns - 4) : screen === "sessions" ? sessionsPreview(columns) : columns - 2
+    const width = screen === "home" ? homeLeft(columns - 4) : screen === "sessions" || screen === "review" ? sessionsPreview(columns) : columns - 2
     ui.strip = await core.call("strip", { columns: Math.max(10, width) })
     ui.stripCols = columns
   }
@@ -171,7 +174,7 @@ export function createApp(core: Backend, redraw: () => void = () => {}, colors: 
   const app: AppOptions = {
     view(frame: Frame) {
       ui.columns = frame.rect.columns
-      const strips = ui.vm?.screen === "reader" || ui.vm?.screen === "home" || ui.vm?.screen === "sessions"
+      const strips = ui.vm?.screen === "reader" || ui.vm?.screen === "home" || ui.vm?.screen === "sessions" || ui.vm?.screen === "review"
       if (strips && ui.stripCols !== ui.columns && !stripAsked) {
         stripAsked = true
         run(async () => {

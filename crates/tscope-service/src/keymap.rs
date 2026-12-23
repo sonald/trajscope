@@ -292,6 +292,11 @@ impl Keymap {
         out
     }
 
+    /// Every key the scopes (and the ones around them) have now.
+    pub fn keys_in(&self, scopes: &[&str]) -> Vec<String> {
+        self.chain(scopes).iter().flat_map(|s| &s.actions).flat_map(|a| self.keys(&a.id).to_vec()).collect()
+    }
+
     /// The key a handler should see for `key` pressed in `scopes`: the standard key of the
     /// action it is bound to; None when it was an action's default that you moved elsewhere.
     pub fn translate(&self, scopes: &[&str], key: &str) -> Option<String> {
@@ -439,6 +444,20 @@ mod tests {
             [("reader", "g", "好"), ("reader", "b", "坏"), ("reader", "u", "首个失败"), ("reader", "i", "环境问题")];
         let c = km.conflicts(&labels);
         assert!(c.is_empty(), "{c:#?}");
+        // Their capitals too, in the reader (the whole trajectory) and in the review queue.
+        let extra = crate::labels::key_extra(&tscope_store::labels::default_codebook());
+        let extra: Vec<(&str, &str, &str)> =
+            extra.iter().map(|(s, k, n)| (s.as_str(), k.as_str(), n.as_str())).collect();
+        assert!(extra.contains(&("review", "B", "失败")));
+        let c = km.conflicts(&extra);
+        assert!(c.is_empty(), "{c:#?}");
+        // A code on m: in the reader its capital meets 给整条写笔记; the queue gives it to the note.
+        let mut book = tscope_store::labels::default_codebook();
+        book.push(tscope_store::labels::Code { code: "mine".into(), name: "我的".into(), key: "m".into() });
+        let taken = km.keys_in(&["review"]);
+        let (keys, yielded) = crate::labels::queue_keys(&book, &taken);
+        assert_eq!(keys.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["G", "B", "I"]);
+        assert_eq!(yielded.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["我的"]);
     }
 
     #[test]

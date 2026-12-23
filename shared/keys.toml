@@ -149,8 +149,17 @@ parent = "list"
 [scope.review.actions]
 query = { keys = ["/"], name = "改查询" }
 ask = { keys = ["a"], name = "用一句话问" }
+note = { keys = ["M"], name = "整条的笔记" }
+undo = { keys = ["ctrl+z"], name = "撤销刚才拿掉的那条" }
 back = { keys = ["escape", "backspace"], name = "回主页" }
 export = { keys = ["ctrl+e"], name = "导出" }
+
+[scope."review.note"]
+name = "审查（写整条的笔记）"
+typing = true
+[scope."review.note".actions]
+save = { keys = ["enter"], name = "记下" }
+cancel = { keys = ["escape"], name = "不写了" }
 
 [scope."review.query"]
 name = "审查（查询框里）"

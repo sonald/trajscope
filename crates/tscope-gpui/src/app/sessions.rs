@@ -45,8 +45,13 @@ impl AppView {
     }
 
     /// The session the keys are on (nothing typed).
+    /// In 审查: the one under the cursor in the queue.
     pub fn selected_session(&self) -> Option<&HomeRow> {
-        (self.screen == Screen::Sessions && self.found_for.is_empty()).then(|| self.all.get(self.hit_cursor)).flatten()
+        match self.screen {
+            Screen::Sessions if self.found_for.is_empty() => self.all.get(self.hit_cursor),
+            Screen::Review => self.review.as_ref().filter(|r| !r.finished).and_then(|r| r.rows.get(self.cursor)),
+            _ => None,
+        }
     }
 
     /// The search hit the keys are on (words typed): its session, itself, and which of the
@@ -473,7 +478,7 @@ impl AppView {
     }
 
     /// The selected session on the right.
-    fn preview_pane(&self, p: Palette, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn preview_pane(&self, p: Palette, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = &self.o.theme;
         let pad = 36.0;
         let pane = div()
@@ -490,7 +495,7 @@ impl AppView {
             .flex()
             .flex_col()
             .overflow_y_scroll();
-        if !self.found_for.is_empty() {
+        if self.screen == Screen::Sessions && !self.found_for.is_empty() {
             return self.hit_pane(pane, p, width - 2.0 * pad, cx);
         }
         let Some(row) = self.selected_session() else { return pane };

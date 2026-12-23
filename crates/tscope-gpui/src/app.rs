@@ -224,6 +224,10 @@ pub struct AppView {
     stats_query: Entity<InputState>,
     pub review: Option<tscope_service::labels::Review>,
     review_query: Entity<InputState>,
+    /// 审查's note box (`M`) and whether it shows; the queue's scroll.
+    review_note: Entity<InputState>,
+    review_noting: bool,
+    review_scroll: ScrollHandle,
     pub stats: Option<tscope_service::stats::Page>,
     loading_stats: Option<Task<()>>,
     /// The task whose samples are shown, and the page drawn from them (design/v4 b3-group).
@@ -349,6 +353,7 @@ impl AppView {
             }
         })
         .detach();
+        let review_note = cx.new(|cx| InputState::new(window, cx));
         let judge_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("例如：这条采样有没有改动题目自带的测试文件？"));
         cx.subscribe_in(&judge_input, window, |this, input, ev: &InputEvent, window, cx| match ev {
@@ -434,6 +439,9 @@ impl AppView {
             stats_query,
             review: None,
             review_query,
+            review_note,
+            review_noting: false,
+            review_scroll: ScrollHandle::new(),
             stats: None,
             loading_stats: None,
             group: None,
@@ -1212,6 +1220,7 @@ impl AppView {
             Screen::Stats => vec!["stats"],
             Screen::Settings => vec!["settings"],
             Screen::Review if focused(&self.review_query) => vec!["review.query"],
+            Screen::Review if self.review_noting => vec!["review.note"],
             Screen::Review => vec!["review"],
         }
     }
@@ -1273,6 +1282,10 @@ impl AppView {
             // Anything but a second Delete leaves the dataset in.
             (self.ds_removing, self.notice) = (None, None);
             cx.notify();
+        }
+        if self.screen == Screen::Review && !self.review_query_focused(window, cx) && self.review_press(key, window, cx)
+        {
+            return true;
         }
         let no_box = matches!(
             self.screen,
@@ -1360,6 +1373,9 @@ impl AppView {
                 }
                 if self.screen == Screen::Compare {
                     self.pair_scroll.scroll_to_item(self.cursor);
+                }
+                if self.screen == Screen::Review {
+                    self.review_moved(cx);
                 }
             }
             // 打开 HuggingFace 数据集, as the terminal has it.
@@ -1722,51 +1738,6 @@ fn kbd(k: impl Into<SharedString>, p: Palette, t: &Theme) -> Div {
         .child(k.into())
 }
 
-/// A two-line row of a list: title, one fact below, the time on the right.
-#[allow(clippy::too_many_arguments)]
-fn list_row(
-    id: impl Into<ElementId>,
-    lead: Option<Div>,
-    title: &str,
-    sub: &str,
-    right: &str,
-    failed: bool,
-    on: bool,
-    p: Palette,
-    t: &Theme,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .gap(px(14.))
-        .min_h(px(56.))
-        .py(px(8.))
-        .px(px(8.))
-        .mx(px(-8.))
-        .rounded(px(6.))
-        .border_b_1()
-        .border_color(p.line)
-        .when(on, |d| d.bg(p.sel))
-        .hover(|d| d.bg(p.sel))
-        .children(lead)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(div().truncate().child(title.to_string()))
-                .when(!sub.is_empty(), |d| {
-                    d.child(div().truncate().text_size(px(t.small)).text_color(p.faint).child(sub.to_string()))
-                }),
-        )
-        .when(failed, |d| d.child(div().flex_none().size(px(7.)).rounded_full().bg(p.bad)))
-        .child(div().flex_none().text_size(px(t.small)).text_color(p.faint).child(right.to_string()))
-}
-
-/// A hit's line, the words found marked.
 impl Focusable for AppView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -1849,7 +1820,7 @@ impl Render for AppView {
                 div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.judges_page(p, window, cx))
             }
             Screen::Review => {
-                div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.review_page(p, cx))
+                div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.review_page(p, window, cx))
             }
             _ => div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.home_page(p, window, cx)),
         };
@@ -1894,6 +1865,11 @@ impl Render for AppView {
                     cx.stop_propagation();
                     return;
                 }
+                if matches!(k.as_str(), "enter" | "escape") && this.review_note_focused(window, cx) {
+                    this.press(&k, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if (page_key || dialog_key) && this.press(&k, window, cx) {
                     cx.stop_propagation();
                 }
@@ -1912,6 +1888,10 @@ impl Render for AppView {
                 // Every key in the review queue's box is the box's (backspace, arrows), except Esc,
                 // which leaves it. Enter runs the query (its own handler) and gives the keys back
                 // to the page; it does not open a row.
+                // Every key in 审查's note box is the box's (Enter and Esc were taken before it).
+                if this.review_note_focused(window, cx) {
+                    return;
+                }
                 if this.review_query_focused(window, cx) {
                     match this.key_of(&ev.keystroke, window, cx).as_deref() {
                         Some("escape") => {}

@@ -1285,8 +1285,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         now,
                     )?;
                     println!("已标 {} / {}，还有 {} 条", q.done, q.total, q.todo.len());
-                    for (path, title) in q.todo.iter().take(limit) {
-                        println!("  {title}  {path}");
+                    for t in q.todo.iter().take(limit) {
+                        println!("  {}  {}", t.title, t.path);
                     }
                 }
             }

@@ -103,10 +103,14 @@ function state(vm: any, rows: any[]): any {
       s.settings = { enabled: m.enabled, kind: m.kind, model: m.model, confirm_first: m.confirm_first, key: m.key }
       break
     }
-    case "review":
+    case "review": {
       s.cursor = vm.cursor
-      s.review = p
+      // The keys and the preview are the terminal's own (the window reads them itself).
+      const { keys: _k, note, preview: _p, ...page } = p ?? {}
+      s.review = page
+      s.review_note = note ? note.draft : null
       break
+    }
     case "judges": {
       // The hint keys are the terminal's own (the window reads the key table itself).
       const { keys: _, ...page } = p ?? {}
