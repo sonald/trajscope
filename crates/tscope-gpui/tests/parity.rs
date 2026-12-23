@@ -580,6 +580,8 @@ fn the_desktop_app_and_the_core_agree(cx: &mut TestAppContext) {
             if let Some(t) = step.get("type").and_then(Value::as_str) {
                 sh.type_text(t);
             }
+            // The 统计 page is worked out off the thread (v4 6e), as the desktop app's is.
+            sh.settle();
         }
         sh.settle();
         let s = shell_state(&sh);

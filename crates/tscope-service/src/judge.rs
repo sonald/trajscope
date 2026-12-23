@@ -753,6 +753,23 @@ pub struct JudgePage {
     cites: HashMap<u64, String>,
     /// Enter on a row: the file and the record to show.
     open_req: Option<(String, Option<u32>)>,
+    /// Trajectories with a label, counted when there is no column yet.
+    labelled: usize,
+}
+
+/// 判定列 with no column yet.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Empty {
+    /// What a column is, a sentence a line.
+    pub lines: Vec<String>,
+    /// "你标过 49 条轨迹 ✓"
+    pub labelled: String,
+    pub labelled_ok: bool,
+    /// "模型功能：打开 ✓"
+    pub model: String,
+    pub model_on: bool,
+    /// "去设置 › 模型打开", when it is off (加一列判定 is grey then).
+    pub off_hint: Option<String>,
 }
 
 impl JudgePage {
@@ -785,6 +802,7 @@ impl JudgePage {
             answers: Vec::new(),
             cites: HashMap::new(),
             open_req: None,
+            labelled: 0,
         };
         p.reload();
         p
@@ -800,8 +818,46 @@ impl JudgePage {
             .map(infos)
             .unwrap_or_default();
         self.lines = self.read_lines();
+        self.labelled = if self.judges.is_empty() {
+            let trajs: std::collections::HashSet<u64> = Labels::read(&self.data)
+                .and_then(|l| l.list(None))
+                .unwrap_or_default()
+                .iter()
+                .map(|l| l.traj)
+                .collect();
+            trajs.len()
+        } else {
+            0
+        };
         self.estimate = None;
         self.refresh();
+    }
+
+    /// No column yet (design/v4 b3-states 判定列 · 一列都还没有): what a column is, and
+    /// whether the two things it needs are there.
+    pub fn empty(&self) -> Option<Empty> {
+        if !self.judges.is_empty() || self.new.is_some() {
+            return None;
+        }
+        let model_on = self.settings.is_some();
+        Some(Empty {
+            lines: [
+                "一列是一个是非问题，比如“它有没有改测试文件来让测试通过”。",
+                "模型对每条轨迹回答；先在你标过的轨迹上试跑，和你足够一致才对全部运行。",
+                "结果会成为题目表里的一列，也能在查询里用（judged）。",
+            ]
+            .map(String::from)
+            .to_vec(),
+            labelled: if self.labelled > 0 {
+                format!("你标过 {} 条轨迹 ✓", self.labelled)
+            } else {
+                "还没标过轨迹：试跑要和你标的比".into()
+            },
+            labelled_ok: self.labelled > 0,
+            model: if model_on { "模型功能：打开 ✓".into() } else { "模型功能：没打开".into() },
+            model_on,
+            off_hint: (!model_on).then(|| "去设置 › 模型打开".into()),
+        })
     }
 
     fn read_lines(&self) -> Vec<Line> {
@@ -1098,6 +1154,11 @@ impl JudgePage {
 
     /// 加一列: write the question first.
     pub fn start_new(&mut self) {
+        // The first column waits for the model: without it nothing could be tried.
+        if self.judges.is_empty() && self.settings.is_none() {
+            self.failed = Some("模型功能没打开：去设置 › 模型打开，再来加一列".into());
+            return;
+        }
         let codes = Labels::read(&self.data).and_then(|l| l.codebook()).unwrap_or_default();
         let counts = whole_counts(&self.data);
         self.new = Some(NewJudge {
@@ -2052,6 +2113,28 @@ pub const ABOUT: &str = "一列是一个是非问题，让模型对每条轨迹�
 mod tests {
     use super::*;
     use tscope_analysis::judge::{Bar, calibrate};
+
+    #[test]
+    fn no_column_yet_says_what_one_is_and_waits_for_the_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut off = JudgePage::open(dir.path(), None, 0, 0);
+        let e = off.empty().unwrap();
+        assert_eq!(e.lines.len(), 3);
+        assert!(!e.model_on && !e.labelled_ok);
+        assert_eq!(e.labelled, "还没标过轨迹：试跑要和你标的比");
+        assert_eq!(e.off_hint.as_deref(), Some("去设置 › 模型打开"));
+        off.start_new();
+        assert!(off.new.is_none());
+        assert!(off.failed.as_deref().unwrap().starts_with("模型功能没打开"));
+        let on = Settings { enabled: true, key_set: true, ..Default::default() };
+        let mut on = JudgePage::open(dir.path(), Some(on), 0, 0);
+        let e = on.empty().unwrap();
+        assert!(e.model_on && e.off_hint.is_none());
+        assert_eq!(e.model, "模型功能：打开 ✓");
+        on.start_new();
+        assert!(on.new.is_some());
+        assert!(on.empty().is_none());
+    }
 
     fn pairs(tp: usize, fn_: usize, fp: usize, tn: usize) -> Vec<(bool, Verdict)> {
         let mut v = Vec::new();

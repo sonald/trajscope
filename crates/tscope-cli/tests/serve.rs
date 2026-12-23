@@ -11,6 +11,9 @@ fn serve_round_trip() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_tscope"))
         .args(["serve", "--stdio", "--data"])
         .arg(dir.path().join("index"))
+        // Never your own home: an empty index starts on 第一次打开 and indexes the 来源 under it.
+        .arg("--home")
+        .arg(dir.path().join("home"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -25,7 +28,7 @@ fn serve_round_trip() {
         output.read_line(&mut line).unwrap();
         serde_json::from_str::<serde_json::Value>(&line).unwrap()
     };
-    assert_eq!(ask(0, "state")["result"]["screen"], "home");
+    assert_eq!(ask(0, "state")["result"]["screen"], "first");
     let n = 2000;
     let t = Instant::now();
     for i in 1..=n {

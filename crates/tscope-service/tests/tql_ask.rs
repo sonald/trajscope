@@ -66,6 +66,14 @@ fn shell(dir: &Path, data: &Path, stub: Arc<Stub>, ready: bool) -> Shell {
     sh
 }
 
+/// The 统计 page is worked out off the thread; wait for it as the front ends do.
+fn settle(sh: &mut Shell) {
+    while sh.busy() {
+        sh.poll();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn nothing_shows_without_a_key() {
     let dir = tempfile::tempdir().unwrap();
@@ -73,6 +81,7 @@ fn nothing_shows_without_a_key() {
     let stub = Stub::new("| where cost > 1");
     let mut sh = shell(dir.path(), &data, stub.clone(), false);
     sh.enter_stats();
+    settle(&mut sh);
     assert_eq!(sh.vm()["ask_tql"], false);
     assert!(!sh.key("a"));
     assert!(sh.vm()["tql_ask"].is_null());
@@ -81,6 +90,7 @@ fn nothing_shows_without_a_key() {
     // No LLM surroundings at all (a front end without them).
     let mut bare = Shell::new(&data, 0);
     bare.enter_stats();
+    settle(&mut bare);
     assert_eq!(bare.vm()["ask_tql"], false);
     assert!(!bare.key("a"));
     assert!(stub.sent.lock().unwrap().is_empty());
@@ -93,6 +103,7 @@ fn a_sentence_becomes_a_query_in_the_stats_box() {
     let stub = Stub::new("```\n| where cost > 1 and harness == \"claude_code\"\n```");
     let mut sh = shell(dir.path(), &data, stub.clone(), true);
     sh.enter_stats();
+    settle(&mut sh);
     let before = sh.vm()["page"].clone();
     assert_eq!(sh.vm()["ask_tql"], true);
     assert!(sh.key("a"));

@@ -88,8 +88,9 @@ impl AppView {
             .child(div().flex_1())
             .child(head("索引".into()).flex_none().w(px(360.)));
         let n = self.job_state.sources.len();
+        let add_key = km.hint("first.add_folder");
         let rows = self.job_state.sources.iter().enumerate().map(|(i, s)| {
-            source_line(i, s, self.o.home.as_deref(), (oldest, months, most), (name_w, count_w, hist_w), t, p)
+            source_line(i, s, self.o.home.as_deref(), (oldest, months, most), (name_w, count_w, hist_w), t, p, &add_key)
                 .when(i + 1 < n, |d| d.border_b_1().border_color(p.line))
         });
         let recent = (!self.first_recent.is_empty()).then(|| {
@@ -182,6 +183,7 @@ fn month_label(m: i64) -> String {
 }
 
 /// One folder: its name and path, how many sessions since when, a bar a month, the index.
+#[allow(clippy::too_many_arguments)]
 fn source_line(
     i: usize,
     s: &SourceState,
@@ -190,6 +192,7 @@ fn source_line(
     (name_w, count_w, hist_w): (f32, f32, f32),
     t: &crate::theme::Theme,
     p: Palette,
+    add_key: &str,
 ) -> Div {
     let missing = s.scanned && (!s.exists || s.sessions == 0);
     let since = s.months.first().map(|m| format!(" · {}-{:02} 起", m.0.div_euclid(12), m.0.rem_euclid(12) + 1));
@@ -272,8 +275,24 @@ fn source_line(
                         .child(s.source.shown_path(home)),
                 ),
         )
-        .child(count)
-        .child(bars)
-        .child(div().flex_1())
-        .child(index)
+        .when(!missing, |d| d.child(count).child(bars).child(div().flex_1()).child(index))
+        // Not there (b3-states): say so, and where to go from here, instead of counting.
+        .when(missing, |d| {
+            let l = tscope_service::first::line(s, home);
+            d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .text_size(px(15.))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("没找到这个目录"))
+                    .child(div().ml(px(8.)).text_color(p.muted).child("放在别处？"))
+                    .child(div().flex().items_center().gap(px(6.)).child("添加目录").child(kbd(
+                        add_key.to_string(),
+                        p,
+                        t,
+                    )))
+                    .child(div().ml(px(8.)).text_color(p.faint).child(l.missing_note)),
+            )
+        })
 }

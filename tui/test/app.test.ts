@@ -969,7 +969,13 @@ test("judge columns: the page, and a trial refused without enough labels (nothin
   const empty = await start()
   await empty.press("p")
   assert.equal(empty.ui.vm.screen, "judges")
-  assert.match(empty.screen(), /还没有判定列/)
+  // 一列都还没有 (v4 6e): what a column is, what it needs, and the button waiting for the model.
+  assert.match(empty.screen(), /一列是一个是非问题/)
+  assert.match(empty.screen(), /模型功能：没打开/)
+  assert.match(empty.screen(), /n 加一列判定 +去设置 › 模型打开/)
+  await empty.press("n")
+  assert.equal(empty.ui.vm.page.new, null)
+  assert.match(empty.ui.vm.page.failed, /模型功能没打开/)
   const data = mkdtempSync(join(tmpdir(), "tscope-tui-judge-"))
   execFileSync("cp", ["-r", index, join(data, "index")])
   const bodies: string[] = []
@@ -1040,6 +1046,58 @@ test("judge columns: the page, and a trial refused without enough labels (nothin
   } finally {
     server.close()
   }
+})
+
+test("第一次打开 (v4 6e): an empty index starts on it, the index built behind; a missing source, a folder typed with Tab, home", async () => {
+  const home = mkdtempSync(join(tmpdir(), "tscope-tui-first-"))
+  const projects = join(home, ".claude", "projects", "-work-demo")
+  mkdirSync(projects, { recursive: true })
+  copyFileSync(join(root, "fixtures", "claude_code", "basic.jsonl"), join(projects, "basic.jsonl"))
+  // Moved away: a folder of sessions under ~/backup (and one of something else beside it).
+  mkdirSync(join(home, "backup", "old-runs", "-work-demo"), { recursive: true })
+  copyFileSync(join(root, "fixtures", "claude_code", "messy.jsonl"), join(home, "backup", "old-runs", "-work-demo", "messy.jsonl"))
+  mkdirSync(join(home, "backup", "notes"), { recursive: true })
+  const config = join(home, "config")
+  const a = await start({ data: join(home, "index"), home, config })
+  assert.equal(a.ui.vm.screen, "first")
+  assert.equal(a.ui.vm.page.finished, true, a.screen())
+  assert.match(a.screen(), /找到了这些会话/)
+  assert.match(a.screen(), /Claude Code +1\b/)
+  assert.match(a.screen(), /没找到这个目录 +放在别处？添加目录 a +不用 Codex 就不管它/)
+  assert.match(a.screen(), /已经可以看了/)
+  assert.equal(a.ui.vm.page.recent.length, 1)
+  // a: a path box; letters are typed, Tab completes as far as the folders agree.
+  await a.press("a")
+  await a.type("~/back")
+  await a.press("tab")
+  assert.equal(a.ui.vm.page.path, "~/backup/")
+  await a.type("o")
+  await a.press("tab")
+  assert.equal(a.ui.vm.page.path, "~/backup/old-runs/")
+  assert.match(a.screen(), /添加目录 +▏~\/backup\/old-runs\/▏/)
+  await a.press("enter")
+  assert.equal(a.ui.vm.page.path, null)
+  assert.match(a.screen(), /我加的目录/)
+  assert.match(readFileSync(join(config, "sources.toml"), "utf8"), /backup\/old-runs/)
+  assert.equal(a.ui.vm.page.recent.length, 2, a.screen())
+  await a.press("enter")
+  assert.equal(a.ui.vm.screen, "home")
+  // Nothing anywhere: 主页 says one line, where to add a folder.
+  const none = mkdtempSync(join(tmpdir(), "tscope-tui-none-"))
+  const b = await start({ data: join(none, "index"), home: none, config: join(none, "config") })
+  assert.equal(b.ui.vm.screen, "first")
+  await b.press("enter")
+  assert.match(b.screen(), /没找到会话。去设置 › 来源添加目录（按 , 进设置，再按 a 添加）/)
+})
+
+test("搜不到 (v4 6e): how many sessions had none, whether the filters hide any, what to try", async () => {
+  const a = await start()
+  await a.press("s")
+  await a.type("kubernetes rollout")
+  await a.idle()
+  assert.match(a.ui.vm.page.nohit.title, /^\d+ 个会话里没有“kubernetes rollout”$/)
+  assert.match(a.screen(), /个会话里没有“kubernetes rollout”/)
+  assert.match(a.screen(), /少打几个字再找/)
 })
 
 // 05 M6-2: Ctrl+E (导出) as a terminal sends it — the byte 0x05, no keyboard protocol — reaches

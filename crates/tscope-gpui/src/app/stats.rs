@@ -31,6 +31,7 @@ impl AppView {
             .flex()
             .flex_col()
             .child(self.stats_head(p, wide, cx));
+
         if let Some(n) = &self.notice {
             body = body.child(div().mt(px(12.)).text_color(p.bad).child(n.clone()));
         }
@@ -130,6 +131,10 @@ impl AppView {
             .gap(px(18.))
             .child(div().text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).child(span.title()))
             .child(div().text_size(px(14.)).text_color(p.muted).child(format!("最近 {} 天 · {range}", span.days())))
+            // Switching 周 / 月 or a new query: the last page stays while the next is worked out.
+            .when(self.loading_stats.is_some() && self.stats.is_some(), |d| {
+                d.child(div().text_size(px(14.)).text_color(p.faint).child("正在算……"))
+            })
             .child(seg)
             .child(div().flex_1())
             .child(query)

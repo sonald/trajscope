@@ -93,15 +93,29 @@ impl AppView {
                     .on_click(cx.listener(move |this, _, window, cx| this.open_session(&path, window, cx)))
             })
             .collect();
+        let indexing = self.indexing().is_some();
         if rows.is_empty() {
-            let indexing = !self.job_state.finished;
             main = main.child(div().py(px(12.)).text_color(p.muted).child(if indexing {
                 "索引还没建好，会话会陆续出现。"
             } else {
-                "还没有会话。"
+                tscope_service::sessions::NO_SESSIONS
             }));
         }
-        let main = main.children(rows);
+        let main = main.children(rows).when(indexing, |d| {
+            // More are coming (b3-states 主页 · 索引还在建): a row not filled in yet.
+            let pill = |w: f32| div().flex_none().w(px(w)).h(px(10.)).rounded(px(5.)).bg(p.line);
+            d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(28.))
+                    .py(px(22.))
+                    .child(pill(46.))
+                    .child(pill(300.))
+                    .child(pill(200.))
+                    .child(pill(60.)),
+            )
+        });
         div().flex_1().min_h_0().flex().child(main).child(self.week_side(p, side_w, wide, cx))
     }
 
@@ -172,15 +186,20 @@ impl AppView {
         )
     }
 
+    /// The index being built: (files done, files in all).
+    pub(super) fn indexing(&self) -> Option<(usize, usize)> {
+        let done: usize = self.job_state.sources.iter().map(|s| s.done).sum();
+        let total: usize = self.job_state.sources.iter().map(|s| s.total).sum();
+        (!self.job_state.finished && total > 0).then_some((done, total))
+    }
+
     fn recent_head(&self, p: Palette, cx: &mut Context<Self>) -> Div {
         let t = &self.o.theme;
         let sw = |c: Hsla, w: f32, h: f32| {
             div().flex_none().w(px(w)).h(px(h)).rounded(px(if w > 4. { 3. } else { 1. })).bg(c)
         };
         let item = |s: Div, name: &'static str| div().flex().items_center().gap(px(5.)).child(s).child(name);
-        let indexing = !self.job_state.finished;
-        let done: usize = self.job_state.sources.iter().map(|s| s.done).sum();
-        let total: usize = self.job_state.sources.iter().map(|s| s.total).sum();
+        let indexing = self.indexing();
         div()
             .flex()
             .items_center()
@@ -200,13 +219,24 @@ impl AppView {
                     .child(item(sw(p.tool, 10., 10.), "跑工具"))
                     .child(item(sw(p.fail, 3., 12.), "没通过")),
             )
-            .when(indexing && total > 0, |d| {
+            .when_some(indexing, |d, (done, total)| {
                 d.child(
                     div()
-                        .ml(px(14.))
+                        .ml(px(18.))
                         .text_size(px(13.))
                         .text_color(p.faint)
-                        .child(format!("正在建索引 {done} / {total}")),
+                        .child(format!("正在建索引 {done} / {total} · 新的会一条条加进来")),
+                )
+                .child(
+                    div()
+                        .ml(px(14.))
+                        .flex_none()
+                        .w(px(200.))
+                        .h(px(5.))
+                        .rounded(px(3.))
+                        .bg(p.line)
+                        .overflow_hidden()
+                        .child(div().h_full().w(relative(done as f32 / total as f32)).rounded(px(3.)).bg(p.ink)),
                 )
             })
             .child(div().flex_1())
@@ -231,11 +261,26 @@ impl AppView {
         let km = &self.keymap;
         let wk = &self.home.week;
         let inner = side_w - 72.0;
+        let still = self.indexing().is_some();
         let big = |n: String, label: &'static str, sub: Option<String>| {
             div()
                 .flex()
                 .flex_col()
-                .child(div().text_size(px(30.)).font_weight(FontWeight::SEMIBOLD).line_height(relative(1.2)).child(n))
+                .child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(30.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .line_height(relative(1.2))
+                                .child(n),
+                        )
+                        // The index is still being built: these will grow.
+                        .when(still, |d| d.child(div().text_size(px(12.)).text_color(p.faint).child("还在算"))),
+                )
                 .child(div().text_size(px(13.)).text_color(p.muted).child(label))
                 .children(sub.map(|s| div().text_size(px(12.)).text_color(p.faint).child(s)))
         };

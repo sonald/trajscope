@@ -1394,6 +1394,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     http: std::sync::Arc::new(tscope_analysis::llm::UreqHttp::default()),
                 });
             }
+            // Nothing indexed yet: build it now and show 第一次打开 meanwhile, as the desktop app.
+            let hold = std::env::var("TSCOPE_INDEX_HOLD").ok().and_then(|s| s.parse().ok());
+            shell.start_first_open(hold);
             tscope_rpc::serve(&mut shell, std::io::stdin().lock(), std::io::stdout().lock())?;
             Ok(ExitCode::SUCCESS)
         }

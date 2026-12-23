@@ -48,7 +48,10 @@ const draw = () => {
 }
 const made = createApp(core, draw, "truecolor")
 t = createTestApp({ ...made.app, columns, rows, ...(bg === "none" ? {} : { background: bg }) })
-await made.idle()
+// SHOT_HELD=1: the index is held part-way (TSCOPE_INDEX_HOLD) and never finishes: wait a while
+// instead of until the core has nothing running.
+const idle = process.env.SHOT_HELD ? async () => { for (let i = 0; i < 8; i++) { await new Promise((r) => setTimeout(r, 150)); draw() } } : made.idle
+await idle()
 draw()
 for (const k of keys.split(" ").filter(Boolean)) {
   // T:words types them, _ for a space; Q:text keeps its _ and takes @ for a space (a query).
@@ -65,12 +68,12 @@ for (const k of keys.split(" ").filter(Boolean)) {
   // P:path arrives pasted, as a file dropped on the terminal does.
   else if (k.startsWith("P:")) t.input(`\x1b[200~${k.slice(2)}\x1b[201~`)
   else t.press(k)
-  if (!k.startsWith("N:")) await made.idle()
+  if (!k.startsWith("N:")) await idle()
   draw()
 }
 // Once more: the strip is asked for at the width the first frame had (SHOT_NOIDLE: not waiting
 // on work that is meant to hang).
-if (!process.env.SHOT_NOIDLE) await made.idle()
+if (!process.env.SHOT_NOIDLE) await idle()
 draw()
 
 // The terminal's own colours where the app leaves them: a dark terminal when it does not say.

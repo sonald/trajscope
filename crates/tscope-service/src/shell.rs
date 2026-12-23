@@ -38,6 +38,8 @@ pub enum Screen {
     Judges,
     /// 审查队列 (01 L-3): what a query picks that has no label yet, one after another.
     Review,
+    /// 第一次打开 (design/v4 b2-first, b3-states): the index is being built for the first time.
+    First,
 }
 
 pub use crate::llm::SETTING_ROWS;
@@ -105,6 +107,8 @@ pub struct Shell {
     /// The stats query is being typed (`/` on the 统计 page; Enter runs it, Esc stops).
     pub editing: bool,
     pub stats: Option<crate::stats::Page>,
+    /// The 统计 page being worked out off the RPC thread (b3-states 统计 · "正在算").
+    stats_job: Option<std::sync::mpsc::Receiver<anyhow::Result<crate::stats::Page>>>,
     // 阅读器
     pub reader: Option<ReaderNav>,
     /// The LLM features' surroundings (config folder, keychain, network), when the front end
@@ -161,6 +165,13 @@ pub struct Shell {
     keys_stamp: Option<std::time::SystemTime>,
     set_removing: Option<usize>,
     index_job: Option<crate::index::Job>,
+    /// 第一次打开's 添加目录 box (the terminal has no file picker): the path as typed.
+    pub first_path: Option<String>,
+    /// 第一次打开's 已经可以看了, read again as the index grows (at most once a second).
+    first_recent: Vec<HomeRow>,
+    first_recent_at: Option<(std::time::Instant, usize)>,
+    /// 主页 while the index is built: read again every two seconds, new sessions come in.
+    home_read_at: Option<std::time::Instant>,
     set_tx: std::sync::mpsc::Sender<Result<String, String>>,
     set_rx: std::sync::mpsc::Receiver<Result<String, String>>,
     /// What was dropped (06 M6-10) and is being imported or indexed: its job.
@@ -245,6 +256,7 @@ impl Shell {
             stats_query: Span::Week.tql(),
             editing: false,
             stats: None,
+            stats_job: None,
             reader: None,
             llm: None,
             judges: None,
@@ -274,6 +286,10 @@ impl Shell {
             keys_stamp: None,
             set_removing: None,
             index_job: None,
+            first_path: None,
+            first_recent: Vec::new(),
+            first_recent_at: None,
+            home_read_at: None,
             set_tx,
             set_rx,
             replay_clock: None,
@@ -927,6 +943,138 @@ impl Shell {
         self.index_job = Some(crate::index::Job::start(self.data.clone(), self.source_list(), None));
     }
 
+    /// Nothing indexed yet: build the index from the folders and show 第一次打开 while it
+    /// goes (`hold`: stop after that many files, for the screenshots). False when there is an
+    /// index already.
+    pub fn start_first_open(&mut self, hold: Option<usize>) -> bool {
+        if !crate::home::is_first_open(&self.data) {
+            return false;
+        }
+        self.index_job = Some(crate::index::Job::start(self.data.clone(), self.source_list(), hold));
+        self.screen = Screen::First;
+        self.cursor = 0;
+        self.first_recent_at = None;
+        self.read_first_recent();
+        true
+    }
+
+    /// 已经可以看了: the newest sessions indexed so far, again when more files are done (at
+    /// most once a second, and once more when it is finished).
+    fn read_first_recent(&mut self) {
+        let st = self.index_job.as_ref().map(|j| j.state());
+        let done: usize = st.as_ref().map_or(0, |s| s.sources.iter().map(|x| x.done).sum());
+        let finished = st.as_ref().is_none_or(|s| s.finished);
+        if let Some((at, seen)) = self.first_recent_at
+            && (seen == done && !finished || !finished && at.elapsed() < std::time::Duration::from_secs(1))
+        {
+            return;
+        }
+        self.first_recent_at = Some((std::time::Instant::now(), done));
+        self.first_recent =
+            crate::home::home(&self.data, self.now(), 4, self.tz_offset_min).map(|h| h.recent).unwrap_or_default();
+    }
+
+    /// 第一次打开 as drawn: each folder, the month axis, what can be opened already, the box.
+    fn first_vm(&self) -> Value {
+        let st = self.index_job.as_ref().map(|j| j.state());
+        let sources = st.as_ref().map(|s| s.sources.clone()).unwrap_or_else(|| self.set_sources.clone());
+        let lines: Vec<crate::first::Line> = sources
+            .iter()
+            .filter(|s| s.source.harness != tscope_model::Harness::Dataset)
+            .map(|s| crate::first::line(s, self.home_dir.as_deref()))
+            .collect();
+        let now = crate::index::month_of(self.now());
+        let (oldest, months) = crate::first::axis(&lines, now, crate::first::MONTHS);
+        let most = lines
+            .iter()
+            .flat_map(|l| l.months.iter().filter(|m| (oldest..=now).contains(&m.0)).map(|m| m.1))
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let label = |m: i64| format!("{} 年 {} 月", m.div_euclid(12), m.rem_euclid(12) + 1);
+        let km = &self.keymap;
+        json!({
+            "title": "找到了这些会话",
+            "lead": st.as_ref().and_then(|s| s.error.clone()).unwrap_or_else(|| "只读取，不改动原文件。索引在后台继续，现在就可以进去看。".into()),
+            "sources": lines.iter().map(|l| {
+                let mut v = serde_json::to_value(l).unwrap_or(Value::Null);
+                // A bar a month on the shared axis, 0–1 of the busiest month anywhere.
+                v["bars"] = (0..months).map(|i| {
+                    let n = l.months.iter().find(|m| m.0 == oldest + i).map_or(0, |m| m.1);
+                    n as f64 / most as f64
+                }).collect::<Vec<_>>().into();
+                v
+            }).collect::<Vec<_>>(),
+            "axis": {"from": label(oldest), "to": label(now), "months": months},
+            "finished": st.as_ref().is_none_or(|s| s.finished),
+            "recent": self.first_recent.iter().map(crate::sessions::row_json).collect::<Vec<_>>(),
+            "path": self.first_path,
+            "keys": {
+                "home": km.hint("first.go_home"), "add": km.hint("first.add_folder"), "hub": km.hint("first.open_hub"),
+                "complete": km.hint("first.path.complete"), "done": km.hint("first.path.add"), "close": km.hint("first.path.close"),
+                "move": km.hint("list.down") + "/" + &km.hint("list.up"),
+            },
+        })
+    }
+
+    /// A key on 第一次打开 (and in its 添加目录 box). False: the generic keys take it.
+    fn first_key(&mut self, k: &str) -> bool {
+        if let Some(path) = &mut self.first_path {
+            match k {
+                "tab" => *path = crate::first::complete(path, self.home_dir.as_deref()),
+                "backspace" => {
+                    path.pop();
+                }
+                "escape" => self.first_path = None,
+                "enter" => {
+                    let dir = crate::first::expand(path, self.home_dir.as_deref());
+                    let Some(config) = self.config() else {
+                        self.notice = Some("没有放设置的目录，加不了".into());
+                        return true;
+                    };
+                    match crate::sources::add(&config, &dir) {
+                        Ok(_) => {
+                            self.first_path = None;
+                            self.notice = None;
+                            // The index starts again with the new folder; what is done is kept.
+                            let hold = None;
+                            self.index_job =
+                                Some(crate::index::Job::start(self.data.clone(), self.source_list(), hold));
+                        }
+                        Err(e) => self.notice = Some(format!("{e:#}")),
+                    }
+                }
+                _ => {}
+            }
+            return true;
+        }
+        match k {
+            "a" => {
+                self.first_path = Some(String::new());
+                self.notice = None;
+                true
+            }
+            "enter" => {
+                self.enter_home();
+                true
+            }
+            "o" => {
+                self.enter_datasets();
+                self.open_hub();
+                true
+            }
+            "j" | "down" => {
+                self.cursor = (self.cursor + 1).min(self.first_recent.len().saturating_sub(1));
+                true
+            }
+            "k" | "up" => {
+                self.cursor = self.cursor.saturating_sub(1);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Change the setting on row `row` of [`SETTING_ROWS`]: on/off, the other service, the
     /// next model, the send box on/off. Saved at once.
     pub fn toggle_setting(&mut self, row: usize) {
@@ -1095,15 +1243,36 @@ impl Shell {
         self.run_stats();
     }
 
+    /// Work the page out off the RPC thread: loading the index for the query takes about a
+    /// millisecond a session, seconds on a big index; the page says 正在算 meanwhile.
     pub fn run_stats(&mut self) {
-        let q = Some(self.stats_query.as_str()).filter(|q| !q.trim().is_empty());
-        match crate::stats::page_at(&self.data, self.now(), self.stats_span, q, self.tz_offset_min) {
+        let q = Some(self.stats_query.trim().to_string()).filter(|q| !q.is_empty());
+        let (data, now, span, tz) = (self.data.clone(), self.now(), self.stats_span, self.tz_offset_min);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::stats::page_at(&data, now, span, q.as_deref(), tz));
+        });
+        self.stats_job = Some(rx);
+    }
+
+    /// The 统计 page, once worked out.
+    fn poll_stats(&mut self) -> bool {
+        let Some(rx) = &self.stats_job else { return false };
+        let r = match rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(anyhow::anyhow!("统计没算完")),
+        };
+        self.stats_job = None;
+        match r {
             Ok(p) => {
                 self.stats = Some(p);
                 self.notice = None;
+                self.cursor = self.cursor.min(self.list_len().saturating_sub(1));
             }
             Err(e) => self.fail(e),
         }
+        true
     }
 
     /// Open a session (or a dataset sample) in the reader; Backspace at its start comes back.
@@ -1193,6 +1362,11 @@ impl Shell {
             Screen::Settings if self.set_edit.is_some() => {
                 if let Some((_, t)) = &mut self.set_edit {
                     t.push_str(text);
+                }
+            }
+            Screen::First if self.first_path.is_some() => {
+                if let Some(p) = &mut self.first_path {
+                    p.push_str(text);
                 }
             }
             Screen::Review if self.editing => {
@@ -1351,6 +1525,9 @@ impl Shell {
         if self.follow() {
             got = true;
         }
+        if self.poll_stats() {
+            got = true;
+        }
         while let Ok(d) = self.done_rx.try_recv() {
             self.running -= 1;
             if let Some(r) = &mut self.reader {
@@ -1376,6 +1553,22 @@ impl Shell {
             if st.finished {
                 self.set_sources = st.sources;
                 self.index_job = None;
+                match self.screen {
+                    Screen::First => {
+                        self.first_recent_at = None;
+                        self.read_first_recent();
+                    }
+                    Screen::Home => self.enter_home(),
+                    _ => {}
+                }
+            } else if self.screen == Screen::First {
+                self.read_first_recent();
+            } else if self.screen == Screen::Home
+                && self.home_read_at.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(2))
+            {
+                // New sessions come in one after another while it is built.
+                self.home_read_at = Some(std::time::Instant::now());
+                self.enter_home();
             }
             got = true;
         }
@@ -1599,7 +1792,7 @@ impl Shell {
     /// Work is running in the background: the front end should ask for the state again soon.
     /// (A playing replay also wants asking, but is not work: `page.replay.playing` says it.)
     pub fn busy(&self) -> bool {
-        self.running > 0 || self.index_job.as_ref().is_some_and(|j| !j.state().finished)
+        self.running > 0 || self.stats_job.is_some() || self.index_job.as_ref().is_some_and(|j| !j.state().finished)
     }
 
     /// The replay on the 时间线 page plays on by `dt` milliseconds of the wall clock.
@@ -1612,7 +1805,7 @@ impl Shell {
     /// Wait for every running request (tests).
     pub fn settle(&mut self) {
         let start = std::time::Instant::now();
-        while self.running > 0 && start.elapsed() < std::time::Duration::from_secs(30) {
+        while (self.running > 0 || self.stats_job.is_some()) && start.elapsed() < std::time::Duration::from_secs(30) {
             if !self.poll() {
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
@@ -1665,6 +1858,8 @@ impl Shell {
             Screen::Settings if self.set_edit.is_some() => vec!["settings.edit"],
             Screen::Settings => vec!["settings"],
             Screen::Review => vec!["review"],
+            Screen::First if self.first_path.is_some() => vec!["first.path"],
+            Screen::First => vec!["first"],
         }
     }
 
@@ -1719,6 +1914,9 @@ impl Shell {
             if !self.keymap.scope("global").is_some_and(|g| g.actions.iter().any(|a| a.defaults[0] == k)) {
                 return false;
             }
+        }
+        if self.screen == Screen::First && !self.help && self.first_key(k) {
+            return true;
         }
         if self.screen == Screen::Settings && !self.help && self.settings_key(k) {
             return true;
@@ -2014,6 +2212,7 @@ impl Shell {
             Screen::Settings => self.settings_page().rows.len(),
             Screen::Review => self.review.as_ref().map_or(0, |r| r.len()),
             Screen::Compare => self.compare.as_ref().map_or(0, |c| c.rows.len()),
+            Screen::First => self.first_recent.len(),
             Screen::Reader | Screen::Judges => 0,
         }
     }
@@ -2081,12 +2280,40 @@ impl Shell {
                     }
                 }
             }
+            Screen::First => {
+                if let Some(r) = self.first_recent.get(i) {
+                    let p = PathBuf::from(&r.path);
+                    self.open(&p);
+                }
+            }
             Screen::Reader | Screen::Settings | Screen::Judges => {}
         }
     }
 
     /// The page as JSON for a front end to draw. The reader's rows are not in it: ask for a
     /// window of them with [`Shell::rows`].
+    /// The index being built (主页 · 索引还在建): "正在建索引 180 / 412 · 新的会一条条加进来"
+    /// and how far, 0–1. None when it is not.
+    fn indexing(&self) -> Option<Value> {
+        let st = self.index_job.as_ref().map(|j| j.state()).filter(|s| !s.finished)?;
+        let done: usize = st.sources.iter().map(|s| s.done).sum();
+        let total: usize = st.sources.iter().map(|s| s.total).sum();
+        (total > 0).then(|| {
+            json!({
+                "text": format!("正在建索引 {done} / {total} · 新的会一条条加进来"),
+                "fill": done as f64 / total as f64,
+                "still": "还在算",
+            })
+        })
+    }
+
+    /// Nothing indexed and nothing being built: 主页 and 会话 say one line.
+    fn no_sessions(&self) -> Option<Value> {
+        (self.every.is_empty() && self.home.recent.is_empty() && self.indexing().is_none()).then(|| {
+            json!({"text": crate::sessions::NO_SESSIONS, "settings": self.keymap.hint("global.settings"), "add": self.keymap.hint("settings.add_folder")})
+        })
+    }
+
     pub fn vm(&self) -> Value {
         let page = match self.screen {
             Screen::Home => {
@@ -2109,6 +2336,8 @@ impl Shell {
                         ],
                     },
                     "datasets": self.home.datasets.iter().map(|d| json!({"name": d.name, "tasks": d.tasks, "passed": d.passed})).collect::<Vec<_>>(),
+                    "indexing": self.indexing(),
+                    "nosessions": self.no_sessions(),
                     "keys": {
                         "resume": km.hint("home.resume"), "list": km.hint("list.down"), "all": km.hint("global.sessions"),
                         "stats": km.hint("global.stats"), "hub": km.hint("home.open_hub"), "search": km.hint("home.search"),
@@ -2156,6 +2385,12 @@ impl Shell {
                 }),
                 "total": self.found_total,
                 "status": crate::sessions::found_status(&self.found, self.found_every.len(), self.found_total, &self.query, false),
+                // 搜不到 (design/v4 b3-states): what to try instead.
+                "nohit": (!self.query.trim().is_empty() && self.found.is_empty()).then(|| {
+                    let hidden = self.found_every.len().saturating_sub(self.found.len());
+                    crate::sessions::no_hits(&self.query, self.all.len(), self.every.len(), hidden)
+                }),
+                "nosessions": self.no_sessions(),
             }),
             Screen::Datasets => json!({
                 "title": "数据集",
@@ -2224,8 +2459,9 @@ impl Shell {
                         "sessions": x.sessions, "fails": x.fails,
                     })).collect::<Vec<_>>(),
                     "top": p.top.iter().map(crate::sessions::row_json).collect::<Vec<_>>(),
+                    "computing": self.stats_job.is_some(),
                 }),
-                None => json!({"query": self.stats_query}),
+                None => json!({"query": self.stats_query, "computing": self.stats_job.is_some()}),
             },
             Screen::Reader => self.reader.as_ref().map_or(Value::Null, |r| {
                 let mut v = reader_vm(r);
@@ -2287,6 +2523,11 @@ impl Shell {
             Screen::Judges => match &self.judges {
                 Some(p) => {
                     let mut v = serde_json::to_value(p.vm()).unwrap_or(Value::Null);
+                    // 一列都还没有 (design/v4 b3-states).
+                    // Only with no column yet (the two ends' states stay the same otherwise).
+                    if let Some(e) = p.empty() {
+                        v["empty"] = serde_json::to_value(e).unwrap_or(Value::Null);
+                    }
                     let km = &self.keymap;
                     v["keys"] = json!({
                         "down": km.hint("judges.down"), "up": km.hint("judges.up"), "rows": km.hint("judges.rows"),
@@ -2301,6 +2542,7 @@ impl Shell {
                 None => Value::Null,
             },
             Screen::Review => self.review.as_ref().map_or(Value::Null, |r| self.review_vm(r)),
+            Screen::First => self.first_vm(),
         };
         let ask_tql = matches!(self.screen, Screen::Stats | Screen::Review) && self.llm_ctx().is_some();
         let help_card = self.help.then(|| {

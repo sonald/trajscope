@@ -115,6 +115,9 @@ impl AppView {
 
     pub(super) fn judges_page(&self, p: Palette, window: &Window, cx: &mut Context<Self>) -> Div {
         let vm = self.judges.as_ref().map(JudgePage::vm).unwrap_or_default();
+        if let Some(e) = self.judges.as_ref().and_then(JudgePage::empty) {
+            return self.judges_empty(e, vm.failed.clone(), p, cx);
+        }
         let w = window.viewport_size().width.as_f32();
         let left_w = (w * 0.23).clamp(360.0, 460.0);
         let body = div()
@@ -131,6 +134,73 @@ impl AppView {
             Some(b) => body.child(b),
             None => body,
         }
+    }
+
+    /// No column yet (design/v4 b3-states 判定列 · 一列都还没有): what a column is, whether
+    /// the two things it needs are there, and the button — grey while the model is off.
+    fn judges_empty(
+        &self,
+        e: tscope_service::judge::Empty,
+        failed: Option<String>,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let km = &self.keymap;
+        let ok = |text: String, on: bool| div().text_color(if on { p.ink } else { p.muted }).child(text);
+        let now = div()
+            .flex_none()
+            .w(px(300.))
+            .bg(p.side)
+            .rounded(px(8.))
+            .px(px(20.))
+            .py(px(16.))
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .text_size(px(14.))
+            .child(div().text_size(px(13.)).text_color(p.faint).child("现在"))
+            .child(ok(e.labelled, e.labelled_ok))
+            .child(ok(e.model, e.model_on));
+        let about = div()
+            .flex_1()
+            .min_w_0()
+            .max_w(px(760.))
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .text_size(px(15.))
+            .line_height(relative(1.7))
+            .text_color(p.muted)
+            .children(e.lines.into_iter().map(|l| div().child(l)));
+        let label = format!("加一列判定 {}", km.hint("judges.new"));
+        let mut new = button("judge-new", label, e.model_on, p);
+        if e.model_on {
+            new = new.on_click(cx.listener(|this, _, window, cx| {
+                this.judge_key("n", cx);
+                this.judge_focus(window, cx);
+            }));
+        } else {
+            new = new.text_color(p.faint).cursor_default();
+        }
+        div()
+            .flex_1()
+            .min_h_0()
+            .px(px(64.))
+            .pt(px(40.))
+            .flex()
+            .flex_col()
+            .child(div().text_size(px(24.)).font_weight(FontWeight::SEMIBOLD).child("判定列"))
+            .child(div().mt(px(20.)).flex().items_start().gap(px(56.)).child(about).child(now))
+            .child(
+                div()
+                    .mt(px(28.))
+                    .flex()
+                    .items_center()
+                    .gap(px(18.))
+                    .child(new)
+                    .when_some(e.off_hint, |d, h| d.child(div().text_color(p.muted).child(h))),
+            )
+            .when_some(failed, |d, f| d.child(div().mt(px(14.)).text_color(p.bad).child(f)))
     }
 
     /// The judges, each with where it is used and how far it got.

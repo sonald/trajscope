@@ -210,6 +210,34 @@ pub fn found_status(
     }
 }
 
+/// A search that found nothing (design/v4 b3-states 搜不到): said in the middle of the list.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct NoHits {
+    /// "13 个会话里没有“kubernetes rollout”"
+    pub title: String,
+    /// "筛选正在筛掉 11 个会话；清掉筛选再找一次", when the filters hide sessions.
+    pub sub: Option<String>,
+    /// The filters hide sessions where it is found: "在全部会话里找" (clear the filters) helps.
+    pub clear: bool,
+}
+
+/// What to say when `query` found nothing among the `kept` sessions the filters keep, out
+/// of `every`; `hidden_hits` sessions the filters hide do have it.
+pub fn no_hits(query: &str, kept: usize, every: usize, hidden_hits: usize) -> NoHits {
+    let query = query.trim();
+    let dropped = every.saturating_sub(kept);
+    let title = format!("{kept} 个会话里没有“{query}”");
+    let sub = match (dropped, hidden_hits) {
+        (0, _) => None,
+        (d, 0) => Some(format!("筛选正在筛掉 {d} 个会话，那里面也没有")),
+        (d, h) => Some(format!("筛选正在筛掉 {d} 个会话，其中 {h} 个有；清掉筛选再找一次")),
+    };
+    NoHits { title, sub, clear: dropped > 0 && hidden_hits > 0 }
+}
+
+/// Nothing indexed at all (the first time, or every folder empty): one line on 主页 and 会话.
+pub const NO_SESSIONS: &str = "没找到会话。去设置 › 来源添加目录";
+
 pub fn hit_json(h: &crate::find::Hit) -> Value {
     json!({
         "label": h.label, "excerpt": h.excerpt, "mark": h.mark, "tag": h.tag, "code": h.code,
@@ -225,4 +253,22 @@ pub fn row_json(r: &HomeRow) -> Value {
         "fails": r.track.failed(), "active": r.active, "money": r.money, "has_cost": r.has_cost,
         "corrected": r.corrected, "track": crate::track::json(&r.track), "long": r.track.ms > crate::home::TRACK_FULL,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_found_says_whether_clearing_the_filters_helps() {
+        let n = no_hits(" kubernetes rollout ", 13, 24, 2);
+        assert_eq!(n.title, "13 个会话里没有“kubernetes rollout”");
+        assert_eq!(n.sub.as_deref(), Some("筛选正在筛掉 11 个会话，其中 2 个有；清掉筛选再找一次"));
+        assert!(n.clear);
+        let n = no_hits("x", 13, 24, 0);
+        assert_eq!(n.sub.as_deref(), Some("筛选正在筛掉 11 个会话，那里面也没有"));
+        assert!(!n.clear);
+        let n = no_hits("x", 24, 24, 0);
+        assert_eq!((n.sub, n.clear), (None, false));
+    }
 }

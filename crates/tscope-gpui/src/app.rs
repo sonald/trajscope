@@ -136,6 +136,8 @@ pub struct AppView {
     first_recent_job: Option<Task<()>>,
     first_recent_at: Option<std::time::Instant>,
     first_recent_seen: Option<(usize, bool)>,
+    home_read_job: Option<Task<()>>,
+    home_read_at: Option<std::time::Instant>,
     /// What the last drop was taken for: a notice at the bottom for a few seconds.
     pub drop_note: Option<tscope_service::sniff::DropNote>,
     drop_note_job: Option<Task<()>>,
@@ -382,6 +384,8 @@ impl AppView {
             first_recent_job: None,
             first_recent_at: None,
             first_recent_seen: None,
+            home_read_job: None,
+            home_read_at: None,
             drop_note: None,
             drop_note_job: None,
             stats_scroll: ScrollHandle::new(),
@@ -541,7 +545,39 @@ impl AppView {
         if self.screen == Screen::First {
             self.read_first_recent(cx);
         }
+        if finished {
+            // A read still going would land after the last one and put an older list back.
+            self.home_read_job = None;
+        } else if self.screen == Screen::Home {
+            self.read_home_while_indexing(cx);
+        }
         finished
+    }
+
+    /// 主页 while the index is built (b3-states): read again every two seconds, off the main
+    /// thread, so new sessions come in one after another.
+    fn read_home_while_indexing(&mut self, cx: &mut Context<Self>) {
+        if self.home_read_job.is_some() || self.home_read_at.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+            return;
+        }
+        self.home_read_at = Some(std::time::Instant::now());
+        let (data, tz) = (self.o.data.clone(), self.o.tz_offset_min);
+        let work = cx.background_spawn(async move {
+            tscope_service::home::home(&data, now_ms(), tscope_service::home::HOME_ROWS, tz).ok()
+        });
+        self.home_read_job = Some(cx.spawn(async move |this, cx| {
+            let home = work.await;
+            let _ = this.update(cx, |v, cx| {
+                v.home_read_job = None;
+                if let Some(h) = home {
+                    v.home = h;
+                    if v.screen == Screen::Home {
+                        v.cursor = v.cursor.min(v.home.recent.len().saturating_sub(1));
+                    }
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     /// 已经可以看了: the newest sessions in the index so far, off the main thread, at most

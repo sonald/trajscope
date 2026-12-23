@@ -39,6 +39,14 @@ go_home = { keys = ["enter"], name = "进入主页" }
 add_folder = { keys = ["a"], name = "添加目录" }
 open_hub = { keys = ["o"], name = "打开 HuggingFace 数据集" }
 
+[scope."first.path"]
+name = "第一次打开（添加目录的框，终端）"
+typing = true
+[scope."first.path".actions]
+add = { keys = ["enter"], name = "加上这个目录" }
+complete = { keys = ["tab"], name = "补全目录名" }
+close = { keys = ["escape"], name = "不加了" }
+
 [scope.home]
 name = "主页"
 parent = "list"

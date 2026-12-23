@@ -11,6 +11,7 @@ pub mod dump;
 pub mod export;
 pub mod filter;
 pub mod find;
+pub mod first;
 pub mod flags;
 pub mod follow;
 pub mod group;

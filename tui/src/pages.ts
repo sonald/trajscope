@@ -249,7 +249,8 @@ export function draw(frame: Frame, ui: Ui) {
   if (vm.screen !== "reader") {
     put(frame, top.x + 1, top.y, "TrajScope 轨迹镜", 20, st.bold)
     let x = top.x + 20
-    for (const [id, name, key] of (vm.nav ?? SCREENS) as [string, string, string][]) {
+    // 第一次打开 has no pages to go to yet.
+    for (const [id, name, key] of (vm.screen === "first" ? [] : vm.nav ?? SCREENS) as [string, string, string][]) {
       const on = vm.screen === id || (id === "datasets" && (vm.screen === "tasks" || vm.screen === "group" || vm.screen === "compare"))
       // The page you are on: on the selection's colour.
       const label = ` ${name} `
@@ -299,6 +300,9 @@ export function draw(frame: Frame, ui: Ui) {
     case "review":
       review(frame, inner, vm, st, ui)
       break
+    case "first":
+      first(frame, inner, vm, st)
+      break
     case "reader":
       reader(frame, { x: body.x, y: top.y, columns: body.columns, rows: body.rows + 1 }, ui, st)
       break
@@ -342,6 +346,11 @@ function hints(vm: Json): string {
   if (vm.hub_open) return vm.hub_open.help
   const ask = vm.ask_tql ? " · a 用一句话问" : ""
   switch (vm.screen) {
+    case "first": {
+      const k = vm.page?.keys ?? {}
+      if (vm.page?.path != null) return `${k.complete ?? "Tab"} 补全目录名   ${k.done ?? "Enter"} 加上   ${k.close ?? "Esc"} 不加了`
+      return `${k.home ?? "Enter"} 进入主页   ${k.add ?? "a"} 添加目录   ${k.hub ?? "o"} 打开 HuggingFace 数据集`
+    }
     case "home": {
       const k = vm.page?.keys ?? {}
       if (vm.keyed) return `${k.move ?? "j/k"} 移动   ${k.resume ?? "Enter"} 打开   Esc 回到接着看   ${k.search ?? "/"} 搜索   ${k.all ?? "s"} 全部会话   ${k.stats ?? "t"} 统计   ${k.hub ?? "o"} 打开数据集`
@@ -687,12 +696,26 @@ function judges(frame: Frame, r: Rect, vm: Json, st: Styles) {
   const keys = p?.keys ?? {}
   let y = r.y
   if (!p || p.judges.length === 0) {
+    // 一列都还没有 (b3-states): what a column is; on the right whether what it needs is there.
+    const e = p?.empty
     title(frame, r, y++, "判定列", st)
     y++
-    put(frame, r.x, y++, "还没有判定列。", r.columns)
-    for (const l of wrap(p?.about ?? "", Math.min(r.columns, 90))) put(frame, r.x, y++, l, r.columns, st.muted)
-    y++
-    put(frame, r.x, y++, `${keys.new ?? "n"} 加一列`, r.columns, st.bold)
+    const PW = e ? Math.max(widthOf(e.labelled), widthOf(e.model)) + 2 : 0
+    const W = Math.min(r.columns - PW - 12, 84)
+    const top = y
+    for (const t of e?.lines ?? [p?.about ?? ""]) for (const l of wrap(t, W)) put(frame, r.x, y++, l, W)
+    if (e && r.columns > W + PW + 8) {
+      const X = r.x + W + 6
+      paint(frame, { x: X - 2, y: top - 1, columns: PW + 4, rows: 5 }, st.panel ?? st.sel)
+      put(frame, X, top, "现在", PW, st.bold)
+      put(frame, X, top + 1, e.labelled, PW, e.labelled_ok ? st.base : st.muted)
+      put(frame, X, top + 2, e.model, PW, e.model_on ? st.base : st.muted)
+    }
+    y += 2
+    const button = `${keys.new ?? "n"} 加一列判定`
+    put(frame, r.x, y, button, widthOf(button), e && !e.model_on ? st.muted : st.bold)
+    if (e?.off_hint) put(frame, r.x + widthOf(button) + 4, y, e.off_hint, r.columns - widthOf(button) - 4, st.muted)
+    y += 2
     if (p?.failed) put(frame, r.x, y++, p.failed, r.columns, st.bad)
     return
   }
@@ -1254,6 +1277,93 @@ function dayBars(frame: Frame, y: number, x: number, days: Json[], h: number, bw
   })
 }
 
+/** 第一次打开 (design/v4 b2-first, b3-states): each folder — how many sessions since when, a
+ *  bar a month on one scale, the index — what can be opened already, and 添加目录: no file
+ *  picker in a terminal, so a path, Tab completes. */
+function first(frame: Frame, r: Rect, vm: Json, st: Styles) {
+  const p = vm.page
+  const keys = p.keys ?? {}
+  const X = r.x + 2
+  const W = r.columns - 4
+  let y = r.y + 1
+  put(frame, X, y++, p.title, W, st.bold)
+  put(frame, X, y++, p.lead, W, st.muted)
+  y++
+  const nameW = Math.max(24, Math.floor(W * 0.18))
+  const countW = 24
+  const indexW = 34
+  const histX = X + nameW + countW
+  const histW = Math.max(8, Math.min(p.axis.months * 2, W - nameW - countW - indexW - 4))
+  const idxX = X + W - indexW
+  put(frame, X, y, "来源", nameW, st.muted)
+  put(frame, X + nameW, y, "会话", countW, st.muted)
+  put(frame, histX, y, `每个月 · ${p.axis.from}`, histW, st.muted)
+  if (p.axis.months >= 10 && histW > widthOf(p.axis.from) + widthOf(p.axis.to) + 12) put(frame, histX + histW - widthOf(p.axis.to), y, p.axis.to, widthOf(p.axis.to), st.muted)
+  put(frame, idxX, y, "索引", indexW, st.muted)
+  y++
+  put(frame, X, y++, "─".repeat(W), W, st.kind.track)
+  const BARS = " ▁▂▃▄▅▆▇█"
+  for (const [i, s] of (p.sources as Json[]).entries()) {
+    put(frame, X, y, s.name, nameW - 2, st.bold)
+    put(frame, X, y + 1, s.path, nameW - 2, st.muted)
+    if (s.missing) {
+      let x = put2(frame, X + nameW, y, "没找到这个目录", st.bold)
+      x = put2(frame, x + 3, y, "放在别处？", st.muted)
+      x = put2(frame, x, y, `添加目录 ${keys.add ?? "a"}`, st.base)
+      put(frame, x + 3, y, s.missing_note, X + W - x - 3, st.muted)
+    } else {
+      put(frame, X + nameW, y, s.count, countW, st.bold)
+      put(frame, X + nameW, y + 1, s.sub, countW - 1, st.muted)
+      // A bar a month, two columns each: the lower row its height, the upper when it is tall.
+      const step = Math.max(1, Math.floor(histW / Math.max(1, p.axis.months)))
+      ;(s.bars as number[]).forEach((v, m) => {
+        if (!v || m * step + 1 > histW) return
+        const h = Math.max(1, Math.round(v * 16))
+        text(frame, histX + m * step, y + 1, BARS[Math.min(8, h)], st.kind.track)
+        if (h > 8) text(frame, histX + m * step, y, BARS[h - 8], st.kind.track)
+      })
+      if (s.index) {
+        progressBar(frame, idxX, y + 1, 16, s.fill, st)
+        put(frame, idxX + 18, y + 1, s.index, indexW - 18, st.muted)
+      }
+    }
+    y += 2
+    if (i < p.sources.length - 1) put(frame, X, y, "─".repeat(W), W, st.kind.track)
+    y++
+  }
+  // 添加目录: the path, Tab completes, Enter adds.
+  if (p.path != null) {
+    y++
+    put(frame, X, y, "添加目录", 10, st.base)
+    const bw = Math.min(60, W - 40)
+    put(frame, X + 10, y, `▏${p.path}`, bw, st.bold)
+    text(frame, X + 10 + Math.min(bw - 1, widthOf(p.path) + 1), y, "▏", st.bold)
+    put(frame, X + 12 + bw, y, `${keys.complete ?? "Tab"} 补全 · ${keys.done ?? "Enter"} 加上 · ${keys.close ?? "Esc"} 不加了`, W - bw - 12, st.muted)
+    y += 2
+  }
+  // 已经可以看了.
+  const recent: Json[] = p.recent ?? []
+  if (recent.length && y + 3 < r.y + r.rows) {
+    y++
+    const e = put2(frame, X, y, "已经可以看了", st.bold)
+    put(frame, e + 2, y, "最新的在前，建好一条多一条", W, st.muted)
+    y += 2
+    for (const row of recent) {
+      if (y + 2 >= r.y + r.rows - 2) break
+      const when = row.day ? `${String(row.day).replace(/^\d+月/, "")} ${row.clock}` : row.clock
+      put(frame, X, y, when, 17, st.muted)
+      put(frame, X + 18, y, row.title, W - 18 - 30, st.base)
+      put(frame, X + 18, y + 1, row.meta, W - 18 - 30, st.muted)
+      const m = String(row.money ?? "")
+      put(frame, X + W - widthOf(m), y, m, widthOf(m), row.has_cost ? st.base : st.muted)
+      const d = row.active ?? ""
+      put(frame, X + W - 12 - widthOf(d), y, d, widthOf(d), st.muted)
+      if (row.fails) put(frame, X + W - 28, y, `✗${row.fails}`, 5, st.bad)
+      y += 2
+    }
+  }
+}
+
 function home(frame: Frame, r: Rect, vm: Json, st: Styles, ui?: Ui) {
   const p = vm.page
   const keys = p.keys ?? {}
@@ -1292,6 +1402,13 @@ function home(frame: Frame, r: Rect, vm: Json, st: Styles, ui?: Ui) {
   }
   const all = `${keys.all ?? "s"} 全部`
   put(frame, L.x + L.columns - widthOf(all), y, all, widthOf(all), st.muted)
+  // 索引还在建 (b3-states): how far, under the heading; new sessions come in as it goes.
+  if (p.indexing) {
+    y++
+    const e = put2(frame, L.x, y, p.indexing.text, st.muted, L.columns - 24)
+    const bw = Math.min(22, L.x + L.columns - e - 4 - widthOf(all))
+    if (bw > 4) progressBar(frame, e + 2, y, bw, p.indexing.fill, st)
+  }
   y += 2
   const sw = Math.min(34, Math.max(10, Math.floor(L.columns * 0.25)))
   const x1 = L.x + L.columns
@@ -1327,7 +1444,15 @@ function home(frame: Frame, r: Rect, vm: Json, st: Styles, ui?: Ui) {
     void bg
     y += 3
   })
-  if (!p.recent.length) put(frame, L.x, y++, "还没有会话", L.columns, st.muted)
+  if (!p.recent.length && p.nosessions) {
+    const say = `${p.nosessions.text}（按 ${p.nosessions.settings} 进设置，再按 ${p.nosessions.add} 添加）`
+    put(frame, L.x, y++, say, L.columns, st.muted)
+  } else if (!p.recent.length) put(frame, L.x, y++, "还没有会话", L.columns, st.muted)
+  // Still being built: a placeholder row says more are coming.
+  if (p.indexing && y + 1 < r.y + r.rows) {
+    for (const [dx, w] of [[0, 5], [16, 24], [42, 16], [60, 6]]) if (L.x + dx + w < x1) text(frame, L.x + dx, y, " ".repeat(w), st.fill.track)
+    y += 2
+  }
   const wk = p.week
   if (W === r.columns) {
     // No room for 这一周 beside: one line under the list.
@@ -1350,7 +1475,9 @@ function home(frame: Frame, r: Rect, vm: Json, st: Styles, ui?: Ui) {
     [wk.work, "在干活"],
     [wk.cost, "花费"],
   ].forEach(([v, label], i) => {
-    put(frame, X + i * colW, y, v, colW - 1, st.bold)
+    const e = put2(frame, X + i * colW, y, v, st.bold, colW - 1)
+    // The index is still being built: the numbers will grow.
+    if (p.indexing && e + 7 < X + (i + 1) * colW) put(frame, e + 1, y, p.indexing.still, 6, st.muted)
     put(frame, X + i * colW, y + 1, label, colW - 1, st.muted)
   })
   if (wk.without_cost) put(frame, X + 2 * colW, y + 2, `${wk.without_cost} 个没记花费`, colW, st.muted)
@@ -1493,7 +1620,9 @@ function sessionList(frame: Frame, R: Rect, vm: Json, list: Json, st: Styles, ui
   const rows: Json[] = list.rows ?? []
   const to = from + rows.length
   if (!list.total) {
-    put(frame, R.x, R.y + 1, "没有会话", R.columns, st.muted)
+    const none = vm.page?.nosessions
+    const say = none ? `${none.text}（按 ${none.settings} 进设置，再按 ${none.add} 添加）` : "没有会话"
+    put(frame, R.x, R.y + 1, say, R.columns, st.muted)
     return
   }
   // The lines of the rows sent, with their days' headers.
@@ -1586,7 +1715,19 @@ type FoundLine = { s: number; kind: "row" | "meta" | "hit" | "more" | "blank"; h
 function found(frame: Frame, R: Rect, vm: Json, p: Json, st: Styles, ui: Ui) {
   const list: Json[] = p.found ?? []
   if (!list.length) {
-    put(frame, R.x, R.y + 1, p.status ?? `没有找到“${p.query}”`, R.columns, st.muted)
+    const n = p.nohit
+    if (!n) {
+      put(frame, R.x, R.y + 1, p.status ?? `没有找到“${p.query}”`, R.columns, st.muted)
+      return
+    }
+    // 搜不到 (b3-states): in the middle, what to try instead.
+    const mid = (s: string, y: number, style: any) => put(frame, R.x + Math.max(0, Math.floor((R.columns - widthOf(s)) / 2)), y, s, R.columns, style)
+    let y = R.y + Math.max(2, Math.floor(R.rows / 4))
+    mid(n.title, y, st.bold)
+    y += 2
+    if (n.sub) mid(n.sub, y++, st.muted)
+    const tries = n.clear ? `在全部会话里找 ${p.keys?.clear_filters ?? "Ctrl+R"}     或者少打几个字再找` : "少打几个字再找"
+    mid(tries, y + 1, st.muted)
     return
   }
   const lines: FoundLine[] = []
@@ -2377,6 +2518,8 @@ function stats(frame: Frame, r: Rect, vm: Json, st: Styles) {
   put(frame, qx, y, lead, widthOf(lead), st.muted)
   put(frame, qx + widthOf(lead), y, `${p.query ?? ""}${vm.editing ? "▏" : ""}`, qw - widthOf(lead), vm.editing ? st.bold : undefined)
   if (ask) put(frame, r.x + r.columns - widthOf(ask), y, ask, widthOf(ask), st.muted)
+  // Worked out off the core's thread (b3-states 统计 · "正在算"): the last page stays meanwhile.
+  if (p.computing && p.figures) put(frame, x + 2, y, "正在算……", Math.max(0, qx - x - 4), st.muted)
   y += 2
   if (!p.figures) {
     put(frame, r.x, y, "正在算……", r.columns, st.muted)

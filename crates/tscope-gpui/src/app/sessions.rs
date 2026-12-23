@@ -468,10 +468,12 @@ impl AppView {
             }
         }
         if self.groups.is_empty() {
-            list = list.child(div().py(px(20.)).text_color(p.muted).child(if self.filter.is_on() {
-                "筛选之后没有会话。"
+            list = list.child(div().py(px(20.)).text_color(p.muted).child(if self.indexing().is_some() {
+                "正在建索引，新的会一条条加进来。"
+            } else if self.every.is_empty() {
+                tscope_service::sessions::NO_SESSIONS
             } else {
-                "还没有会话。"
+                "筛选之后没有会话。"
             }));
         }
         list
@@ -773,6 +775,36 @@ impl AppView {
                 );
             }
             list = list.child(g);
+        }
+        if self.found.is_empty() && !self.is_searching() {
+            let n = tscope_service::sessions::no_hits(
+                &self.found_for,
+                self.all.len(),
+                self.every.len(),
+                self.found_every.len().saturating_sub(self.found.len()),
+            );
+            let t = &self.o.theme;
+            let km = &self.keymap;
+            let mut again = div().flex().items_center().gap(px(28.)).pt(px(14.)).text_color(p.muted);
+            if n.clear {
+                again = again.child(div().flex().items_center().gap(px(8.)).child("在全部会话里找").child(kbd(
+                    km.hint("sessions.clear_filters"),
+                    p,
+                    t,
+                )));
+            }
+            again = again.child(if n.clear { "或者少打几个字再找" } else { "少打几个字再找" });
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .pt(px(120.))
+                    .gap(px(6.))
+                    .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(n.title))
+                    .when_some(n.sub, |d, s| d.child(div().text_color(p.muted).child(s)))
+                    .child(again),
+            );
         }
         list
     }

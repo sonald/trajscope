@@ -568,10 +568,20 @@ fn the_task_table_carries_passed_judge_columns() {
 /// 加一列 on the page: the question typed, then the labels for 是 and 否.
 #[test]
 fn writing_a_judge_on_the_page() {
-    use tscope_service::shell::{Screen, Shell};
+    use tscope_service::shell::{LlmEnv, Screen, Shell};
     let dir = tempfile::tempdir().unwrap();
     let (data, _) = setup(dir.path());
     let mut sh = Shell::new(&data, 0);
+    // No column yet and the model off (v4 6e): n opens no box, the page says why.
+    sh.key("p");
+    sh.key("n");
+    assert!(sh.vm()["page"]["new"].is_null());
+    assert!(sh.vm()["page"]["failed"].as_str().unwrap().starts_with("模型功能没打开"));
+    let config = dir.path().join("config");
+    let keys = std::sync::Arc::new(MemoryKeys::default());
+    settings(&keys).save(&config).unwrap();
+    sh.llm = Some(LlmEnv { config, keys, http: std::sync::Arc::new(Stub::default()) });
+    sh.key("escape");
     sh.key("p");
     sh.key("n");
     assert_eq!(sh.screen, Screen::Judges);

@@ -33,7 +33,8 @@ tasks.forEach((t, ti) => {
 writeFileSync(join(dir, "rows.jsonl"), rows.join("\n") + "\n")
 execFileSync(bin, ["dataset", "add", join(dir, "rows.jsonl"), "--name", "example-lab/swe-fix-rollouts", "--data", index])
 
-const core = new Rpc(bin, ["--data", index, "--utc-offset", "+08:00"])
+// Never your own folders: the 来源 are under the made-up home.
+const core = new Rpc(bin, ["--data", index, "--utc-offset", "+08:00", "--home", join(dir, "home")])
 let t: ReturnType<typeof createTestApp>
 const draw = () => {
   t?.frame.redraw()
