@@ -230,9 +230,8 @@ function hints(vm: Json): string {
       const a = vm.page?.ask
       if (a) return ASK_HINTS[a.stage] ?? ""
       const ask = vm.page?.llm ? " · a 问这条会话" : ""
-      if (vm.page?.page === "timeline")
-        return vm.page.replay ? "空格 暂停或接着 · + − 快慢 · Enter 看这一步 · Esc 停 · 1–5 换页" : "空格 按记录的节奏回放 · 1–5 换页 · [ ] 回合"
-      return `j/k 移动 · Enter 展开 · [ ] 回合 · n/p 值得看的地方 · 1–5 换页 · Ctrl+E 导出 · g/b/u/i 标注 · m 笔记${ask}`
+      if (vm.page?.replay) return "空格 暂停或接着 · + − 快慢 · Enter 停在这一步 · Esc 停下回原处"
+      return `j/k 移动 · Enter 展开 · [ ] 回合 · n/p 值得看的地方 · 1–4 换页 · 空格 回放 · g/b/u/i 标注 · m 笔记${ask}`
     }
     default:
       return "j/k 移动 · Enter 打开 · Esc 回主页"
@@ -765,7 +764,6 @@ const TABS: [string, string][] = [
   ["overview", "概览"],
   ["convo", "对话"],
   ["changes", "改动"],
-  ["timeline", "时间线"],
   ["raw", "原文"],
 ]
 
@@ -793,6 +791,7 @@ function reader(frame: Frame, area: Rect, ui: Ui, st: Styles) {
     put(frame, body.x, y++, `/ ${s.query}${s.on ? "▏" : ""}   ${s.hits ? `第 ${s.at ?? "-"} / ${s.hits} 处` : s.query ? "没有找到" : ""}`, body.columns, st.muted)
   }
   if (p.note) put(frame, body.x, y++, `笔记 · ${p.note.what}：${p.note.draft}▏`, body.columns, st.accent)
+  if (p.replay?.line) put(frame, body.x, y++, p.replay.line, body.columns, st.accent)
   // The ask panel on the right, but for the confirm box, which goes over the page.
   const a = p.ask
   const side = a && a.stage !== "confirm" ? Math.max(30, Math.floor(body.columns * 0.4)) : 0
@@ -812,10 +811,9 @@ function page(frame: Frame, rest: Rect, ui: Ui, st: Styles) {
       overview(frame, rest, p.content, st, p.flags ?? [], p)
       break
     case "changes":
-    case "timeline":
     case "raw": {
       const lines: string[] =
-        p.page === "changes" || p.page === "timeline" ? String(p.content ?? "").split("\n") : (p.content?.rows ?? []).map((x: Json) => `${"  ".repeat(x.depth)}${x.label ? `${x.label}: ` : ""}${x.preview}`)
+        p.page === "changes" ? String(p.content ?? "").split("\n") : (p.content?.rows ?? []).map((x: Json) => `${"  ".repeat(x.depth)}${x.label ? `${x.label}: ` : ""}${x.preview}`)
       lines.slice(0, rest.rows).forEach((l, i) => put(frame, rest.x, rest.y + i, l, rest.columns))
       break
     }

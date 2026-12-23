@@ -259,8 +259,7 @@ help = { keys = ["?"], name = "帮助" }
 show_overview = { keys = ["1"], name = "概览" }
 show_convo = { keys = ["2"], name = "对话" }
 show_changes = { keys = ["3"], name = "改动" }
-show_timeline = { keys = ["4"], name = "时间线" }
-show_raw = { keys = ["5"], name = "原文" }
+show_raw = { keys = ["4"], name = "原文" }
 copy_menu = { keys = ["c"], name = "复制" }
 search = { keys = ["/"], name = "搜索" }
 follow = { keys = ["end"], name = "跟到最新" }
@@ -269,14 +268,16 @@ note_all = { keys = ["M"], name = "给整条写笔记" }
 ask = { keys = ["a"], name = "问这条会话" }
 summaries = { keys = ["s"], name = "让模型写回合摘要" }
 export = { keys = ["ctrl+e"], name = "导出这一条" }
+replay = { keys = ["space"], name = "在会话条上回放 / 暂停" }
 
-[scope."reader.timeline"]
-name = "阅读器：时间线"
+[scope."reader.replay"]
+name = "阅读器：回放中"
 parent = "reader"
-[scope."reader.timeline".actions]
-replay = { keys = ["space"], name = "回放 / 暂停" }
+[scope."reader.replay".actions]
 replay_faster = { keys = ["+", "="], name = "放快" }
 replay_slower = { keys = ["-"], name = "放慢" }
+stop = { keys = ["escape"], name = "停止回放", over = true }
+here = { keys = ["enter"], name = "停在这一步", over = true }
 
 [scope."reader.search"]
 name = "阅读器（搜索框里）"

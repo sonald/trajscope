@@ -258,15 +258,15 @@ fn tabs_footer_and_more_output() {
     n.select_step(2);
     assert_eq!(hidden(&n), folded);
 
-    // 5 and 2 switch tabs through the same history as o and Backspace.
-    keys(&mut n, "5");
+    // 4 and 2 switch tabs through the same history as o and Backspace.
+    keys(&mut n, "4");
     assert_eq!(n.page, Page::Raw);
-    keys(&mut n, "5 2");
+    keys(&mut n, "4 2");
     assert_eq!((n.page, n.selected()), (Page::Convo, Some((1, 2))));
     keys(&mut n, "backspace");
     assert_eq!(n.page, Page::Convo);
     // Moving on the 原文 page and tabbing back keeps the step you moved to (03 §8 C3).
-    keys(&mut n, "5");
+    keys(&mut n, "4");
     for _ in 0..6 {
         if n.selected() != Some((1, 2)) {
             break;
@@ -565,7 +565,7 @@ fn changes_tab_and_back() {
     keys(&mut n, "backspace");
     assert_eq!(n.page, Page::Overview);
     // 原文 and back keeps the page.
-    keys(&mut n, "3 5");
+    keys(&mut n, "3 4");
     assert_eq!(n.page, Page::Raw);
     keys(&mut n, "backspace");
     assert_eq!(n.page, Page::Changes);

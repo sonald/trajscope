@@ -418,7 +418,7 @@ mod tests {
         let mut km = Keymap::builtin();
         assert_eq!(km.translate(&["tasks"], "down").as_deref(), Some("j"));
         assert_eq!(km.translate(&["tasks"], "h").as_deref(), Some("h"));
-        assert_eq!(km.translate(&["reader.timeline"], " ").as_deref(), Some("space"));
+        assert_eq!(km.translate(&["reader.replay"], " ").as_deref(), Some("space"));
         // Swap j and k in lists.
         km.bind("list.down", &["k", "down"], &[]).unwrap_err();
         km.bind("list.up", &["J"], &[]).unwrap();

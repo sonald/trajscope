@@ -405,7 +405,7 @@ fn note_box_takes_the_keys(cx: &mut TestAppContext) {
     view.read_with(cx, |v, _| assert_eq!(v.nav.page, Page::Changes));
 }
 
-/// 06 M6-11 in the window: space on 时间线 starts the 回放, which moves on by the clock; space
+/// 06 M6-11 in the window: space starts the 回放 (on the session strip), which moves on by the clock; space
 /// pauses, + and − change the speed, Esc stops it.
 #[gpui::test]
 fn the_timeline_replays(cx: &mut TestAppContext) {
@@ -415,7 +415,7 @@ fn the_timeline_replays(cx: &mut TestAppContext) {
     let theme = Rc::new(Theme::load(&[]));
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| ReaderView::new(nav, theme, Some(false), window, cx));
-    cx.simulate_keystrokes("4 space");
+    cx.simulate_keystrokes("space");
     let (playing, line) = view.read_with(cx, |v, _| (v.nav.replay_playing(), v.nav.replay_line()));
     assert!(playing);
     assert!(line.unwrap().starts_with("▶ 回放 1× · "));

@@ -1,4 +1,4 @@
-//! 06 M6-11 回放: the 时间线 page plays the session at its recorded pace. Playing up to a moment,
+//! 06 M6-11 回放 (on the session strip, design/v4): space plays the session at its recorded pace. Playing up to a moment,
 //! in ticks of any size, shows the same as jumping straight there; an absence is passed at once;
 //! what came after the playhead is not drawn yet. Synthetic sessions only.
 
@@ -59,8 +59,8 @@ fn playing_to_a_moment_shows_the_same_as_jumping_there() {
     for (fx, name) in sessions {
         let (_d, mut a) = nav_of(fx(), name);
         // Folds you opened before the replay stay as you left them, in both.
-        keys(&mut a, "4 space");
-        assert_eq!(a.page, Page::Timeline);
+        keys(&mut a, "space");
+        assert_eq!(a.page, Page::Convo);
         assert!(a.replay_playing(), "{name}");
         let tl = a.timeline(100.0);
         let end = tl.played(tl.end.unwrap());
@@ -86,7 +86,6 @@ fn playing_to_a_moment_shows_the_same_as_jumping_there() {
                 seen = played;
                 checks += 1;
                 let (_d2, mut b) = nav_of(fx(), name);
-                keys(&mut b, "4");
                 b.replay_seek(played);
                 assert_eq!(state(&a), state(&b), "{name} at {played} of {end}");
             }
@@ -110,7 +109,7 @@ fn playing_to_a_moment_shows_the_same_as_jumping_there() {
 #[test]
 fn an_absence_is_passed_at_once_and_what_comes_after_is_not_drawn() {
     let (_d, mut n) = nav_of(fixtures_gen::messy(), "messy.jsonl");
-    keys(&mut n, "4 space");
+    keys(&mut n, "space");
     let tl = n.timeline(100.0);
     let &(a, b) = tl.gaps.first().expect("messy has a 42-minute absence");
     assert!(b - a >= 40 * 60_000);
@@ -131,12 +130,14 @@ fn an_absence_is_passed_at_once_and_what_comes_after_is_not_drawn() {
 }
 
 #[test]
-fn the_replay_keys_belong_to_the_timeline_page() {
+fn space_replays_on_any_page_and_enter_or_esc_stop_it() {
     let (_d, mut n) = nav_of(fixtures_gen::rounds(), "rounds.jsonl");
-    // Elsewhere space, + and - are not the reader's (the codebook may have them).
-    assert!(!n.key(" "));
-    assert!(n.replay.is_none());
-    keys(&mut n, "4 space");
+    // Without a replay, + and - are not the reader's (the codebook may have them).
+    assert!(!n.key("+"));
+    keys(&mut n, "1");
+    let before = (n.turn, n.selected());
+    keys(&mut n, "space");
+    assert_eq!(n.page, Page::Convo, "a replay plays in the conversation");
     n.replay_tick(5_000);
     keys(&mut n, "space");
     assert!(!n.replay_playing(), "space pauses");
@@ -147,23 +148,20 @@ fn the_replay_keys_belong_to_the_timeline_page() {
     assert_eq!(n.replay.as_ref().unwrap().played, 5_000, "paused: no further");
     keys(&mut n, "- - space");
     assert_eq!(n.replay.as_ref().unwrap().speed, 1, "not slower than recorded");
-    // Leaving the page holds it; coming back it goes on.
-    keys(&mut n, "2");
-    assert!(!n.replay_playing());
-    n.replay_tick(5_000);
-    assert_eq!(n.replay.as_ref().unwrap().played, 5_000);
-    keys(&mut n, "4");
+    // Other pages hold it; it goes on wherever you are.
+    keys(&mut n, "3");
     n.replay_tick(1_000);
     assert_eq!(n.replay.as_ref().unwrap().played, 6_000);
-    // Enter: the conversation at the replay's step, paused; Backspace comes back to it.
-    let selected = n.selected();
+    keys(&mut n, "2");
+    // Enter: stop, staying at the replay's step.
+    let at = n.selected();
     keys(&mut n, "enter");
-    assert_eq!(n.page, Page::Convo);
-    assert_eq!(n.selected(), selected);
-    keys(&mut n, "backspace");
-    assert_eq!(n.page, Page::Timeline);
-    assert!(n.replay.is_some() && !n.replay_playing());
-    // Esc stops it; the page is the whole session again.
+    assert!(n.replay.is_none());
+    assert_eq!(n.selected(), at);
+    // Esc: stop and go back to where you were before it.
+    keys(&mut n, "space");
+    n.replay_tick(6_000);
     keys(&mut n, "escape");
     assert!(n.replay.is_none() && n.replay_line().is_none());
+    assert_eq!((n.turn, n.selected()), (at.map_or(before.0, |_| n.turn), at));
 }

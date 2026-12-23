@@ -46,11 +46,10 @@ pub enum Action {
     OpenRaw,
     ToggleFlat,
     Help,
-    /// Tabs by number (03 §7): 概览 (1), 对话 (2), 改动 (3), 时间线 (4), 原文 (5).
+    /// Tabs by number (design/v4): 概览 (1), 对话 (2), 改动 (3), 原文 (4).
     ShowOverview,
     ShowConvo,
     ShowChanges,
-    ShowTimeline,
     ShowRaw,
     /// The 复制 menu of the selected step (03 §7 `c`).
     CopyMenu,
@@ -58,7 +57,7 @@ pub enum Action {
     Search,
     /// End: go to the latest turn and follow it as the session is written (01 LV-2).
     Follow,
-    /// 回放 on the 时间线 page (06 M6-11): start, pause, go on; and its speed.
+    /// 回放 on the session strip (06 M6-11, design/v4): start, pause, go on; and its speed.
     Replay,
     ReplayFaster,
     ReplaySlower,
@@ -82,7 +81,6 @@ impl Action {
             "show_overview" => Action::ShowOverview,
             "show_convo" => Action::ShowConvo,
             "show_changes" => Action::ShowChanges,
-            "show_timeline" => Action::ShowTimeline,
             "show_raw" => Action::ShowRaw,
             "copy_menu" => Action::CopyMenu,
             "search" => Action::Search,
@@ -101,7 +99,7 @@ pub fn keymap(toml_text: &str) -> Result<HashMap<String, Action>, String> {
     // A key you changed reaches the reader as the action's first default (keymap::translate).
     let km = crate::keymap::Keymap::parse(toml_text)?;
     let mut out = HashMap::new();
-    for scope in ["reader", "reader.timeline"] {
+    for scope in ["reader", "reader.replay"] {
         let s = km.scope(scope).ok_or_else(|| format!("keymap: no {scope} scope"))?;
         for a in &s.actions {
             let short = a.id.rsplit('.').next().unwrap_or_default();
@@ -127,8 +125,6 @@ pub enum Page {
     Convo,
     /// 改动 (03 §3.3): each file's changes, read back from the records.
     Changes,
-    /// 时间线 (03 §3.4): who had the time, in four lanes.
-    Timeline,
     Raw,
 }
 
@@ -136,7 +132,7 @@ impl Page {
     /// The pages that sum up the session: their rows open the conversation at a step, and
     /// Backspace comes back (03 §8 C6).
     pub fn sums_up(self) -> bool {
-        matches!(self, Page::Overview | Page::Changes | Page::Timeline)
+        matches!(self, Page::Overview | Page::Changes)
     }
 }
 
@@ -472,7 +468,7 @@ impl ReaderNav {
         if self.copy_menu {
             return vec!["reader.copy"];
         }
-        vec![if self.page == Page::Timeline { "reader.timeline" } else { "reader" }]
+        vec![if self.replay.is_some() { "reader.replay" } else { "reader" }]
     }
 
     pub fn is_back_key(&self, key: &str) -> bool {
@@ -817,11 +813,12 @@ impl ReaderNav {
         )
     }
 
-    /// Space on the 时间线 page: start a replay from the beginning, pause it, go on; at the end,
-    /// again from the beginning.
+    /// Space: start a replay from the beginning (in the conversation), pause it, go on; at the
+    /// end, again from the beginning.
     pub fn replay_toggle(&mut self) {
         match &mut self.replay {
             None => {
+                self.show_page(Page::Convo);
                 self.replay_base = Some((self.opts.expand.clone(), self.opts.selected, self.turn));
                 self.replay_seq = None;
                 self.replay = Some(crate::lanes::Replay::default());
@@ -838,11 +835,8 @@ impl ReaderNav {
         self.replay_show();
     }
 
-    /// `dt` milliseconds of the wall clock went by: the replay plays on (on the 时间线 page).
+    /// `dt` milliseconds of the wall clock went by: the replay plays on.
     pub fn replay_tick(&mut self, dt: i64) {
-        if self.page != Page::Timeline {
-            return;
-        }
         let tl = crate::lanes::timeline(&self.model, &self.traj, 1.0);
         let Some(r) = &mut self.replay else { return };
         r.tick(&tl, dt);
@@ -864,7 +858,7 @@ impl ReaderNav {
 
     /// Whether a replay is playing on screen: the front end should tick it.
     pub fn replay_playing(&self) -> bool {
-        self.page == Page::Timeline && self.replay.as_ref().is_some_and(|r| r.playing)
+        self.replay.as_ref().is_some_and(|r| r.playing)
     }
 
     /// Stop the replay; the reader stays where it got to.
@@ -997,10 +991,8 @@ impl ReaderNav {
             return true;
         }
         match self.keys.get(key).copied() {
-            // The 回放 keys are the 时间线 page's; elsewhere they stay free for the codebook.
-            Some(Action::Replay | Action::ReplayFaster | Action::ReplaySlower) if self.page != Page::Timeline => {
-                self.mark(key)
-            }
+            // Faster and slower only mean something while a replay is on.
+            Some(Action::ReplayFaster | Action::ReplaySlower) if self.replay.is_none() => self.mark(key),
             Some(a) => {
                 self.act(a);
                 true
@@ -1438,29 +1430,28 @@ impl ReaderNav {
     }
 
     pub fn act(&mut self, a: Action) {
-        // 回放 keys belong to the 时间线 page; there Esc stops a replay and Enter opens the
-        // conversation at its step.
-        if self.page == Page::Timeline {
-            match a {
-                Action::Replay => return self.replay_toggle(),
-                Action::ReplayFaster | Action::ReplaySlower => {
-                    if let Some(r) = &mut self.replay {
-                        r.change_speed(a == Action::ReplayFaster);
-                    }
-                    return;
+        // 回放 (on the session strip): while one is on, Enter stops it at its step and Esc
+        // stops it and goes back to where you were.
+        match a {
+            Action::Replay => return self.replay_toggle(),
+            Action::ReplayFaster | Action::ReplaySlower => {
+                if let Some(r) = &mut self.replay {
+                    r.change_speed(a == Action::ReplayFaster);
                 }
-                Action::Close if self.replay.is_some() && !self.help => return self.replay_stop(),
-                Action::Enter if self.replay.is_some() => {
-                    if let Some(r) = &mut self.replay {
-                        r.playing = false;
-                    }
-                    if let Some(seq) = self.replay_seq {
-                        self.open_at(seq);
-                    }
-                    return;
-                }
-                _ => {}
+                return;
             }
+            Action::Close if self.replay.is_some() && !self.help => {
+                if let Some((expand, selected, turn)) = self.replay_base.clone() {
+                    self.opts.expand = expand;
+                    self.opts.selected = selected;
+                    self.turn = turn;
+                    self.model = build(&self.traj, &self.rules, &self.opts);
+                    self.rebuild();
+                }
+                return self.replay_stop();
+            }
+            Action::Enter if self.replay.is_some() => return self.replay_stop(),
+            _ => {}
         }
         if matches!(a, Action::Replay | Action::ReplayFaster | Action::ReplaySlower) {
             return;
@@ -1546,7 +1537,6 @@ impl ReaderNav {
             Action::ShowOverview => self.show_page(Page::Overview),
             Action::ShowConvo => self.show_page(Page::Convo),
             Action::ShowChanges => self.show_page(Page::Changes),
-            Action::ShowTimeline => self.show_page(Page::Timeline),
             Action::ShowRaw => self.show_page(Page::Raw),
             Action::CopyMenu => self.copy_menu = self.selected().is_some() && self.page == Page::Convo,
             // Taken above, on the 时间线 page only.
