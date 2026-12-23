@@ -3,6 +3,7 @@
 //! 05 M2-6), and the reader. Started without a file.
 
 mod datasets;
+mod dialogs;
 mod dropped;
 mod export;
 mod first;
@@ -84,6 +85,8 @@ pub struct AppOpts {
     /// dialog showing this name typed (`TSCOPE_OPEN`): screenshots.
     pub start_dataset: Option<String>,
     pub start_open: Option<String>,
+    /// Start as if this file or folder were dropped on the window (`TSCOPE_DROP`): screenshots.
+    pub start_drop: Option<std::path::PathBuf>,
     /// With `start_dataset`: start on this task's samples (`TSCOPE_TASK`).
     pub start_task: Option<String>,
     /// `TSCOPE_REPORT`: when the process started, and where to write the milliseconds to the
@@ -133,6 +136,9 @@ pub struct AppView {
     first_recent_job: Option<Task<()>>,
     first_recent_at: Option<std::time::Instant>,
     first_recent_seen: Option<(usize, bool)>,
+    /// What the last drop was taken for: a notice at the bottom for a few seconds.
+    pub drop_note: Option<tscope_service::sniff::DropNote>,
+    drop_note_job: Option<Task<()>>,
     /// 统计's costliest sessions, scrolled to the selected one.
     stats_scroll: ScrollHandle,
     /// 设置's column.
@@ -376,6 +382,8 @@ impl AppView {
             first_recent_job: None,
             first_recent_at: None,
             first_recent_seen: None,
+            drop_note: None,
+            drop_note_job: None,
             stats_scroll: ScrollHandle::new(),
             settings_scroll: ScrollHandle::new(),
             judge_rows_scroll: ScrollHandle::new(),
@@ -479,6 +487,9 @@ impl AppView {
                 h.name = name.clone();
             }
             v.ds_input.update(cx, |s, cx| s.set_value(name, window, cx));
+        }
+        if let Some(p) = v.o.start_drop.clone() {
+            v.open_dropped(&p, window, cx);
         }
         v
     }
@@ -999,6 +1010,7 @@ impl AppView {
                 Stage::Typing => "tql",
                 Stage::Confirm => "tql.confirm",
                 Stage::Waiting => "tql.waiting",
+                Stage::Answered => "tql.answered",
                 Stage::Failed => "tql.failed",
             }];
         }
@@ -1432,11 +1444,6 @@ impl AppView {
         }
         row
     }
-
-    /// The content column of a page: centred, with generous room.
-    fn column(max_w: f32) -> Stateful<Div> {
-        div().id("page").w_full().max_w(px(max_w)).px(px(56.)).py(px(40.)).flex().flex_col().overflow_y_scroll()
-    }
 }
 
 /// A small key cap.
@@ -1491,8 +1498,13 @@ impl Render for AppView {
                     }
                 }))
                 .child(r.clone());
-            return match &self.export {
+            let reader = match &self.export {
                 Some(s) => reader.child(self.export_sheet(s, p, cx)),
+                None => reader,
+            };
+            // A dropped session opens here: what it was taken for shows over the reader too.
+            return match &self.drop_note {
+                Some(n) => reader.child(self.drop_toast(n, p)),
                 None => reader,
             }
             .into_any_element();
@@ -1561,6 +1573,10 @@ impl Render for AppView {
         };
         let body = match &self.tql_ask {
             Some(a) => div().flex_1().min_h_0().flex().relative().child(body).child(self.tql_ask_box(a, p, cx)),
+            None => body,
+        };
+        let body = match &self.drop_note {
+            Some(n) => div().flex_1().min_h_0().flex().relative().child(body).child(self.drop_toast(n, p)),
             None => body,
         };
         self.drop_target(div(), cx)

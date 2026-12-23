@@ -43,6 +43,7 @@ fn the_input_widgets_take_a_custom_themes_colours(cx: &mut TestAppContext) {
         start_search: None,
         start_dataset: None,
         start_open: None,
+        start_drop: None,
         start_task: None,
         report: None,
         llm: None,

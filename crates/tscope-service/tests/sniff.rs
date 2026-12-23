@@ -198,11 +198,19 @@ fn the_shell_opens_what_is_dropped_by_what_it_is() {
     let kind = sh.open_dropped(&repo().join("fixtures/claude_code/basic.jsonl"));
     assert_eq!(kind, Kind::Session(Harness::ClaudeCode));
     assert_eq!(sh.screen, Screen::Reader);
+    // What it was taken for shows at the foot until the next key.
+    let n = sh.vm()["drop_note"].clone();
+    assert_eq!(n["kind"], "一个会话");
+    assert_eq!(n["name"], "basic.jsonl");
+    assert!(n["about"].as_str().unwrap().starts_with("认出来是"), "{n}");
+    assert_eq!(n["status"], "已经打开");
     sh.key("backspace");
+    assert!(sh.vm()["drop_note"].is_null());
 
     // JSON nothing recognises: the reader, on the conversation, marked 未识别.
     std::fs::write(d.join("log.jsonl"), "{\"level\":\"info\"}\n{\"level\":\"warn\"}\n").unwrap();
     assert!(matches!(sh.open_dropped(&d.join("log.jsonl")), Kind::Unknown(_)));
+    assert_eq!(sh.vm()["drop_note"]["kind"], "认不出来");
     assert_eq!(sh.screen, Screen::Reader);
     let vm = sh.vm();
     assert_eq!(vm["page"]["harness"], "未识别");
@@ -221,6 +229,7 @@ fn the_shell_opens_what_is_dropped_by_what_it_is() {
     std::fs::write(d.join("pic.png"), [0x89, b'P', b'N', b'G', 0]).unwrap();
     let before = sh.screen;
     assert!(matches!(sh.open_dropped(&d.join("pic.png")), Kind::No(_)));
+    assert_eq!(sh.vm()["drop_note"]["kind"], "打不开");
     assert_eq!(sh.screen, before);
     assert!(sh.notice.as_deref().unwrap().contains("打不开"));
 

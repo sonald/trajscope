@@ -6,7 +6,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use tscope_service::export::{Sheet, SheetStage};
 
-use super::{AppView, Screen, button, now_ms};
+use super::{AppView, Screen, now_ms};
 use crate::theme::Palette;
 
 impl AppView {
@@ -92,55 +92,38 @@ impl AppView {
         self.export_running > 0
     }
 
-    /// The sheet over the page (design/v4 B1 导出): what, which format, how big, where, and
-    /// that it is redacted; the keys on the buttons, from the key table.
+    /// The sheet over the page (design/v4 b3-dialogs 从列表导出): the formats as buttons (Tab
+    /// changes), what goes out, where it is written, that it is redacted; nothing before Enter.
     pub(super) fn export_sheet(&self, s: &Sheet, p: Palette, cx: &mut Context<Self>) -> Div {
+        use super::dialogs::{buttons, card, main_button, modal, word_button};
         let vm = s.vm();
         let t = &self.o.theme;
-        let key = |action: &str| {
-            let k = tscope_service::keymap::label(self.keymap.keys(action).first().map_or("", |k| k.as_str()));
-            div()
-                .flex_none()
-                .px(px(5.))
-                .rounded(px(5.))
-                .border_1()
-                .border_color(p.line2)
-                .font_family(t.mono.clone())
-                .text_size(px(12.))
-                .line_height(px(18.))
-                .text_color(p.muted)
-                .child(k)
-        };
+        let key =
+            |action: &str| tscope_service::keymap::label(self.keymap.keys(action).first().map_or("", |k| k.as_str()));
         let row = |label: &'static str, value: Div| {
             div()
                 .flex()
-                .items_center()
-                .min_h(px(32.))
+                .items_start()
+                .min_h(px(28.))
                 .gap(px(16.))
-                .child(div().w(px(48.)).flex_none().text_color(p.muted).child(label))
+                .child(div().w(px(64.)).flex_none().text_size(px(14.)).text_color(p.muted).child(label))
                 .child(value.flex_1().min_w_0())
         };
-        let formats = div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .children(vm.formats.iter().map(|(name, on)| {
-                // "TSM JSONL" reads as TSM beside the others.
-                let short = name.split_whitespace().next().unwrap_or(name).replace("-Format", "");
-                div()
-                    .px(px(10.))
-                    .h(px(26.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(13.))
-                    .text_size(px(13.))
-                    .when(*on, |d| d.bg(p.ink).text_color(p.bg).font_weight(FontWeight::MEDIUM))
-                    .when(!*on, |d| d.bg(p.sel).text_color(p.muted))
-                    .child(short)
-            }))
-            .child(div().w(px(4.)))
-            .child(key("export.next_format"))
-            .child(div().text_size(px(13.)).text_color(p.faint).child("换"));
+        let formats = div().flex().items_center().gap(px(8.)).children(vm.formats.iter().map(|(name, on)| {
+            // "TSM JSONL" reads as TSM beside the others.
+            let short = name.split_whitespace().next().unwrap_or(name).replace("-Format", "");
+            div()
+                .px(px(14.))
+                .h(px(34.))
+                .flex()
+                .items_center()
+                .rounded(px(6.))
+                .border_1()
+                .text_size(px(14.))
+                .when(*on, |d| d.bg(p.ink).border_color(p.ink).text_color(p.bg).font_weight(FontWeight::MEDIUM))
+                .when(!*on, |d| d.border_color(p.line2).text_color(p.ink))
+                .child(short)
+        }));
         let plan = s.stage == SheetStage::Plan;
         let result = (!vm.result.is_empty()).then(|| {
             div()
@@ -148,74 +131,49 @@ impl AppView {
                 .whitespace_normal()
                 .child(vm.result.clone())
         });
-        let close = if plan { "export.close" } else { "export.done.close" };
-        let mut buttons = div().flex().justify_end().items_center().gap(px(16.)).child(
-            div()
-                .id("export-cancel")
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .cursor_pointer()
-                .text_color(p.muted)
-                .on_click(cx.listener(|this, _, _, cx| this.export_key("escape", cx)))
-                .child(if plan { "取消" } else { "关掉" })
-                .child(key(close)),
-        );
-        if plan {
-            buttons = buttons.child(
-                button("export-go", format!("导出 {}", tscope_service::keymap::label("enter")), true, p)
-                    .on_click(cx.listener(|this, _, _, cx| this.export_key("enter", cx))),
-            );
-        }
-        // "这一条轨迹（big.jsonl）" → 导出这一条轨迹.
-        let what = vm.what.split('（').next().unwrap_or(&vm.what).to_string();
+        let title = match s.stage {
+            SheetStage::Done => "导出好了".to_string(),
+            SheetStage::Writing => "正在导出……".to_string(),
+            SheetStage::Failed => "没导出来".to_string(),
+            _ => "导出".to_string(),
+        };
         let redacted = div()
             .flex()
             .flex_col()
             .gap(px(2.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(gpui_kit::component::Icon::new(gpui_kit::component::IconName::Check).size(px(14.)))
-                    .child("去掉密钥和本机路径"),
-            )
+            .child(div().text_size(px(14.)).child("打开 · 去掉密钥、邮箱和本机路径里的用户名"))
             .when(!vm.changes.is_empty(), |d| {
                 d.child(div().text_size(px(13.)).text_color(p.faint).whitespace_normal().child(vm.changes.clone()))
             });
-        let card = div()
-            .w(px(560.))
-            .px(px(28.))
-            .py(px(24.))
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .rounded(px(12.))
-            .bg(p.bg)
-            .border_1()
-            .border_color(p.line2)
-            .shadow_lg()
-            .child(div().pb(px(6.)).text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child(match s.stage {
-                SheetStage::Done => "导出好了".to_string(),
-                SheetStage::Writing => "正在导出……".to_string(),
-                _ => format!("导出{what}"),
-            }))
-            .child(row("格式", formats))
-            .child(row("大小", div().child(vm.size.clone())))
+        let mut b = buttons();
+        if plan {
+            b = b
+                .child(
+                    main_button("export-go", "导出", &key("export.go"), p)
+                        .on_click(cx.listener(|this, _, _, cx| this.export_key("enter", cx))),
+                )
+                .child(
+                    word_button("export-cancel", "关掉", &key("export.close"), p, t)
+                        .on_click(cx.listener(|this, _, _, cx| this.export_key("escape", cx))),
+                )
+                .child(
+                    word_button("export-format", "换格式", &key("export.next_format"), p, t)
+                        .on_click(cx.listener(|this, _, _, cx| this.export_key("tab", cx))),
+                );
+        } else if s.stage != SheetStage::Writing {
+            b = b.child(
+                main_button("export-cancel", "关掉", &key("export.done.close"), p)
+                    .on_click(cx.listener(|this, _, _, cx| this.export_key("escape", cx))),
+            );
+        }
+        let c = card(760., title, p)
+            .when(plan, |d| d.child(formats))
+            .child(row("导出什么", div().text_size(px(14.)).whitespace_normal().child(vm.what.clone())))
+            .child(row("多大", div().text_size(px(14.)).child(vm.size.clone())))
             .child(row("写到", div().truncate().font_family(t.mono.clone()).text_size(px(13.)).child(vm.to.clone())))
             .child(row("脱敏", redacted))
             .children(result)
-            .child(div().pt(px(8.)).child(buttons));
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(gpui_kit::hsla(0., 0., 0., 0.25))
-            // The page under it takes no clicks while it shows.
-            .occlude()
-            .child(card)
+            .child(b);
+        modal(c)
     }
 }

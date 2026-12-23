@@ -98,6 +98,7 @@ fn run_app(started: std::time::Instant) -> anyhow::Result<()> {
             start_search: std::env::var("TSCOPE_SEARCH").ok(),
             start_dataset: std::env::var("TSCOPE_DATASET").ok(),
             start_open: std::env::var("TSCOPE_OPEN").ok(),
+            start_drop: std::env::var_os("TSCOPE_DROP").map(PathBuf::from),
             start_task: std::env::var("TSCOPE_TASK").ok(),
             report: std::env::var_os("TSCOPE_REPORT").map(|r| (started, PathBuf::from(r))),
             llm: llm_env(),

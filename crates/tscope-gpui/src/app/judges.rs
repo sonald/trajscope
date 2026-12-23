@@ -115,9 +115,6 @@ impl AppView {
 
     pub(super) fn judges_page(&self, p: Palette, window: &Window, cx: &mut Context<Self>) -> Div {
         let vm = self.judges.as_ref().map(JudgePage::vm).unwrap_or_default();
-        if let Some(n) = vm.new.clone() {
-            return self.new_judge(n, vm.failed.clone(), p, cx);
-        }
         let w = window.viewport_size().width.as_f32();
         let left_w = (w * 0.23).clamp(360.0, 460.0);
         let body = div()
@@ -127,6 +124,9 @@ impl AppView {
             .relative()
             .child(self.judge_left(&vm, left_w, p, cx))
             .child(self.judge_right(&vm, w - left_w, p, cx));
+        if let Some(n) = vm.new.clone() {
+            return body.child(self.new_judge(n, vm.failed.clone(), p, cx));
+        }
         match self.judge_send_box(&vm, p, cx) {
             Some(b) => body.child(b),
             None => body,
@@ -618,157 +618,132 @@ impl AppView {
         }
     }
 
-    /// 加一列: the question in its box, then which label means 是 and which 否.
+    /// 加一列 (design/v4 b3-dialogs): 1 / 3 the question in its box; 2 / 3 which label means 是;
+    /// 3 / 3 which means 否 — the labels with their keys and how many carry each.
     fn new_judge(&self, n: NewVm, failed: Option<String>, p: Palette, cx: &mut Context<Self>) -> Div {
-        let mut col = Self::column(720.)
-            .gap(px(20.))
-            .child(div().text_size(px(24.)).font_weight(FontWeight::SEMIBOLD).child(if n.editing {
-                "改问题"
-            } else {
-                "加一列判定"
-            }))
-            .child(
+        use super::dialogs::{buttons, card, main_button, modal, word_button};
+        let t = &self.o.theme;
+        let key =
+            |action: &str| tscope_service::keymap::label(self.keymap.keys(action).first().map_or("", |k| k.as_str()));
+        let mut c = card(if n.step == NewStep::Question { 640. } else { 560. }, n.title.clone(), p);
+        if n.step == NewStep::Question {
+            c = c
+                .child(div().text_size(px(14.)).text_color(p.muted).child(if n.editing {
+                    "问一个是非题，模型对每条轨迹回答是或否"
+                } else {
+                    "问一个是非题，模型对每条轨迹回答是或否，并写出依据的步骤"
+                }))
+                .child(
+                    div()
+                        .h(px(44.))
+                        .px(px(14.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(p.ink)
+                        .child(Input::new(&self.judge_input).appearance(false)),
+                )
+                .child(div().text_size(px(14.)).text_color(p.faint).whitespace_normal().child(if n.editing {
+                    n.note.clone()
+                } else {
+                    "下一步选你标的哪个标注算“是”、哪个算“否”，用来试跑对比".into()
+                }));
+        } else {
+            let rows = div().flex().flex_col().gap(px(2.)).children(n.items.iter().enumerate().map(|(i, c)| {
+                let on = i == n.pick;
                 div()
+                    .id(("judge-code", i))
+                    .h(px(44.))
+                    .px(px(12.))
                     .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("问题"))
-                    .child(if n.step == NewStep::Question {
-                        div().child(Input::new(&self.judge_input)).into_any_element()
-                    } else {
-                        div().child(n.draft.clone()).into_any_element()
-                    })
-                    .child(div().text_size(px(14.)).text_color(p.muted).child("回答是、否或说不清，并写出依据的步骤。"))
-                    .when(!n.note.is_empty(), |d| {
-                        d.child(div().text_size(px(14.)).text_color(p.bad).child(n.note.clone()))
-                    }),
-            );
-        if n.step != NewStep::Question {
-            let head = match (&n.step, &n.yes) {
-                (NewStep::No, Some(y)) => format!("“是”= {y}；哪个标注算“否”"),
-                _ => "人工标了哪个标注，算“是”".into(),
-            };
-            col = col.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(head))
-                    .children(n.codes.iter().enumerate().map(|(i, c)| {
-                        let on = i == n.pick;
-                        div()
-                            .id(("judge-code", i))
-                            .h(px(40.))
-                            .px(px(12.))
-                            .flex()
-                            .items_center()
-                            .rounded(px(8.))
-                            .cursor_pointer()
-                            .when(on, |d| d.bg(p.sel).font_weight(FontWeight::MEDIUM))
-                            .hover(|s| s.bg(p.sel))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(pg) = &mut this.judges
-                                    && let Some(nj) = &mut pg.new
-                                {
-                                    nj.pick = i;
-                                }
-                                this.judge_key("enter", cx);
-                            }))
-                            .child(c.clone())
+                    .items_center()
+                    .gap(px(14.))
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(p.sel).font_weight(FontWeight::MEDIUM))
+                    .when(c.taken, |d| d.text_color(p.faint))
+                    .hover(|s| s.bg(p.sel))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(pg) = &mut this.judges
+                            && let Some(nj) = &mut pg.new
+                        {
+                            nj.pick = i;
+                        }
+                        this.judge_key("enter", cx);
                     }))
-                    .child(
-                        div()
-                            .pt(px(8.))
-                            .text_size(px(14.))
-                            .text_color(p.faint)
-                            .child("试跑用整条轨迹上标了这两个标注的会话，“是”“否”各至少 5 条。"),
-                    ),
-            );
+                    .child(super::kbd(c.key.clone(), p, t))
+                    .child(div().flex_1().child(if c.taken {
+                        format!("{}（已经算“是”）", c.name)
+                    } else {
+                        c.name.clone()
+                    }))
+                    .child(div().text_size(px(13.)).text_color(p.faint).child(c.count.clone()))
+            }));
+            c = c
+                .when_some(n.yes.clone().filter(|_| n.step == NewStep::No), |d, y| {
+                    d.child(div().text_size(px(14.)).text_color(p.muted).child(format!("“是”= {y}")))
+                })
+                .child(rows)
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(p.faint)
+                        .child("至少要有两种标注；“是”和“否”不能是同一个。试跑用标了这两个的轨迹，各至少 5 条。"),
+                );
         }
         if let Some(f) = failed {
-            col = col.child(div().text_color(p.bad).child(f));
+            c = c.child(div().text_size(px(14.)).text_color(p.bad).child(f));
         }
-        col = col.child(div().text_size(px(13.)).text_color(p.faint).child(if n.editing {
-            "Enter 改好了 · Esc 不改"
-        } else if n.step == NewStep::Question {
-            "Enter 下一步 · Esc 不加了"
-        } else {
-            "j/k 选标注 · Enter 选定 · Esc 上一步"
-        }));
-        div().flex_1().min_h_0().flex().justify_center().child(col)
+        let (go, back) = match (n.editing, n.step) {
+            (true, _) => (("改好了", "judges.question.next"), ("不改", "judges.question.back")),
+            (false, NewStep::Question) => (("下一步", "judges.question.next"), ("取消", "judges.question.back")),
+            (false, _) => (("选这个", "judges.pick.pick"), ("上一步", "judges.pick.back")),
+        };
+        let question = n.step == NewStep::Question;
+        c = c.child(
+            buttons()
+                .child(main_button("judge-next", go.0, &key(go.1), p).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        if question {
+                            this.judge_question_done(window, cx);
+                        } else {
+                            this.judge_key("enter", cx);
+                        }
+                    },
+                )))
+                .child(word_button("judge-back", back.0, &key(back.1), p, t).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.judge_key("escape", cx);
+                    },
+                ))),
+        );
+        modal(c)
     }
 
     fn judge_send_box(&self, vm: &JudgeVm, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
+        use super::dialogs::{buttons, card, main_button, modal, send_card_body, word_button};
         if vm.stage != Stage::Confirm {
             return None;
         }
-        let s = vm.send.clone()?;
-        let fact = |k: &'static str, v: String| {
-            div().flex().gap(px(12.)).child(div().flex_none().w(px(72.)).text_color(p.faint).child(k)).child(v)
-        };
-        let button = |id: &'static str, text: &'static str, primary: bool| {
-            div()
-                .id(id)
-                .flex_none()
-                .h(px(40.))
-                .px(px(18.))
-                .flex()
-                .items_center()
-                .rounded(px(8.))
-                .cursor_pointer()
-                .font_weight(FontWeight::MEDIUM)
-                .when(primary, |d| d.bg(p.ink).text_color(p.bg))
-                .when(!primary, |d| d.border_1().border_color(p.line2).hover(|s| s.bg(p.sel)))
-                .child(text)
-        };
-        let card = div()
-            .w(px(600.))
-            .bg(p.bg)
-            .rounded(px(12.))
-            .border_1()
-            .border_color(p.line)
-            .p(px(28.))
-            .flex()
-            .flex_col()
-            .gap(px(20.))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child("发送给模型之前"))
-                    .child(
-                        div()
-                            .text_color(p.muted)
-                            .child("每条轨迹整条发出去，问同一个问题。按发送之前，什么都不会发出去。"),
-                    ),
-            )
-            .child(div().text_size(px(16.)).child(s.what))
-            .child(div().flex().flex_col().gap(px(6.)).child(fact("大小", s.size)).child(fact("发给", s.to)))
-            .when(!s.note.is_empty(), |d| d.child(div().text_size(px(14.)).text_color(p.faint).child(s.note)))
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .items_center()
-                    .gap(px(12.))
-                    .child(button("judge-cancel", "取消", false).on_click(cx.listener(|this, _, _, cx| {
-                        this.judge_key("escape", cx);
-                    })))
-                    .child(button("judge-go", "发送", true).on_click(cx.listener(|this, _, _, cx| {
-                        this.judge_key("enter", cx);
-                    }))),
-            );
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(hsla(0., 0., 0., 0.28))
-                .occlude()
-                .child(card),
-        )
+        let c = vm.send_card.clone()?;
+        let t = &self.o.theme;
+        let key =
+            |action: &str| tscope_service::keymap::label(self.keymap.keys(action).first().map_or("", |k| k.as_str()));
+        Some(modal(
+            card(760., "发给模型之前", p).child(send_card_body(&c, p, t)).child(
+                buttons()
+                    .child(main_button("judge-go", "发送", &key("judges.confirm.send"), p).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.judge_key("enter", cx);
+                        },
+                    )))
+                    .child(word_button("judge-cancel", "返回", &key("judges.confirm.cancel"), p, t).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.judge_key("escape", cx);
+                        }),
+                    )),
+            ),
+        ))
     }
 }

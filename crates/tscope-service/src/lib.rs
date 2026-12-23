@@ -36,6 +36,7 @@ pub mod redact;
 pub mod remote;
 pub mod sample;
 pub mod search;
+pub mod send_card;
 pub mod sessions;
 pub mod settings_page;
 pub mod shell;

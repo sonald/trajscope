@@ -639,6 +639,20 @@ pub struct NewJudge {
     pub yes: Option<String>,
     /// 改问题: the judge whose question this is (only the question is asked).
     pub editing: Option<String>,
+    /// How many trajectories carry each code on the whole trajectory (标过 N 条).
+    pub counts: HashMap<String, usize>,
+}
+
+/// Whole-trajectory labels by code: how many trajectories carry each.
+fn whole_counts(data: &Path) -> HashMap<String, usize> {
+    let mut seen: std::collections::HashSet<(String, u64)> = std::collections::HashSet::new();
+    let mut out: HashMap<String, usize> = HashMap::new();
+    for l in Labels::read(data).and_then(|l| l.list(None)).unwrap_or_default() {
+        if l.seq.is_none() && seen.insert((l.code.clone(), l.traj)) {
+            *out.entry(l.code).or_default() += 1;
+        }
+    }
+    out
 }
 
 /// A short name from a question: up to its first stop, at most 12 characters, not one
@@ -1085,8 +1099,16 @@ impl JudgePage {
     /// 加一列: write the question first.
     pub fn start_new(&mut self) {
         let codes = Labels::read(&self.data).and_then(|l| l.codebook()).unwrap_or_default();
-        self.new =
-            Some(NewJudge { step: NewStep::Question, draft: String::new(), codes, pick: 0, yes: None, editing: None });
+        let counts = whole_counts(&self.data);
+        self.new = Some(NewJudge {
+            step: NewStep::Question,
+            draft: String::new(),
+            codes,
+            pick: 0,
+            yes: None,
+            editing: None,
+            counts,
+        });
         self.stage = Stage::New;
         self.failed = None;
         self.last = None;
@@ -1102,6 +1124,7 @@ impl JudgePage {
             pick: 0,
             yes: None,
             editing: Some(j.name),
+            counts: HashMap::new(),
         });
         self.stage = Stage::New;
         self.failed = None;
@@ -1449,6 +1472,22 @@ impl JudgePage {
                 step: n.step,
                 draft: n.draft.clone(),
                 codes: n.codes.iter().map(|c| format!("{} · {}", c.name, c.code)).collect(),
+                items: n
+                    .codes
+                    .iter()
+                    .map(|c| CodeItem {
+                        key: c.key.clone(),
+                        name: c.name.clone(),
+                        count: format!("标过 {} 条", n.counts.get(&c.code).copied().unwrap_or(0)),
+                        taken: n.step == NewStep::No && n.yes.as_deref() == Some(c.code.as_str()),
+                    })
+                    .collect(),
+                title: match (n.editing.is_some(), n.step) {
+                    (true, _) => "改问题".into(),
+                    (false, NewStep::Question) => "加一列判定 · 1 / 3 问题".into(),
+                    (false, NewStep::Yes) => "加一列判定 · 2 / 3 哪个标注算“是”".into(),
+                    (false, NewStep::No) => "加一列判定 · 3 / 3 哪个标注算“否”".into(),
+                },
                 pick: n.pick,
                 yes: n
                     .yes
@@ -1534,7 +1573,50 @@ impl JudgePage {
                 }
             })
             .collect();
-        if let Some((p, _)) = &self.plan {
+        if let Some((p, targets)) = &self.plan {
+            let scope = self.line().scope.unwrap_or_else(|| "本机会话".into());
+            let first = targets.first().map(|t| {
+                let i = self.info.get(&t.traj).cloned().unwrap_or_else(|| Info {
+                    title: file_name(&t.path),
+                    path: t.path.clone(),
+                    ..Info::default()
+                });
+                let mut lines = vec![format!("问题：{}", crate::send_card::short(&j.question, 40))];
+                lines.push(format!("轨迹：{}", crate::send_card::short(&i.title, 40)));
+                if !i.sub.is_empty() {
+                    lines.push(format!("　　　{}", crate::send_card::short(&i.sub, 40)));
+                }
+                lines.push("　　　每一步的命令和完整输出……".into());
+                lines
+            });
+            vm.send_card = Some(crate::send_card::SendCard {
+                figures: crate::send_card::figures(
+                    (
+                        llm::thousands((p.targets - p.done - p.skipped) as u64),
+                        "条轨迹",
+                        match p.purpose {
+                            Purpose::Trial => "你标过的，试跑".into(),
+                            Purpose::All => format!("{scope} 全部"),
+                        },
+                    ),
+                    p.tokens,
+                    p.cost_max,
+                    &p.host,
+                    &p.model,
+                ),
+                each: "每条发：问题和整条轨迹（命令和完整输出）。第一条是这样：".into(),
+                first: first.unwrap_or_default(),
+                note: [
+                    (p.done > 0).then(|| format!("{} 条已经有回答，不再发", p.done)),
+                    (p.skipped > 0).then(|| format!("{} 条太大或读不了，记为没判定", p.skipped)),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join("；"),
+                remember: None,
+                blocked: String::new(),
+            });
             vm.send = Some(SendVm {
                 what: match p.purpose {
                     Purpose::Trial => format!("在人工标过的 {} 条上试跑", p.targets),
@@ -1894,6 +1976,8 @@ pub struct JudgeVm {
     pub rows: Vec<RowVm>,
     pub stage: Stage,
     pub send: Option<SendVm>,
+    /// The same, as the 发给模型之前 box draws it.
+    pub send_card: Option<crate::send_card::SendCard>,
     pub progress: Option<(usize, usize)>,
     pub last: Option<String>,
     pub failed: Option<String>,
@@ -1907,6 +1991,10 @@ pub struct NewVm {
     pub draft: String,
     /// "失败 · fail".
     pub codes: Vec<String>,
+    /// The same codes for the dialog: key, name, 标过 N 条, and the one 是 took (step 3).
+    pub items: Vec<CodeItem>,
+    /// "加一列判定 · 2 / 3 哪个标注算“是”".
+    pub title: String,
     pub pick: usize,
     /// The label chosen for 是, by its name.
     pub yes: Option<String>,
@@ -1914,6 +2002,15 @@ pub struct NewVm {
     pub editing: bool,
     /// What changing it does.
     pub note: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct CodeItem {
+    pub key: String,
+    pub name: String,
+    pub count: String,
+    /// Already 是: can't be 否 too.
+    pub taken: bool,
 }
 
 impl Default for JudgeVm {
@@ -1939,6 +2036,7 @@ impl Default for JudgeVm {
             rows: Vec::new(),
             stage: Stage::Idle,
             send: None,
+            send_card: None,
             progress: None,
             last: None,
             failed: None,

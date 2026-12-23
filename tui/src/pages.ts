@@ -306,6 +306,7 @@ export function draw(frame: Frame, ui: Ui) {
   if (vm.export) exportBox(frame, body, vm.export, st)
   if (vm.tql_ask) tqlAskBox(frame, body, vm.tql_ask, vm.screen, st)
   if (vm.hub_open) hubOpenBox(frame, body, vm.hub_open, st)
+  if (vm.drop_note) dropNote(frame, body, vm.drop_note, st)
   // 全部快捷键, over any page.
   if (vm.help_card) helpCard(frame, body, vm.help_card, st)
   // The bottom line: what went wrong, else the keys.
@@ -679,6 +680,7 @@ function keyCenter(frame: Frame, r: Rect, c: Json, st: Styles) {
 function judges(frame: Frame, r: Rect, vm: Json, st: Styles) {
   const p = vm.page
   if (p?.new) {
+    judges(frame, r, { ...vm, page: { ...p, new: null, stage: "idle" } }, st)
     newJudge(frame, r, p, st)
     return
   }
@@ -848,128 +850,160 @@ function judges(frame: Frame, r: Rect, vm: Json, st: Styles) {
     right(frame, RX, ry, step, RW, muted)
     ry += 2
   })
-  if (p.stage === "confirm" && p.send) judgeBox(frame, r, p.send, st)
+  if (p.stage === "confirm" && p.send_card) {
+    const k = p.keys ?? {}
+    sendCardBox(frame, r, p.send_card, [[k.send ?? "Enter", "发送"], [k.cancel ?? "Esc", "返回"]], st)
+  }
 }
 
 /** 加一列: the question, then which label means 是 and which 否. */
+/** A dialog's frame in the middle of `area`: where to write in it and where its buttons go. */
+function dialog(frame: Frame, area: Rect, w: number, h: number, st: Styles) {
+  const W = Math.min(area.columns - 6, w)
+  const H = Math.min(area.rows - 2, h)
+  const x = area.x + Math.floor((area.columns - W) / 2)
+  const y0 = area.y + Math.max(1, Math.floor((area.rows - H) / 2))
+  for (let i = 0; i < H; i++) text(frame, x, y0 + i, " ".repeat(W))
+  box(frame, { x, y: y0, columns: W, rows: H }, st)
+  return { X: x + 3, y: y0 + 1, inner: W - 6, end: y0 + H - 2 }
+}
+
+/** 加一列判定 (design/v4 b3-dialogs): 1 / 3 the question; 2 / 3 and 3 / 3 the labels with their
+ *  keys and how many carry each. */
 function newJudge(frame: Frame, r: Rect, p: Json, st: Styles) {
   const n = p.new
-  let y = r.y
-  title(frame, r, y++, n.editing ? `改问题：${p.name}` : "加一列判定", st)
-  y++
-  put(frame, r.x, y++, "问题", r.columns, st.bold)
-  const q = n.step === "question" ? `${n.draft}▏` : n.draft
-  for (const l of wrap(q, r.columns - 2).slice(0, 3)) put(frame, r.x + 2, y++, l, r.columns - 2)
-  put(frame, r.x + 2, y++, "回答是、否或说不清，并写出依据的步骤。", r.columns - 2, st.muted)
-  if (n.note) for (const l of wrap(n.note, r.columns - 2)) put(frame, r.x + 2, y++, l, r.columns - 2, st.bad)
-  y++
-  if (n.step !== "question") {
-    put(frame, r.x, y++, n.step === "yes" ? "人工标了哪个标注，算“是”" : `“是”= ${n.yes}；哪个标注算“否”`, r.columns, st.bold)
-    n.codes.forEach((c: string, i: number) => {
+  const k = p.keys ?? {}
+  const q = n.step === "question"
+  const items: Json[] = n.items ?? []
+  const h = q ? 11 + (n.note && n.editing ? 2 : 0) : items.length + 10 + (n.step === "no" ? 1 : 0)
+  const { X, inner, end, y: top } = dialog(frame, r, q ? 80 : 64, h + (p.failed ? 1 : 0), st)
+  let y = top
+  put(frame, X, y, n.title || (n.editing ? "改问题" : "加一列判定"), inner, st.bold)
+  y += 2
+  if (q) {
+    put(frame, X, y++, "问一个是非题，模型对每条轨迹回答是或否", inner, st.muted)
+    y++
+    for (const l of wrap(`${n.draft}▏`, inner).slice(0, 2)) put(frame, X, y++, l, inner, st.sel)
+    y++
+    const say = n.editing ? n.note : "下一步选你标的哪个标注算“是”、哪个算“否”，用来试跑对比"
+    for (const l of wrap(say, inner).slice(0, 2)) put(frame, X, y++, l, inner, st.muted)
+  } else {
+    if (n.step === "no" && n.yes) put(frame, X, y++, `“是”= ${n.yes}`, inner, st.muted)
+    items.forEach((c: Json, i: number) => {
       const on = i === n.pick
-      put(frame, r.x, y++, `${on ? "›" : " "} ${c}`, r.columns, on ? st.sel : undefined)
+      const style = on ? st.sel : c.taken ? st.muted : undefined
+      put(frame, X, y, `${on ? "›" : " "} ${c.key}  ${c.taken ? `${c.name}（已经算“是”）` : c.name}`, inner - 12, style)
+      right(frame, X, y++, c.count, inner, on ? st.sel : st.muted)
     })
     y++
-    put(frame, r.x, y++, "试跑用整条轨迹上标了这两个标注的会话，“是”“否”各至少 5 条。", r.columns, st.muted)
+    put(frame, X, y++, "至少要有两种标注；“是”和“否”不能是同一个。", inner, st.muted)
   }
-  if (p.failed) put(frame, r.x, y++, p.failed, r.columns, st.bad)
+  if (p.failed) put(frame, X, end - 2, p.failed, inner, st.bad)
+  const go = n.editing ? "改好了" : q ? "下一步" : "选这个"
+  const back = n.editing ? "不改" : q ? "取消" : "上一步"
+  buttons(frame, X, end, inner, [[k.next ?? k.pick ?? "Enter", go], [k.back ?? "Esc", back]], "", st)
 }
 
-function judgeBox(frame: Frame, area: Rect, s: Json, st: Styles) {
-  const w = Math.min(area.columns - 8, 76)
-  const inner = w - 4
-  const body: [string, any][] = []
-  body.push([s.what, undefined])
-  body.push(["", undefined])
-  body.push([`大小  ${s.size}`, undefined])
-  body.push([`发给  ${s.to}`, undefined])
-  if (s.note) for (const l of wrap(s.note, inner)) body.push([l, st.muted])
-  body.push(["", undefined])
-  body.push(["Enter 发送 · Esc 取消", st.bold])
-  const h = Math.min(area.rows - 2, body.length + 4)
-  const x = area.x + Math.floor((area.columns - w) / 2)
-  const y0 = area.y + Math.max(1, Math.floor((area.rows - h) / 2))
-  for (let i = 0; i < h; i++) {
-    const edge = i === 0 ? `┌${"─".repeat(w - 2)}┐` : i === h - 1 ? `└${"─".repeat(w - 2)}┘` : `│${" ".repeat(w - 2)}│`
-    text(frame, x, y0 + i, edge, st.muted)
+/** 发给模型之前 (design/v4 b3-dialogs): how many, how many tokens and how much, where; what each
+ *  request carries and the first as it goes; then the keys. */
+function sendCardBox(frame: Frame, area: Rect, c: Json, keys: [string, string][], st: Styles, remember?: string) {
+  const first: string[] = c.first ?? []
+  const h = 12 + first.length + (c.note ? 1 : 0) + (remember ? 2 : 0)
+  const { X, inner, end, y: top } = dialog(frame, area, 84, h, st)
+  let y = top
+  put(frame, X, y, "发给模型之前", inner, st.bold)
+  y += 2
+  const col = Math.floor(inner / 3)
+  ;(c.figures ?? []).forEach((f: Json, i: number) => {
+    put(frame, X + i * col, y, f.big, col - 2, st.bold)
+    put(frame, X + i * col, y + 1, f.label, col - 2, st.muted)
+    put(frame, X + i * col, y + 2, f.sub, col - 2, st.muted)
+  })
+  y += 4
+  for (const l of wrap(c.each ?? "", inner).slice(0, 2)) put(frame, X, y++, l, inner, st.muted)
+  for (const l of first) put(frame, X + 2, y++, l, inner - 2, st.panel)
+  if (c.note) put(frame, X, y++, c.note, inner, st.muted)
+  if (remember) {
+    y++
+    put(frame, X, y++, `${c.remember ? "[x]" : "[ ]"} ${remember}`, inner, st.muted)
   }
-  put(frame, x + 2, y0 + 1, "发送给模型之前", inner, st.bold)
-  body.slice(0, h - 4).forEach(([l, style], i) => put(frame, x + 2, y0 + 3 + i, l, inner, style))
+  buttons(frame, X, end, inner, keys, "", st)
 }
 
-/** 导出 (05 M6-2): what, how many, which format, where; nothing is written before Enter. */
+/** 导出 (design/v4 b3-dialogs 从列表导出): the formats (Tab changes), what goes out, how big,
+ *  where it is written, that it is redacted; nothing is written before Enter. */
 function exportBox(frame: Frame, area: Rect, s: Json, st: Styles) {
-  // design/v4 B1 导出: what in the title; 格式 (Tab 换), 大小, 写到, 脱敏; the keys on the last line.
-  const w = Math.min(area.columns - 8, 76)
-  const inner = w - 4
-  const what = String(s.what ?? "").split("（")[0]
-  const title = s.stage === "done" ? "导出好了" : s.stage === "writing" ? "正在导出……" : `导出${what}`
-  const fmt = (s.formats as [string, boolean][]).map(([n, on]) => {
-    const short = n.split(/\s+/)[0].replace("-Format", "")
-    return on ? `[${short}]` : ` ${short} `
-  }).join(" ")
-  const body: [string, string, any][] = [
-    ["格式", `${fmt}   ${s.keys?.next ?? "Tab"} 换`, undefined],
-    ["大小", s.size, undefined],
-    ["写到", s.to, undefined],
-    ["脱敏", "✓ 去掉密钥和本机路径", undefined],
-  ]
-  const extra: [string, any][] = []
-  if (s.changes) for (const l of wrap(s.changes, inner - 6)) extra.push([`      ${l}`, st.muted])
-  if (s.result) {
-    extra.push(["", undefined])
-    for (const l of wrap(s.result, inner)) extra.push([l, s.stage === "failed" ? st.bad : undefined])
-  }
-  const h = Math.min(area.rows - 2, body.length + extra.length + 7)
-  const x = area.x + Math.floor((area.columns - w) / 2)
-  const y0 = area.y + Math.max(1, Math.floor((area.rows - h) / 2))
-  box(frame, { x, y: y0, columns: w, rows: h }, st)
-  put(frame, x + 2, y0 + 1, title, inner, st.bold)
-  let y = y0 + 3
-  for (const [k, v, style] of body) {
-    if (y >= y0 + h - 3) break
-    put(frame, x + 2, y, k, 4, st.muted)
-    put(frame, x + 8, y++, v, inner - 6, style)
-  }
-  for (const [l, style] of extra) if (y < y0 + h - 3) put(frame, x + 2, y++, l, inner, style)
+  const k = s.keys ?? {}
   const plan = s.stage === "plan"
-  const keys = plan ? `取消 ${s.keys?.close ?? "Esc"}   导出 ${s.keys?.go ?? "Enter"}` : `关掉 ${s.keys?.close ?? "Esc"}`
-  right(frame, x + 2, y0 + h - 2, keys, inner, st.bold)
+  const title = s.stage === "done" ? "导出好了" : s.stage === "writing" ? "正在导出……" : s.stage === "failed" ? "没导出来" : "导出"
+  const result: string[] = s.result ? wrap(s.result, 70).slice(0, 3) : []
+  const changes: string[] = s.changes ? wrap(s.changes, 60).slice(0, 2) : []
+  const { X, inner, end, y: top } = dialog(frame, area, 84, 13 + changes.length + result.length, st)
+  let y = top
+  put(frame, X, y, title, inner, st.bold)
+  y += 2
+  if (plan) {
+    let c = X
+    for (const [n, on] of s.formats as [string, boolean][]) {
+      const short = n.split(/\s+/)[0].replace("-Format", "")
+      c = put2(frame, c, y, on ? ` ${short} ` : `[${short}]`, on ? st.sel : st.muted) + 2
+    }
+    y += 2
+  }
+  const row = (label: string, value: string, style?: any) => {
+    put(frame, X, y, label, 8, st.muted)
+    put(frame, X + 10, y++, value, inner - 10, style)
+  }
+  row("导出什么", s.what)
+  row("多大", s.size)
+  row("写到", s.to)
+  row("脱敏", "打开 · 去掉密钥、邮箱和本机路径里的用户名")
+  for (const l of changes) put(frame, X + 10, y++, l, inner - 10, st.muted)
+  if (result.length) y++
+  for (const l of result) put(frame, X, y++, l, inner, s.stage === "failed" ? st.bad : undefined)
+  if (plan) buttons(frame, X, end, inner, [[k.go ?? "Enter", "导出"], [k.close ?? "Esc", "关掉"], [k.next ?? "Tab", "换格式"]], "", st)
+  else if (s.stage !== "writing") buttons(frame, X, end, inner, [[k.close ?? "Esc", "关掉"]], "", st)
 }
 
-/** 用一句话问 (M6-6): the sentence, then what goes out, then the wait or what went wrong. */
+/** 用一句话问 (design/v4 b3-dialogs): the sentence; before it goes, 发给模型之前; then the query
+ *  the model wrote, to put in the page's box (Enter), ask again (Tab) or close. */
 function tqlAskBox(frame: Frame, area: Rect, a: Json, screen: string, st: Styles) {
-  const w = Math.min(area.columns - 8, 76)
-  const inner = w - 4
-  const body: [string, any][] = []
+  const k = a.keys ?? {}
+  if (a.stage === "confirm" && a.card) {
+    sendCardBox(frame, area, a.card, [[k.send ?? "Enter", "发送"], [k.back ?? "Esc", "返回"]], st, `这里以后不用再问 ${k.never ?? "Space"}`)
+    return
+  }
+  const W = Math.min(area.columns - 6, 80) - 6
+  const tql: string[] = a.stage === "answered" ? wrap(a.tql ?? "", W - 2) : []
+  const note: string[] = a.stage === "answered" ? wrap(a.answer_note ?? "", W).slice(0, 2) : []
+  // Title, the sentence, the note, the query, the buttons, a blank line between each.
+  const h = a.stage === "answered" ? 9 + note.length + tql.length : a.stage === "failed" ? 10 : 9
+  const { X, inner, end, y: top } = dialog(frame, area, 80, h, st)
+  let y = top
+  put(frame, X, y, "用一句话问", inner, st.bold)
+  y += 2
   if (a.stage === "typing") {
-    for (const l of wrap(`${a.draft}▏`, inner).slice(0, 3)) body.push([l, undefined])
-    body.push(["", undefined])
-    for (const l of wrap("生成的查询会填进页面的查询框，看过、改过再按 Enter 运行。", inner)) body.push([l, st.muted])
+    for (const l of wrap(`${a.draft}▏`, inner).slice(0, 2)) put(frame, X, y++, l, inner, st.sel)
+    y++
+    const say = screen === "review" ? "说要审查哪些轨迹。模型写出查询，放进审查页的查询框，你看过再运行。" : "说要统计哪些会话。模型写出查询，放进统计页的查询框，你看过再运行。"
+    for (const l of wrap(say, inner).slice(0, 2)) put(frame, X, y++, l, inner, st.muted)
+    buttons(frame, X, end, inner, [[k.ask ?? "Enter", "让模型写"], [k.close ?? "Esc", "关掉"]], "", st)
+    return
+  }
+  put(frame, X, y++, a.asked, inner, st.muted)
+  y++
+  if (a.stage === "waiting") {
+    put(frame, X, y, "模型正在写查询……", inner, st.muted)
+    buttons(frame, X, end, inner, [[k.wait_close ?? "Esc", "不等了"]], "", st)
+  } else if (a.stage === "answered") {
+    for (const l of note) put(frame, X, y++, l, inner, st.muted)
+    y++
+    for (const l of tql) put(frame, X + 2, y++, l, inner - 2, st.panel)
+    buttons(frame, X, end, inner, [[k.put ?? "Enter", "放进查询框"], [k.again ?? "Tab", "再问一句"], [k.answered_close ?? "Esc", "关掉"]], "", st)
   } else {
-    for (const l of wrap(`你问：${a.asked}`, inner).slice(0, 3)) body.push([l, undefined])
-    body.push(["", undefined])
-    if (a.stage === "confirm" && a.send) {
-      body.push(["发给模型之前，什么都不会发出去：", st.muted])
-      for (const p of a.send.parts) for (const l of wrap(p, inner - 2)) body.push([`  ${l}`, undefined])
-      body.push([`大小  ${a.send.size}`, undefined])
-      body.push([`发给  ${a.send.to}`, undefined])
-      body.push([`${a.never_again ? "[x]" : "[ ]"} 以后不用再问`, st.muted])
-    } else if (a.stage === "waiting") body.push(["正在生成查询……", st.muted])
-    else if (a.failed) for (const l of wrap(a.failed, inner).slice(0, 4)) body.push([l, st.bad])
+    for (const l of wrap(a.failed ?? "", inner).slice(0, 3)) put(frame, X, y++, l, inner, st.bad)
+    buttons(frame, X, end, inner, [[k.retry ?? "Enter", "改一改再问"], [k.failed_close ?? "Esc", "关掉"]], "", st)
   }
-  body.push(["", undefined])
-  body.push([a.help, st.bold])
-  const h = Math.min(area.rows - 2, body.length + 4)
-  const x = area.x + Math.floor((area.columns - w) / 2)
-  const y0 = area.y + Math.max(1, Math.floor((area.rows - h) / 2))
-  for (let i = 0; i < h; i++) {
-    const edge = i === 0 ? `┌${"─".repeat(w - 2)}┐` : i === h - 1 ? `└${"─".repeat(w - 2)}┘` : `│${" ".repeat(w - 2)}│`
-    text(frame, x, y0 + i, edge, st.muted)
-  }
-  const head = a.stage === "confirm" ? "发送给模型之前" : screen === "review" ? "用一句话说要审查哪些轨迹" : "用一句话说要统计哪些会话"
-  put(frame, x + 2, y0 + 1, head, inner, st.bold)
-  body.slice(0, h - 4).forEach(([l, style], i) => put(frame, x + 2, y0 + 3 + i, l, inner, style))
 }
 
 /** 打开 HuggingFace 数据集 (06 M6-8): the name; what the first rows are recognised as and
@@ -3478,6 +3512,21 @@ function helpCard(frame: Frame, area: Rect, h: Json, st: Styles) {
 }
 
 /** A box drawn over what is under it: a line round it, blank inside. */
+/** 拖进来的东西 (design/v4 b3-dialogs): what kind, which file and what it is, what happens now;
+ *  one line at the foot of the page until the next key. */
+function dropNote(frame: Frame, area: Rect, n: Json, st: Styles) {
+  const w = Math.min(area.columns - 6, 100)
+  const x = area.x + Math.floor((area.columns - w) / 2)
+  const y = area.y + area.rows - 4
+  for (let i = 0; i < 3; i++) text(frame, x, y + i, " ".repeat(w))
+  box(frame, { x, y, columns: w, rows: 3 }, st)
+  const status = n.status ?? ""
+  const sw = widthOf(status)
+  put(frame, x + 3, y + 1, n.kind, 10, st.bold)
+  put(frame, x + 15, y + 1, `${n.name} · ${n.about}`, w - 21 - sw, st.muted)
+  if (status) right(frame, x + 3, y + 1, status, w - 6, n.kind === "打不开" ? st.bad : st.base)
+}
+
 function box(frame: Frame, b: Rect, st: Styles) {
   for (let i = 0; i < b.rows; i++) {
     const edge = i === 0 ? `┌${"─".repeat(b.columns - 2)}┐` : i === b.rows - 1 ? `└${"─".repeat(b.columns - 2)}┘` : `│${" ".repeat(b.columns - 2)}│`

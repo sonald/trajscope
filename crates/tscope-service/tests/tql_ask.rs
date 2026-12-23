@@ -113,7 +113,28 @@ fn a_sentence_becomes_a_query_in_the_stats_box() {
     assert!(stub.sent.lock().unwrap().is_empty());
     sh.key("enter");
     sh.settle();
-    // In the box, being edited, not run: the page still shows what it showed.
+    // The answer shows first; nothing is in the page's box yet.
+    let vm = sh.vm();
+    assert_eq!(vm["tql_ask"]["stage"], "answered", "{vm}");
+    assert_eq!(vm["tql_ask"]["tql"], "| where cost > 1 and harness == \"claude_code\"");
+    assert!(vm["tql_ask"]["answer_note"].as_str().unwrap().contains("放进统计页的查询框"), "{vm}");
+    assert_eq!(vm["page"]["query"], before["query"]);
+    // Tab asks again from the same sentence; Enter there sends again (no confirm: not ticked).
+    sh.key("tab");
+    let vm = sh.vm()["tql_ask"].clone();
+    assert_eq!(vm["stage"], "typing");
+    assert_eq!(vm["draft"], "这周花费超过一美元的 Claude Code 会话");
+    assert!(vm["tql"].as_str().unwrap_or("").is_empty(), "{vm}");
+    sh.key("escape");
+    assert!(sh.vm()["tql_ask"].is_null());
+    sh.key("a");
+    sh.type_text("这周花费超过一美元的 Claude Code 会话");
+    sh.key("enter");
+    sh.key("enter");
+    sh.settle();
+    assert_eq!(sh.vm()["tql_ask"]["stage"], "answered");
+    // Enter puts it in the box, being edited, not run: the page still shows what it showed.
+    sh.key("enter");
     let vm = sh.vm();
     assert!(vm["tql_ask"].is_null(), "{vm}");
     assert_eq!(vm["editing"], true);
@@ -129,9 +150,9 @@ fn a_sentence_becomes_a_query_in_the_stats_box() {
     assert_eq!(vm["page"]["query"], "| where cost > 1 and harness == \"claude_code\" and cost > 10");
     assert_eq!(vm["page"]["figures"][2]["big"], "0");
 
-    // One request; nothing from the session in it.
+    // Two requests (asked again after Tab); nothing from the session in it.
     let sent = stub.sent.lock().unwrap();
-    assert_eq!(sent.len(), 1);
+    assert_eq!(sent.len(), 2, "asked twice: once more after Tab");
     let body = sent[0].to_string();
     assert!(body.contains("这周花费超过一美元的 Claude Code 会话"));
     assert!(body.contains("trajectories") && body.contains("n_tool_calls"));
@@ -156,6 +177,9 @@ fn the_review_queue_and_what_goes_wrong() {
     assert_eq!(sh.vm()["tql_ask"]["never_again"], true);
     sh.key("enter");
     sh.settle();
+    assert_eq!(sh.vm()["tql_ask"]["stage"], "answered");
+    assert!(sh.vm()["tql_ask"]["answer_note"].as_str().unwrap().contains("审查页"));
+    sh.key("enter");
     let vm = sh.vm();
     assert_eq!(vm["page"]["query"], "| where n_tool_errors > 0 | sort -started_at, path | select traj_id, path, title");
     assert_eq!(vm["editing"], true);
@@ -171,6 +195,8 @@ fn the_review_queue_and_what_goes_wrong() {
     sh.key("enter");
     assert_eq!(sh.vm()["tql_ask"]["stage"], "waiting", "no confirm box the second time");
     sh.settle();
+    assert!(sh.vm()["tql_ask"]["answer_note"].as_str().unwrap().contains("还不能运行"), "{}", sh.vm());
+    sh.key("enter");
     let vm = sh.vm();
     assert_eq!(vm["page"]["query"], "| where nosuch > 1");
     assert!(vm["notice"].as_str().unwrap().contains("没有 nosuch 这一列"), "{vm}");

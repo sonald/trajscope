@@ -3,11 +3,10 @@
 //! back is put into the page's query box, focused, not run. Enter there runs it.
 
 use gpui_kit::component::input::Input;
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use tscope_service::tql_ask::{Generated, KeyOut, Stage, Target, TqlAsk};
 
-use super::{AppView, Screen, button};
+use super::{AppView, Screen};
 use crate::theme::Palette;
 
 impl AppView {
@@ -39,10 +38,16 @@ impl AppView {
 
     /// A key while the box shows: it has them all.
     pub(super) fn tql_ask_key(&mut self, k: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(a) = &mut self.tql_ask
-            && a.key(k) == KeyOut::Close
-        {
-            self.tql_ask = None;
+        if let Some(a) = &mut self.tql_ask {
+            let target = a.target;
+            match a.key(k) {
+                KeyOut::Close => self.tql_ask = None,
+                KeyOut::Put(g) => {
+                    self.tql_ask = None;
+                    self.tql_fill(target, g, window, cx);
+                }
+                _ => {}
+            }
         }
         self.pump_tql(window, cx);
         self.tql_focus(window, cx);
@@ -88,11 +93,7 @@ impl AppView {
             let _ = this.update_in(cx, |v, window, cx| {
                 v.tql_running = false;
                 let Some(a) = &mut v.tql_ask else { return };
-                if let Some(g) = a.work_done(d) {
-                    let target = a.target;
-                    v.tql_ask = None;
-                    v.tql_fill(target, g, window, cx);
-                }
+                a.work_done(d);
                 v.tql_focus(window, cx);
                 cx.notify();
             });
@@ -130,22 +131,29 @@ impl AppView {
         self.tql_running
     }
 
-    /// Beside 运行 in the query row, when offered.
-    /// The box over the page.
+    /// The box over the page (design/v4 b3-dialogs 用一句话问): the sentence; before it goes, 发给
+    /// 模型之前; then the query the model wrote, to put in the page's box (not run).
     pub(super) fn tql_ask_box(&self, a: &TqlAsk, p: Palette, cx: &mut Context<Self>) -> Div {
+        use super::dialogs::{buttons, card, main_button, modal, remember_box, send_card_body, word_button};
         let vm = a.vm();
-        let fact = |k: &'static str, v: String| {
-            div().flex().gap(px(12.)).child(div().flex_none().w(px(72.)).text_color(p.faint).child(k)).child(v)
-        };
-        let title = match a.target {
-            Target::Stats => "用一句话说要统计哪些会话",
-            Target::Review => "用一句话说要审查哪些轨迹",
+        let t = &self.o.theme;
+        let key =
+            |action: &str| tscope_service::keymap::label(self.keymap.keys(action).first().map_or("", |k| k.as_str()));
+        let asked = |text: String| {
+            div()
+                .h(px(44.))
+                .px(px(14.))
+                .flex()
+                .items_center()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(p.line2)
+                .text_color(p.muted)
+                .truncate()
+                .child(text)
         };
         let body = match vm.stage {
-            Stage::Typing => div()
-                .flex()
-                .flex_col()
-                .gap(px(10.))
+            Stage::Typing => card(760., "用一句话问", p)
                 .child(
                     div()
                         .h(px(44.))
@@ -154,83 +162,105 @@ impl AppView {
                         .items_center()
                         .rounded(px(10.))
                         .border_1()
-                        .border_color(p.line2)
+                        .border_color(p.ink)
                         .child(Input::new(&self.tql_input).appearance(false)),
                 )
+                .child(div().text_size(px(14.)).text_color(p.faint).child(match a.target {
+                    Target::Stats => "说要统计哪些会话。模型写出查询，放进统计页的查询框，你看过再运行。",
+                    Target::Review => "说要审查哪些轨迹。模型写出查询，放进审查页的查询框，你看过再运行。",
+                }))
                 .child(
-                    div()
-                        .text_size(px(14.))
-                        .text_color(p.faint)
-                        .child("生成的查询会填进页面的查询框，看过、改过再按 Enter 运行。"),
+                    buttons()
+                        .child(
+                            main_button("tql-go", "让模型写", &key("tql.ask"), p)
+                                .on_click(cx.listener(|this, _, window, cx| this.tql_sentence_done(window, cx))),
+                        )
+                        .child(
+                            word_button("tql-close", "关掉", &key("tql.close"), p, t)
+                                .on_click(cx.listener(|this, _, window, cx| this.tql_ask_key("escape", window, cx))),
+                        ),
                 ),
             Stage::Confirm => {
-                let s = vm.send.clone().unwrap_or_else(|| tscope_service::ask::SendVm {
-                    summary: String::new(),
-                    size: String::new(),
-                    to: String::new(),
-                    parts: Vec::new(),
-                    ok: true,
-                });
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(14.))
-                    .child(div().text_color(p.muted).child("按发送之前，什么都不会发出去。"))
-                    .child(div().flex().flex_col().gap(px(4.)).children(s.parts.iter().map(|x| div().child(x.clone()))))
-                    .child(div().flex().flex_col().gap(px(6.)).child(fact("大小", s.size)).child(fact("发给", s.to)))
+                let c = vm.card.clone().unwrap_or_default();
+                card(760., "发给模型之前", p)
+                    .child(send_card_body(&c, p, t))
                     .child(
-                        div()
-                            .id("tql-never")
-                            .cursor_pointer()
-                            .text_color(p.muted)
-                            .child(if vm.never_again { "☑ 以后不用再问" } else { "☐ 以后不用再问" })
-                            .on_click(cx.listener(|this, _, window, cx| this.tql_ask_key("x", window, cx))),
+                        remember_box(
+                            "tql-never",
+                            vm.never_again,
+                            "这里以后不用再问",
+                            &key("tql.confirm.never_again"),
+                            p,
+                            t,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| this.tql_ask_key("x", window, cx))),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(px(12.))
+                        buttons()
                             .child(
-                                button("tql-back", "返回", false, p).on_click(
-                                    cx.listener(|this, _, window, cx| this.tql_ask_key("escape", window, cx)),
-                                ),
+                                main_button("tql-send", "发送", &key("tql.confirm.send"), p)
+                                    .on_click(cx.listener(|this, _, window, cx| this.tql_ask_key("enter", window, cx))),
                             )
                             .child(
-                                button("tql-send", "发送", true, p)
-                                    .on_click(cx.listener(|this, _, window, cx| this.tql_ask_key("enter", window, cx))),
+                                word_button("tql-back", "返回", &key("tql.confirm.back"), p, t).on_click(
+                                    cx.listener(|this, _, window, cx| this.tql_ask_key("escape", window, cx)),
+                                ),
                             ),
                     )
             }
-            Stage::Waiting => div().text_color(p.muted).child(format!("正在生成查询：{}", vm.asked)),
-            Stage::Failed => div()
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .child(div().text_color(p.bad).whitespace_normal().child(vm.failed.clone().unwrap_or_default())),
+            Stage::Waiting => card(760., "用一句话问", p)
+                .child(asked(vm.asked.clone()))
+                .child(div().text_color(p.muted).child("模型正在写查询……"))
+                .child(
+                    buttons().child(
+                        word_button("tql-close", "不等了", &key("tql.waiting.close"), p, t)
+                            .on_click(cx.listener(|this, _, window, cx| this.tql_ask_key("escape", window, cx))),
+                    ),
+                ),
+            Stage::Answered => card(760., "用一句话问", p)
+                .child(asked(vm.asked.clone()))
+                .child(div().text_size(px(14.)).text_color(p.muted).whitespace_normal().child(vm.answer_note.clone()))
+                .child(
+                    div()
+                        .px(px(14.))
+                        .py(px(12.))
+                        .rounded(px(8.))
+                        .bg(p.code)
+                        .font_family(t.mono.clone())
+                        .text_size(px(14.))
+                        .whitespace_normal()
+                        .child(vm.tql.clone()),
+                )
+                .child(
+                    buttons()
+                        .child(
+                            main_button("tql-put", "放进查询框", &key("tql.answered.put"), p)
+                                .on_click(cx.listener(|this, _, window, cx| this.tql_ask_key("enter", window, cx))),
+                        )
+                        .child(
+                            word_button("tql-again", "再问一句", &key("tql.answered.again"), p, t)
+                                .on_click(cx.listener(|this, _, window, cx| this.tql_ask_key("tab", window, cx))),
+                        )
+                        .child(
+                            word_button("tql-close", "关掉", &key("tql.answered.close"), p, t)
+                                .on_click(cx.listener(|this, _, window, cx| this.tql_ask_key("escape", window, cx))),
+                        ),
+                ),
+            Stage::Failed => card(760., "用一句话问", p)
+                .child(asked(vm.asked.clone()))
+                .child(div().text_color(p.bad).whitespace_normal().child(vm.failed.clone().unwrap_or_default()))
+                .child(
+                    buttons()
+                        .child(
+                            main_button("tql-again", "改一改再问", &key("tql.failed.again"), p)
+                                .on_click(cx.listener(|this, _, window, cx| this.tql_ask_key("enter", window, cx))),
+                        )
+                        .child(
+                            word_button("tql-close", "关掉", &key("tql.failed.close"), p, t)
+                                .on_click(cx.listener(|this, _, window, cx| this.tql_ask_key("escape", window, cx))),
+                        ),
+                ),
         };
-        let card = div()
-            .w(px(600.))
-            .bg(p.bg)
-            .rounded(px(12.))
-            .border_1()
-            .border_color(p.line)
-            .p(px(28.))
-            .flex()
-            .flex_col()
-            .gap(px(18.))
-            .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(title))
-            .when(vm.stage != Stage::Typing, |d| d.child(div().child(format!("你问：{}", vm.asked))))
-            .child(body)
-            .child(div().text_size(px(13.5)).text_color(p.faint).child(vm.help));
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(hsla(0., 0., 0., 0.28))
-            .occlude()
-            .child(card)
+        modal(body)
     }
 }

@@ -27,6 +27,7 @@ fn opts(root: &Path) -> AppOpts {
         start_search: None,
         start_dataset: None,
         start_open: None,
+        start_drop: None,
         start_task: None,
         report: None,
         llm: None,
@@ -74,6 +75,10 @@ fn what_is_dropped_on_the_window_opens_by_what_it_is(cx: &mut TestAppContext) {
     // A session: the reader. Back home.
     drop_on(cx, &repo().join("fixtures/claude_code/basic.jsonl"));
     assert_eq!(app.read_with(cx, |v, _| v.screen), Screen::Reader);
+    // What it was taken for, at the foot for a few seconds.
+    let n = app.read_with(cx, |v, _| v.drop_note.clone()).unwrap();
+    assert_eq!((n.kind.as_str(), n.name.as_str(), n.status.as_str()), ("一个会话", "basic.jsonl", "已经打开"));
+    assert!(n.about.starts_with("认出来是"), "{}", n.about);
     // Dropped on the reader, after a key: the app takes it (sniffed), not the reader alone.
     fs::write(d.join("other.jsonl"), "{\"event\":\"x\"}\n").unwrap();
     cx.simulate_keystrokes("j");
@@ -104,6 +109,7 @@ fn what_is_dropped_on_the_window_opens_by_what_it_is(cx: &mut TestAppContext) {
     let before = app.read_with(cx, |v, _| v.screen);
     drop_on(cx, &d.join("pic.png"));
     assert_eq!(app.read_with(cx, |v, _| v.screen), before);
+    assert_eq!(app.read_with(cx, |v, _| v.drop_note.as_ref().map(|n| n.kind.clone())).as_deref(), Some("打不开"));
     assert!(app.read_with(cx, |v, _| v.notice.clone()).is_some_and(|n| n.contains("打不开")));
 
     // Rows of a dataset: imported under the file's name, indexed, its task table.

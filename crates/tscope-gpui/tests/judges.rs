@@ -100,6 +100,7 @@ fn the_judges_page(cx: &mut TestAppContext) {
         start_search: None,
         start_dataset: None,
         start_open: None,
+        start_drop: None,
         start_task: None,
         report: None,
         llm: Some(LlmEnv { config, keys, http: stub.clone() }),

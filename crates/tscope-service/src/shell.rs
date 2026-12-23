@@ -165,6 +165,8 @@ pub struct Shell {
     set_rx: std::sync::mpsc::Receiver<Result<String, String>>,
     /// What was dropped (06 M6-10) and is being imported or indexed: its job.
     dropped: Option<u64>,
+    /// What the last drop was taken for, shown until the next key (b3-dialogs 拖进来的东西).
+    drop_note: Option<crate::sniff::DropNote>,
     hub_tx: std::sync::mpsc::Sender<crate::hub_open::HubDone>,
     hub_rx: std::sync::mpsc::Receiver<crate::hub_open::HubDone>,
     running: usize,
@@ -281,6 +283,7 @@ impl Shell {
             hub_tx,
             hub_rx,
             dropped: None,
+            drop_note: None,
             running: 0,
             keymap: crate::keymap::Keymap::builtin(),
         };
@@ -1226,6 +1229,7 @@ impl Shell {
     /// A key by name (`j`, `enter`, `backspace`, `escape`, `down`…). False when nothing used it.
     pub fn key(&mut self, k: &str) -> bool {
         self.reload_keys();
+        self.drop_note = None;
         // Waiting for a new key in 设置 › 快捷键: the key as pressed.
         if self.screen == Screen::Settings && !self.help && self.key_center.as_ref().is_some_and(|c| c.raw()) {
             let used = self.center_key(&crate::keymap::normalize(k));
@@ -1430,6 +1434,7 @@ impl Shell {
         }
         let config = self.config();
         let kind = crate::sniff::sniff(path, config.as_deref());
+        self.drop_note = Some(crate::sniff::drop_note(path, &kind));
         let work = match &kind {
             Kind::Session(_) => {
                 self.open(path);
@@ -1503,12 +1508,20 @@ impl Shell {
                 self.enter_datasets();
                 self.show_tasks(&d.name);
                 self.notice = Some(format!("{} 导入好了", d.name));
+                if let Some(n) = &mut self.drop_note {
+                    n.status = "导入好了".into();
+                }
             }
             Done::Added(Ok(_)) => {
                 self.enter_home();
                 self.notice = note;
             }
-            Done::Got(Err(e)) => self.notice = Some(format!("导入不了 {}：{e:#}", d.name)),
+            Done::Got(Err(e)) => {
+                self.notice = Some(format!("导入不了 {}：{e:#}", d.name));
+                if let Some(n) = &mut self.drop_note {
+                    n.status = "导入不了".into();
+                }
+            }
             _ => self.notice = note,
         }
     }
@@ -1557,11 +1570,15 @@ impl Shell {
         true
     }
 
-    /// A query came back: into the page's box, being edited, not run.
+    /// A query came back: shown in the box until Enter puts it in the page's.
     fn tql_done(&mut self, d: crate::tql_ask::TqlDone) {
-        let Some(a) = &mut self.tql_ask else { return };
-        let Some(g) = a.work_done(d) else { return };
-        let target = a.target;
+        if let Some(a) = &mut self.tql_ask {
+            a.work_done(d);
+        }
+    }
+
+    /// Enter on what came back: into the page's box, being edited, not run.
+    fn tql_put(&mut self, target: crate::tql_ask::Target, g: crate::tql_ask::Generated) {
         self.tql_ask = None;
         match target {
             crate::tql_ask::Target::Stats => self.stats_query = g.tql,
@@ -1620,6 +1637,7 @@ impl Shell {
                 Stage::Typing => "tql",
                 Stage::Confirm => "tql.confirm",
                 Stage::Waiting => "tql.waiting",
+                Stage::Answered => "tql.answered",
                 Stage::Failed => "tql.failed",
             }];
         }
@@ -1680,8 +1698,10 @@ impl Shell {
             return true;
         }
         if let Some(a) = &mut self.tql_ask {
+            let target = a.target;
             match a.key(k) {
                 crate::tql_ask::KeyOut::Close => self.tql_ask = None,
+                crate::tql_ask::KeyOut::Put(g) => self.tql_put(target, g),
                 crate::tql_ask::KeyOut::Unused => return false,
                 crate::tql_ask::KeyOut::Used => {}
             }
@@ -2290,7 +2310,7 @@ impl Shell {
                 "groups": self.keymap.help(&scopes).into_iter().map(|(name, rows)| json!({"name": name, "rows": rows})).collect::<Vec<_>>(),
             })
         });
-        json!({"screen": self.screen, "cursor": self.cursor, "keyed": self.keyed, "help_card": help_card, "notice": self.notice, "editing": self.editing, "busy": self.busy(), "page": page,
+        json!({"screen": self.screen, "cursor": self.cursor, "keyed": self.keyed, "help_card": help_card, "notice": self.notice, "drop_note": self.drop_note, "editing": self.editing, "busy": self.busy(), "page": page,
             "export": self.export.as_ref().map(|s| {
                 let mut v = json!(s.vm());
                 let k = &self.keymap;
@@ -2300,7 +2320,19 @@ impl Shell {
                     "close": k.hint(if done { "export.done.close" } else { "export.close" }),
                 });
                 v
-            }), "ask_tql": ask_tql, "tql_ask": self.tql_ask.as_ref().map(|a| a.vm()),
+            }), "ask_tql": ask_tql, "tql_ask": self.tql_ask.as_ref().map(|a| {
+                let mut v = json!(a.vm());
+                let k = &self.keymap;
+                v["keys"] = json!({
+                    "ask": k.hint("tql.ask"), "close": k.hint("tql.close"),
+                    "send": k.hint("tql.confirm.send"), "back": k.hint("tql.confirm.back"),
+                    "never": k.hint("tql.confirm.never_again"), "wait_close": k.hint("tql.waiting.close"),
+                    "put": k.hint("tql.answered.put"), "again": k.hint("tql.answered.again"),
+                    "answered_close": k.hint("tql.answered.close"), "retry": k.hint("tql.failed.again"),
+                    "failed_close": k.hint("tql.failed.close"),
+                });
+                v
+            }),
             "hub_open": self.hub_open.as_ref().map(|h| h.vm(&self.keymap)), "theme": self.theme_vm(), "nav": self.nav_vm()})
     }
 

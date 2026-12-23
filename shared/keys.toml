@@ -357,6 +357,13 @@ name = "用一句话问：等回答"
 [scope."tql.waiting".actions]
 close = { keys = ["escape"], name = "关掉" }
 
+[scope."tql.answered"]
+name = "用一句话问：模型写好了"
+[scope."tql.answered".actions]
+put = { keys = ["enter"], name = "放进查询框" }
+again = { keys = ["tab"], name = "再问一句" }
+close = { keys = ["escape"], name = "关掉" }
+
 [scope."tql.failed"]
 name = "用一句话问：没问成"
 [scope."tql.failed".actions]

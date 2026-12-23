@@ -70,7 +70,10 @@ impl AppView {
             let r = work.await;
             let _ = this.update(cx, |v, cx| {
                 match r {
-                    Ok(c) => v.ds_cards = c,
+                    Ok(c) => {
+                        v.ds_cards = c;
+                        v.clear_ds_notice();
+                    }
                     Err(e) => v.notice = Some(format!("读不了数据集：{e:#}")),
                 }
                 v.ds_cards_work = None;
@@ -101,7 +104,8 @@ impl AppView {
                 match r {
                     // Only the one still chosen.
                     Ok(page) if v.ds_list.get(v.cursor).is_some_and(|l| l.name == page.card.name) => {
-                        v.ds_page = Some(page)
+                        v.ds_page = Some(page);
+                        v.clear_ds_notice();
                     }
                     Ok(_) => {}
                     Err(e) => v.notice = Some(format!("读不了这个数据集：{e:#}")),
@@ -110,6 +114,14 @@ impl AppView {
                 cx.notify();
             });
         }));
+    }
+
+    /// A read that failed while the index rewrote its files: gone once a read works again.
+    fn clear_ds_notice(&mut self) {
+        if self.notice.as_deref().is_some_and(|n| n.starts_with("读不了数据集") || n.starts_with("读不了这个数据集"))
+        {
+            self.notice = None;
+        }
     }
 
     pub(super) fn select_dataset(&mut self, i: usize, cx: &mut Context<Self>) {

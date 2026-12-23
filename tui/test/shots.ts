@@ -53,6 +53,7 @@ draw()
 for (const k of keys.split(" ").filter(Boolean)) {
   // T:words types them, _ for a space; Q:text keeps its _ and takes @ for a space (a query).
   // N:key presses it without waiting for the core (a download that is meant to hang), W:ms waits.
+  // P:path pastes it (a dropped file).
   if (k.startsWith("W:")) {
     await new Promise((r) => setTimeout(r, Number(k.slice(2))))
     draw()
@@ -61,6 +62,8 @@ for (const k of keys.split(" ").filter(Boolean)) {
   if (k.startsWith("T:")) t.type(k.slice(2).replace(/_/g, " "))
   else if (k.startsWith("Q:")) t.type(k.slice(2).replace(/@/g, " "))
   else if (k.startsWith("N:")) t.press(k.slice(2))
+  // P:path arrives pasted, as a file dropped on the terminal does.
+  else if (k.startsWith("P:")) t.input(`\x1b[200~${k.slice(2)}\x1b[201~`)
   else t.press(k)
   if (!k.startsWith("N:")) await made.idle()
   draw()

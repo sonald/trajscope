@@ -167,6 +167,7 @@ fn the_settings_page(cx: &mut TestAppContext) {
         start_search: None,
         start_dataset: None,
         start_open: None,
+        start_drop: None,
         start_task: None,
         report: None,
         llm: Some(LlmEnv { config: config.clone(), keys: keys.clone(), http: stub.clone() }),

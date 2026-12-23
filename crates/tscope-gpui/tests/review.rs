@@ -40,6 +40,7 @@ fn the_review_queue(cx: &mut TestAppContext) {
         start_search: None,
         start_dataset: None,
         start_open: None,
+        start_drop: None,
         start_task: None,
         report: None,
         llm: None,

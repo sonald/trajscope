@@ -523,6 +523,7 @@ fn the_desktop_app_and_the_core_agree(cx: &mut TestAppContext) {
             start_search: None,
             start_dataset: None,
             start_open: None,
+            start_drop: None,
             start_task: None,
             report: None,
             llm: Some(llm.clone()),

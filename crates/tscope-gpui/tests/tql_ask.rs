@@ -94,6 +94,7 @@ fn open(
         start_search: None,
         start_dataset: None,
         start_open: None,
+        start_drop: None,
         start_task: None,
         report: None,
         llm: Some(LlmEnv { config, keys, http: stub.clone() }),
@@ -153,9 +154,23 @@ fn a_sentence_becomes_a_query_in_the_stats_box(cx: &mut TestAppContext) {
     assert_eq!(stage(&app, cx), Some(Stage::Typing));
     cx.simulate_keystrokes("enter enter");
     wait(&app, cx);
+    // The answer shows first; Tab asks again from the same sentence.
+    assert_eq!(stage(&app, cx), Some(Stage::Answered));
+    let vm = app.read_with(cx, |v, _| v.tql_ask.as_ref().unwrap().vm());
+    assert_eq!(vm.tql, "| where cost > 1");
+    assert!(vm.answer_note.contains("放进统计页的查询框"), "{}", vm.answer_note);
+    cx.simulate_keystrokes("tab");
+    assert_eq!(stage(&app, cx), Some(Stage::Typing));
+    let draft = app.update_in(cx, |v, _, cx| v.tql_input().read(cx).value().to_string());
+    assert_eq!(draft, "花费超过一美元的会话 h");
+    cx.simulate_keystrokes("enter enter");
+    wait(&app, cx);
+    assert_eq!(stage(&app, cx), Some(Stage::Answered));
+    // Enter puts it in the page's box.
+    cx.simulate_keystrokes("enter");
     assert_eq!(stage(&app, cx), None);
     let sent = stub.sent.lock().unwrap().clone();
-    assert_eq!(sent.len(), 1);
+    assert_eq!(sent.len(), 2);
     assert!(sent[0].contains("花费超过一美元的会话 h"));
     assert!(!sent[0].contains("SECRET_PROMPT"), "no session content goes out");
 
@@ -204,6 +219,8 @@ fn the_review_queue_and_what_goes_wrong(cx: &mut TestAppContext) {
     *stub.reply.lock().unwrap() = "| where n_tool_errors > 0 | select path, title".into();
     cx.simulate_keystrokes("enter enter");
     wait(&app, cx);
+    assert_eq!(stage(&app, cx), Some(Stage::Answered));
+    cx.simulate_keystrokes("enter");
     assert_eq!(stage(&app, cx), None);
     let (q, notice) =
         app.update_in(cx, |v, _, cx| (v.review_query_input().read(cx).value().to_string(), v.notice.clone()));

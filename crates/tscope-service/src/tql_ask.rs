@@ -39,6 +39,8 @@ pub enum Stage {
     Typing,
     Confirm,
     Waiting,
+    /// The query came back: shown, to put in the page's box (Enter) or ask again (Tab).
+    Answered,
     Failed,
 }
 
@@ -51,18 +53,22 @@ pub struct TqlAsk {
     pub stage: Stage,
     pub never_again: bool,
     pub failed: Option<String>,
+    /// What came back, while it is shown.
+    pub generated: Option<Generated>,
     work: Option<TqlWork>,
     awaited: Option<u64>,
     ctx: LlmCtx,
 }
 
 /// What a key did.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum KeyOut {
     Used,
     /// Not a key of the box (typing: a character to add with [`TqlAsk::text`]).
     Unused,
     Close,
+    /// Put this query in the page's box (not run) and close.
+    Put(Generated),
 }
 
 /// A query came back: put it in the box. `problem` says why it would not run, when it would not.
@@ -83,6 +89,7 @@ impl TqlAsk {
             stage: Stage::Typing,
             never_again: false,
             failed: None,
+            generated: None,
             work: None,
             awaited: None,
             ctx,
@@ -130,6 +137,18 @@ impl TqlAsk {
             (Stage::Confirm, "space" | " " | "x") => self.never_again = !self.never_again,
             // Waiting: Esc gives up on the answer (the request itself is not stopped).
             (Stage::Waiting, "escape") => return KeyOut::Close,
+            (Stage::Answered, "enter") => {
+                if let Some(g) = self.generated.take() {
+                    return KeyOut::Put(g);
+                }
+                return KeyOut::Close;
+            }
+            (Stage::Answered, "tab") => {
+                self.stage = Stage::Typing;
+                self.draft = self.asked.clone();
+                self.generated = None;
+            }
+            (Stage::Answered, "escape") => return KeyOut::Close,
             (Stage::Failed, "enter") => {
                 self.stage = Stage::Typing;
                 self.draft = self.asked.clone();
@@ -158,19 +177,20 @@ impl TqlAsk {
         self.work.take()
     }
 
-    /// What came back. Some when the box should get a query now (the box is then closed by
-    /// the caller); a failure stays in the box.
-    pub fn work_done(&mut self, d: TqlDone) -> Option<Generated> {
+    /// What came back: shown in the box (Enter puts it in the page's box); a failure stays too.
+    pub fn work_done(&mut self, d: TqlDone) {
         if self.awaited != Some(d.id) || self.stage != Stage::Waiting {
-            return None;
+            return;
         }
         self.awaited = None;
         match d.result {
-            Ok(g) => Some(g),
+            Ok(g) => {
+                self.stage = Stage::Answered;
+                self.generated = Some(g);
+            }
             Err(e) => {
                 self.stage = Stage::Failed;
                 self.failed = Some(e);
-                None
             }
         }
     }
@@ -180,7 +200,12 @@ impl TqlAsk {
             Stage::Typing => "Enter 生成查询 · Esc 取消",
             Stage::Confirm => "Enter 发送 · 空格 以后不用再问 · Esc 返回",
             Stage::Waiting => "正在生成查询… · Esc 不等了",
+            Stage::Answered => "Enter 放进查询框 · Tab 再问一句 · Esc 关掉",
             Stage::Failed => "Enter 改一改再问 · Esc 关闭",
+        };
+        let page = match self.target {
+            Target::Stats => "统计页",
+            Target::Review => "审查页",
         };
         TqlAskVm {
             stage: self.stage,
@@ -188,8 +213,18 @@ impl TqlAsk {
             asked: self.asked.clone(),
             send: (self.stage == Stage::Confirm)
                 .then(|| send_vm(&self.ctx.settings.provider, &self.asked, self.target)),
+            card: (self.stage == Stage::Confirm)
+                .then(|| send_card(&self.ctx.settings.provider, &self.asked, self.target, self.never_again)),
             never_again: self.never_again,
             failed: self.failed.clone(),
+            tql: self.generated.as_ref().map(|g| g.tql.clone()).unwrap_or_default(),
+            answer_note: match &self.generated {
+                Some(g) => match &g.problem {
+                    Some(p) => format!("模型写的查询还不能运行：{p}。放进{page}的查询框改好再运行（{}）", g.cost),
+                    None => format!("模型写的查询，放进{page}的查询框，你看过再按 Enter 运行（{}）", g.cost),
+                },
+                None => String::new(),
+            },
             help: help.into(),
         }
     }
@@ -201,9 +236,46 @@ pub struct TqlAskVm {
     pub draft: String,
     pub asked: String,
     pub send: Option<SendVm>,
+    /// The confirm box as 发给模型之前 draws it.
+    pub card: Option<crate::send_card::SendCard>,
     pub never_again: bool,
     pub failed: Option<String>,
+    /// Answered: the query that came back, and what to do with it.
+    pub tql: String,
+    pub answer_note: String,
     pub help: String,
+}
+
+/// 发给模型之前 for one sentence: one request, its size, where, and what it carries.
+pub fn send_card(p: &llm::Provider, question: &str, target: Target, remember: bool) -> crate::send_card::SendCard {
+    let (system, user) = prompt(question, target);
+    let tokens = llm::estimate(&system) + llm::estimate(&user);
+    let host = p
+        .endpoint()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    crate::send_card::SendCard {
+        figures: crate::send_card::figures(
+            ("1".into(), "次请求", "用一句话问".into()),
+            tokens,
+            p.cost(tokens, MAX_OUTPUT),
+            &host,
+            &p.model,
+        ),
+        each: "发：你的这句话，和 TQL 的写法、每个起点的列名。不含任何轨迹、会话的内容。".into(),
+        first: vec![
+            format!("你问：{}", crate::send_card::short(question, 40)),
+            "TQL：起点、| where、| sort、| select 的写法和例子".into(),
+            "列名：started_at、n_tool_errors、cost_usd……".into(),
+        ],
+        note: String::new(),
+        remember: Some(remember),
+        blocked: String::new(),
+    }
 }
 
 /// The confirm box: what goes out, to whom, for how much at most.

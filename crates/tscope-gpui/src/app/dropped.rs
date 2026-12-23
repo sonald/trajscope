@@ -5,11 +5,13 @@
 
 use std::path::Path;
 
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use tscope_service::nav::Page;
 use tscope_service::sniff::{self, Kind};
 
 use super::AppView;
+use crate::theme::Palette;
 
 impl AppView {
     pub(crate) fn drop_target(&self, el: Div, cx: &mut Context<Self>) -> Div {
@@ -34,6 +36,7 @@ impl AppView {
             return Kind::No(why.into());
         }
         let kind = sniff::sniff(path, self.o.config.as_deref());
+        self.show_drop_note(sniff::drop_note(path, &kind), cx);
         match &kind {
             Kind::Session(_) => self.open_session(path, window, cx),
             Kind::Unknown(_) => {
@@ -86,6 +89,10 @@ impl AppView {
                 match result {
                     Ok(_) => {
                         v.notice = Some(format!("{name} 导入好了，正在建索引…"));
+                        if let Some(mut n) = v.drop_note.clone() {
+                            n.status = "导入好了，正在建索引".into();
+                            v.show_drop_note(n, cx);
+                        }
                         v.open_when_indexed = Some(name.clone());
                         let source = tscope_service::datasets::source(&v.o.data);
                         if v.job.state().sources.iter().any(|s| s.source.root == source.root) {
@@ -96,13 +103,74 @@ impl AppView {
                         v.job_state = v.job.state();
                         v.watch_job(window, cx);
                     }
-                    Err(e) => v.notice = Some(format!("导入不了 {name}：{e:#}")),
+                    Err(e) => {
+                        v.notice = Some(format!("导入不了 {name}：{e:#}"));
+                        if let Some(mut n) = v.drop_note.clone() {
+                            n.status = "导入不了".into();
+                            v.show_drop_note(n, cx);
+                        }
+                    }
                 }
                 v.importing = None;
                 cx.notify();
             });
         }));
         cx.notify();
+    }
+
+    /// The notice for a few seconds; a newer one replaces it (and its timer).
+    fn show_drop_note(&mut self, note: sniff::DropNote, cx: &mut Context<Self>) {
+        self.drop_note = Some(note);
+        self.drop_note_job = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(6)).await;
+            let _ = this.update(cx, |v, cx| {
+                // An import still going keeps its notice until it is done.
+                if v.importing.is_none() {
+                    v.drop_note = None;
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    /// The notice at the bottom (design/v4 b3-dialogs 拖进来的东西): what kind, which file and
+    /// what it is, what happens now.
+    pub(super) fn drop_toast(&self, n: &sniff::DropNote, p: Palette) -> Div {
+        let bad = n.kind == "打不开";
+        div().absolute().left_0().right_0().bottom(px(56.)).flex().justify_center().child(
+            div()
+                .w(px(760.))
+                .h(px(52.))
+                .px(px(20.))
+                .flex()
+                .items_center()
+                .gap(px(20.))
+                .rounded(px(10.))
+                .bg(p.bg)
+                .border_1()
+                .border_color(p.line2)
+                .shadow_lg()
+                .child(div().flex_none().w(px(84.)).font_weight(FontWeight::SEMIBOLD).child(n.kind.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(14.))
+                        .text_color(p.muted)
+                        .child(format!("{} · {}", n.name, n.about)),
+                )
+                .when(!n.status.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(14.))
+                            .text_color(if bad { p.bad } else { p.ink })
+                            .child(n.status.clone()),
+                    )
+                }),
+        )
     }
 
     /// Whether a dropped dataset is still being imported (tests wait for it).

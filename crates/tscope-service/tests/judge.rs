@@ -319,6 +319,12 @@ fn the_judges_page_in_the_shell() {
     assert_eq!(vm["page"]["send"]["what"], "在人工标过的 10 条上试跑");
     assert!(vm["page"]["send"]["size"].as_str().unwrap().contains("10 次请求"), "{vm}");
     assert_eq!(vm["page"]["send"]["to"], "api.anthropic.com · claude-opus-5-5");
+    // The dialog's card: how many, how big, where to.
+    let c = &vm["page"]["send_card"];
+    assert_eq!(c["figures"][0]["big"], "10", "{c}");
+    assert_eq!(c["figures"][0]["sub"], "你标过的，试跑");
+    assert_eq!(c["figures"][2]["big"], "api.anthropic.com");
+    assert!(c["first"][0].as_str().unwrap().starts_with("问题："), "{c}");
     // The send box is modal: page keys do nothing; Esc closes it and nothing went.
     assert!(sh.key("h"));
     assert_eq!(sh.screen, Screen::Judges);
@@ -578,11 +584,20 @@ fn writing_a_judge_on_the_page() {
     sh.key("enter");
     assert_eq!(sh.vm()["page"]["new"]["step"], "yes");
     assert_eq!(sh.vm()["page"]["new"]["codes"][1], "失败 · fail");
+    // The dialog's rows: name, key, how many were labelled with it.
+    let n = sh.vm()["page"]["new"].clone();
+    assert_eq!(n["title"], "加一列判定 · 2 / 3 哪个标注算“是”");
+    assert_eq!(n["items"][1]["name"], "失败");
+    assert_eq!(n["items"][1]["key"], "b", "the label's own key");
+    assert!(n["items"][1]["count"].as_str().unwrap().starts_with("标过 "), "{n}");
+    assert_eq!(n["items"][1]["taken"], false);
     sh.key("j");
     sh.key("enter");
     let vm = sh.vm();
     assert_eq!(vm["page"]["new"]["step"], "no");
     assert_eq!(vm["page"]["new"]["yes"], "失败");
+    assert_eq!(vm["page"]["new"]["title"], "加一列判定 · 3 / 3 哪个标注算“否”");
+    assert_eq!(vm["page"]["new"]["items"][1]["taken"], true, "失败 is 是 already");
     // The same label for both is refused; 通过 for 否.
     sh.key("j");
     sh.key("enter");

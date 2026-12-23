@@ -301,3 +301,30 @@ fn percent_decode(s: &str) -> Option<String> {
     }
     String::from_utf8(out).ok()
 }
+
+/// What a drop was taken for, as a short notice (design/v4 b3-dialogs 拖进来的东西): what
+/// kind, which file and what it was recognised as, and what happens to it now.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub struct DropNote {
+    /// 一个会话 / 一份数据集 / 一个目录 / 认不出来 / 打不开.
+    pub kind: String,
+    pub name: String,
+    /// "认出来是 Claude Code".
+    pub about: String,
+    /// "已经打开", "正在导入", "加进来源了，正在建索引", "照原样一条条显示", or why not.
+    pub status: String,
+}
+
+pub fn drop_note(path: &Path, kind: &Kind) -> DropNote {
+    let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+    let (k, about, status) = match kind {
+        Kind::Session(h) => ("一个会话", format!("认出来是 {}", harness_name(*h)), "已经打开".to_string()),
+        Kind::Rows { preset } => ("一份数据集", format!("认出来是 {preset} 的格式"), "正在导入".to_string()),
+        Kind::Folder(h) => ("一个目录", format!("{} 的会话", harness_name(*h)), "加进来源了，正在建索引".to_string()),
+        Kind::Unknown(_) => {
+            ("认不出来", "每行都是 JSON，但不像会话也不像数据集".to_string(), "照原样一条条显示".to_string())
+        }
+        Kind::No(why) => ("打不开", why.clone(), String::new()),
+    };
+    DropNote { kind: k.into(), name, about, status }
+}
