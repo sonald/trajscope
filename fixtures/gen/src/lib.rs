@@ -107,6 +107,11 @@ impl Session {
         self
     }
 
+    /// The clock (milliseconds since the epoch) the next record is written at.
+    pub fn now(&self) -> i64 {
+        self.now
+    }
+
     fn uid(&mut self, prefix: &str) -> String {
         self.next_id += 1;
         format!("{prefix}{:06}", self.next_id)
@@ -939,6 +944,7 @@ pub fn strip() -> Vec<Fixture> {
     // 3: a subagent finds where the variables are read.
     s.advance(25_000)
         .text("有一项失败：file_overrides_default 期望 port=8080，拿到 3000。文件层没合进来。先找全读环境变量的地方。");
+    let sub_at = s.now();
     s.agent("Find env var reads", "c9d8e7f6", "6 places read APP_ variables: src/main.rs, src/config/mod.rs, …");
     s.advance(10_000);
     let layers_v2 = s.edit_text(
@@ -1005,7 +1011,74 @@ pub fn strip() -> Vec<Fixture> {
     s.advance(90_000).edit("README.md", 14, 3);
     s.advance(30_000).text("README 已更新。");
     s.cost(1.84);
-    vec![Fixture { path: "strip.jsonl".into(), body: s.finish() }]
+    // The subagent of turn 3 (design/v4 B1 states: 在子代理里面), inside its call's 20 s.
+    let mut a = Session::subagent(id, "/work/shop-api", sub_at + 500);
+    a.prompt("找出所有读环境变量的地方，列出文件和行号");
+    a.advance(1_500).grep("env::var", 6).read("src/env.rs", 40).read("src/main.rs", 60);
+    a.read("src/config/mod.rs", 57).grep("APP_", 6).read("tests/config.rs", 60);
+    a.bash("rg -n 'env::var' src", "List env reads", "src/env.rs:12\nsrc/main.rs:8\n", 0);
+    a.text("6 places read APP_ variables: src/main.rs, src/config/mod.rs, …");
+    vec![
+        Fixture { path: "strip.jsonl".into(), body: s.finish() },
+        Fixture { path: "strip/subagents/agent-c9d8e7f6.jsonl".into(), body: a.finish() },
+    ]
+}
+
+/// The other sessions of the design/v4 B1 states board: one that went back and sent a prompt
+/// again (回头重来), and one with a single turn.
+pub fn strip_states() -> Vec<Fixture> {
+    // 回头重来: turns 2 and 3 are left; turn 4 is sent again from where turn 2 was.
+    let mut s = Session::new("0b0e0000-0000-4000-8000-000000000021", "/work/shop-api", START - 4 * 3_600_000);
+    s.chain();
+    s.title("给订单列表加分页").prompt("给订单列表加分页");
+    s.advance(20_000).text("先看列表接口。");
+    s.read("src/api/orders.rs", 140).advance(15_000).read("src/db/orders.rs", 90);
+    s.advance(30_000).text("现在一次取全部订单。可以用 offset 或游标分页，你想要哪种？");
+    let from = s.last_uuid().unwrap();
+    s.advance(40_000).prompt("用 offset 分页就行");
+    s.advance(20_000).edit("src/api/orders.rs", 18, 4).edit("src/db/orders.rs", 12, 3);
+    s.advance(30_000).cargo_test(21, 2).advance(20_000).text("有两项失败：并发插入时翻页会重复。");
+    s.advance(60_000).prompt("还是不行，测试一直挂");
+    s.advance(30_000).edit("src/db/orders.rs", 6, 6).cargo_test(22, 1);
+    s.advance(40_000).edit("src/db/orders.rs", 4, 2).cargo_test(22, 1);
+    s.advance(20_000).text("offset 在并发写入时总会漏或重复，换游标更稳。");
+    s.advance(90_000).prompt_from(&from, "换成游标分页，按 created_at 排");
+    s.advance(25_000).edit("src/api/orders.rs", 22, 4).edit("src/db/orders.rs", 30, 3);
+    s.advance(20_000).cargo_test(24, 0).advance(15_000).text("改成按 (created_at, id) 的游标，测试全过。");
+    s.advance(60_000).prompt("把 README 的接口说明也更新一下");
+    s.advance(30_000).read("README.md", 80).edit("README.md", 12, 4).text("README 已更新。");
+    let rewind = s.finish();
+
+    // One turn, many rounds: the strip is that turn across the row.
+    let mut c =
+        Session::new("0b0e0000-0000-4000-8000-000000000022", "/work/shop-api", START - 8 * 3_600_000 - 1_800_000);
+    c.title("把 CI 里的 clippy 警告全修掉").prompt("把 CI 里的 clippy 警告全修掉");
+    c.advance(10_000).bash(
+        "cargo clippy --all-targets -- -D warnings",
+        "Run clippy",
+        "error: 14 warnings emitted\n",
+        101,
+    );
+    for (i, f) in ["src/api.rs", "src/db.rs", "src/config.rs", "src/main.rs", "src/cli.rs", "src/log.rs", "src/util.rs"]
+        .iter()
+        .enumerate()
+    {
+        c.advance(15_000).text(&format!("修 {f} 里的警告。"));
+        c.read(f, 80).advance(20_000).edit(f, 3 + i, 3 + i);
+        let left = if i == 2 || i == 5 { 1 } else { 0 };
+        let exit = if left > 0 { 101 } else { 0 };
+        c.advance(10_000).bash(
+            "cargo clippy --all-targets -- -D warnings",
+            "Run clippy",
+            if left > 0 { "error: 1 warning emitted\n" } else { "Finished `dev` profile\n" },
+            exit,
+        );
+    }
+    c.advance(10_000).text("clippy 现在没有警告了。");
+    vec![
+        Fixture { path: "rewind.jsonl".into(), body: rewind },
+        Fixture { path: "single.jsonl".into(), body: c.finish() },
+    ]
 }
 
 pub fn all(seed: u64) -> Vec<Fixture> {

@@ -4,7 +4,7 @@
 // `cargo build -p tscope-cli`. BG is the terminal's background (#rrggbb), or "none" for a
 // terminal that does not say (the app then uses the terminal's own colours). Synthetic data only.
 import { execFileSync } from "node:child_process"
-import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import { createTestApp } from "tui"
@@ -19,7 +19,18 @@ const dir = mkdtempSync(join(tmpdir(), "tscope-shots-"))
 const projects = join(dir, "home", ".claude", "projects", "-work-shop-api")
 mkdirSync(projects, { recursive: true })
 copyFileSync(file, join(projects, basename(file)))
+// The session's subagents (strip/subagents/…) go along with it.
+const subs = file.replace(/\.jsonl$/, "")
+if (existsSync(subs)) cpSync(subs, join(projects, basename(subs)), { recursive: true })
+// The copy keeps the file's own time, so a finished session opens as one; SHOT_LIVE=1 makes it
+// one being written (the app then follows its latest turn).
+if (!process.env.SHOT_LIVE) {
+  const { atime, mtime } = statSync(file)
+  utimesSync(join(projects, basename(file)), atime, mtime)
+}
+// SHOT_DATA=DIR: start from a copy of a data directory (datasets, tasks) made with synthetic data.
 const index = join(dir, "index")
+if (process.env.SHOT_DATA) cpSync(process.env.SHOT_DATA, index, { recursive: true })
 const none = join(dir, "none")
 execFileSync(bin, ["index", "--claude", join(dir, "home", ".claude", "projects"), "--codex", none, "--pi", none, "--data", index])
 
@@ -78,4 +89,5 @@ html += "</div>"
 mkdirSync(out, { recursive: true })
 writeFileSync(join(out, `${name}.html`), html)
 writeFileSync(join(out, `${name}.txt`), t.screen().join("\n") + "\n")
+made.stop()
 core.close()

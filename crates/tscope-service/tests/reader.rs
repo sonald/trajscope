@@ -375,8 +375,9 @@ fn a_rewind_gets_a_card() {
     let Block::Note { text, .. } = &m.turns[3].blocks[0] else { panic!("no card: {:?}", m.turns[3].blocks[0]) };
     assert_eq!(
         text,
-        "回头重来：这一句是退回到第 2 回合之前重新发的。上面第 2–3 回合那条路线（6 行记录，2 步）没有接着走；它的第一句是“先试办法 A”"
+        "回头重来：这一句是退回到第 2 回合之前重新发的\n第 2–3 回合那条路线没有接着走（6 行记录，2 步）。会话条上它们是灰色斜纹。\n它的第一句：“先试办法 A”"
     );
+    assert_eq!(m.turns[3].rewound_from, Some(1));
     assert_eq!(m.turns.iter().filter(|tv| tv.blocks.iter().any(|b| matches!(b, Block::Note { .. }))).count(), 1);
     // The same session written without parentUuid: the same events, and no card.
     let plain = write(rewound(false));

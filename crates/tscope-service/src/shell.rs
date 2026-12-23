@@ -107,6 +107,9 @@ pub struct Shell {
     pub config_dir: Option<PathBuf>,
     /// When the playing replay was last moved on.
     replay_clock: Option<std::time::Instant>,
+    /// The open session's file, followed as it is written (01 LV-2), and when it was last looked at.
+    follower: Option<crate::follow::Follower>,
+    followed: Option<std::time::Instant>,
     /// The chosen theme's colours for the terminal app (06 M6-12), read once.
     theme: std::sync::OnceLock<Value>,
     /// What was dropped (06 M6-10) and is being imported or indexed: its job.
@@ -194,6 +197,8 @@ impl Shell {
             config_dir: None,
             theme: Default::default(),
             replay_clock: None,
+            follower: None,
+            followed: None,
             hub_tx,
             hub_rx,
             dropped: None,
@@ -447,8 +452,10 @@ impl Shell {
 
     /// Open a session (or a dataset sample) in the reader; Backspace at its start comes back.
     pub fn open(&mut self, path: &Path) {
-        match crate::open(path) {
-            Ok(t) => {
+        match crate::follow::Follower::open(path) {
+            Ok((t, follower)) => {
+                self.follower = Some(follower);
+                self.followed = None;
                 let mut nav = ReaderNav::new(t, crate::is_subagent_path(path), self.tz_offset_min);
                 // Labels live beside the index (05 M5-4); without them the reader still reads.
                 nav.attach_labels(&self.data);
@@ -601,6 +608,36 @@ impl Shell {
     }
 
     /// Hand the reader what came back. True when something did.
+    /// Read what was appended to the open session's file, at most twice a second. True when
+    /// something changed.
+    fn follow(&mut self) -> bool {
+        use crate::follow::{Follower, Poll};
+        let (Some(f), Some(r)) = (self.follower.as_mut(), self.reader.as_mut()) else { return false };
+        if self.followed.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(500)) {
+            return false;
+        }
+        self.followed = Some(std::time::Instant::now());
+        match f.poll() {
+            Ok(Poll::Grew { delta, subagents }) => {
+                r.grow(delta.map(|d| *d), subagents);
+                true
+            }
+            Ok(Poll::Reread(t)) => {
+                r.replace(*t);
+                true
+            }
+            Ok(Poll::Rewritten) => match Follower::open(f.path()) {
+                Ok((t, again)) => {
+                    r.replace(t);
+                    *f = again;
+                    true
+                }
+                Err(_) => false,
+            },
+            Ok(Poll::Nothing) | Err(_) => false,
+        }
+    }
+
     pub fn poll(&mut self) -> bool {
         let mut got = false;
         // A replay plays by the wall clock between polls.
@@ -613,6 +650,9 @@ impl Shell {
             self.replay_clock = Some(now);
         } else {
             self.replay_clock = None;
+        }
+        if self.follow() {
+            got = true;
         }
         while let Ok(d) = self.done_rx.try_recv() {
             self.running -= 1;
@@ -1261,6 +1301,17 @@ impl Shell {
             Screen::Reader => self.reader.as_ref().map_or(Value::Null, |r| {
                 let mut v = reader_vm(r);
                 v["keys"] = json!(self.reader_keys(r));
+                // Being written: the terminal asks again now and then, and says so on top.
+                // A dataset sample is a finished run's record: never "正在写入".
+                v["live"] = json!(
+                    r.card().is_none()
+                        && (self
+                            .follower
+                            .as_ref()
+                            .is_some_and(|f| f.is_live() && f.path() == std::path::Path::new(&r.traj.path))
+                            || (r.depth() > 0 && self.follower.as_ref().is_some_and(crate::follow::Follower::is_live)))
+                );
+                v["following"] = json!(r.following);
                 v
             }),
             Screen::Compare => {
@@ -1316,19 +1367,25 @@ impl Shell {
     /// the cells, the turn on screen, where a replay is.
     pub fn strip(&self, columns: usize) -> Value {
         let Some(r) = &self.reader else { return Value::Null };
-        let strip = r.strip();
+        // The session you opened, also inside a subagent (its call's stretch framed).
+        let strip = r.top_strip();
         if strip.turns.is_empty() {
             return Value::Null;
         }
         let l = strip.layout_in(columns.clamp(10, 2000) as f64, r.model.tz_offset_min, &crate::strip::CELLS);
-        let playhead = r.replay_moment(1.0).map(|m| (l.x(m.at).floor() as usize).min(columns.saturating_sub(1)));
-        let marks: Vec<usize> =
-            r.strip_marks().into_iter().map(|t| (l.x(t).floor() as usize).min(columns.saturating_sub(1))).collect();
+        let cell = |t| (l.x(t).floor() as usize).min(columns.saturating_sub(1));
+        let playhead = r.replay_moment(1.0).map(|m| cell(m.at));
+        let marks: Vec<usize> = r.strip_marks().into_iter().map(cell).collect();
+        let frame = r.strip_frame().map(|(a, b)| {
+            let x0 = cell(a);
+            [x0, (l.x(b).ceil() as usize).clamp(x0 + 1, columns)]
+        });
         json!({
             "cells": l.cells(), "playhead": playhead, "marks": marks, "changes": r.page == Page::Changes,
             // The 概览 is the whole session: no turn stands out there.
-            "on": r.current().map(|t| t.index).filter(|_| r.page != Page::Overview),
-            "dim": r.page == Page::Convo,
+            "on": r.strip_focus(),
+            "dim": r.page == Page::Convo && frame.is_none(),
+            "frame": frame, "timed": strip.timed,
         })
     }
 
@@ -1485,7 +1542,8 @@ fn reader_vm(r: &ReaderNav) -> Value {
         "meta": reader_meta(r), "header": r.header().map(|(facts, sub)| json!({"facts": facts, "sub": sub})),
         "moments": if r.page == Page::Convo { r.moments() } else { Vec::new() }, "axis": r.axis(),
         "replay": r.replay.as_ref().map(|x| json!({"speed": x.speed, "playing": x.playing, "line": r.replay_line()})),
-        "card": r.card().map(|c| json!({"head": c.head, "verdict": c.verdict, "passed": c.passed, "detail": c.detail})),
+        "card": r.card().map(|c| json!({"head": c.head, "verdict": c.verdict, "passed": c.passed, "detail": c.detail, "sample": c.sample})),
+        "sub": r.subagent_facts(),
         "flags": if r.page == Page::Overview {
             crate::flags::flags(&r.model, &r.traj).iter().map(|f| json!({"title": f.hit.title, "detail": f.hit.detail, "at": f.at, "rule": f.hit.rule})).collect::<Vec<_>>()
         } else { Vec::new() },

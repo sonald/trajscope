@@ -76,6 +76,8 @@ pub struct Card {
     pub verdict: String,
     /// "奖励 0.79（file 0.5、module 0.29、entity 0）。结束方式：花费用尽。补丁改了 2 个文件，+12 −3。"
     pub detail: String,
+    /// Which of the task's samples this is, from 1, and how many there are (more than one).
+    pub sample: Option<(usize, usize)>,
 }
 
 fn short(x: f64) -> String {
@@ -107,9 +109,11 @@ pub fn card(t: &Trajectory, siblings: &[PathBuf], o: &crate::outcome::Outcome) -
         Some(task) => format!("题目 {task}"),
         None => format!("第 {} 行", e.row + 1),
     };
+    let mut sample = None;
     if siblings.len() > 1 {
         let me = siblings.iter().position(|p| p == Path::new(&t.path)).map_or(0, |i| i + 1);
         head += &format!(" · 采样 {me} / {}", siblings.len());
+        sample = Some((me, siblings.len()));
     }
     let passed = match o.outcome {
         Some("pass") => Some(true),
@@ -143,7 +147,7 @@ pub fn card(t: &Trajectory, siblings: &[PathBuf], o: &crate::outcome::Outcome) -
     if let (Some("human"), Some(why)) = (o.by, o.reason.as_deref().filter(|w| !w.trim().is_empty())) {
         detail += &format!("理由：{}", why.trim());
     }
-    Some(Card { head, passed, verdict, detail })
+    Some(Card { head, passed, verdict, detail, sample })
 }
 
 /// The card as text (`tscope read` of a sample).

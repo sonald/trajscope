@@ -77,6 +77,9 @@ pub struct TurnVm {
     /// the call before it): what the session strip draws (design/v4).
     #[serde(skip)]
     pub calls: Vec<CallMark>,
+    /// Sent again from an earlier point (回头重来): the position of the first turn on the
+    /// route that was left, which the card's Enter shows.
+    pub rewound_from: Option<usize>,
 }
 
 /// A tool call as the session strip sees it.
@@ -691,16 +694,21 @@ fn mark_rewinds(t: &Trajectory, turns: &mut [TurnVm]) {
             let on_route: Vec<usize> =
                 (left..again).filter(|&pos| span(pos).is_some_and(|s| route.contains(&s.line))).collect();
             let steps: usize = on_route.iter().map(|&pos| turns[pos].n_steps).sum();
+            let failed: usize =
+                on_route.iter().map(|&pos| turns[pos].calls.iter().filter(|c| c.check_failed).count()).sum();
+            let failed = if failed > 0 { format!("，没通过 {failed} 次") } else { String::new() };
             let last = *on_route.last().unwrap_or(&left);
             let (a, b) = (turns[left].index, turns[last].index);
             let which = if a == b { format!("第 {a} 回合") } else { format!("第 {a}–{b} 回合") };
             let first = first_line(&turns[left].prompt, 60);
+            // Three lines: what happened, the route left, its first words (the card's Enter).
             let text = format!(
-                "回头重来：这一句是退回到第 {a} 回合之前重新发的。上面{which}那条路线（{records} 行记录，{steps} 步）没有接着走；它的第一句是“{first}”"
+                "回头重来：这一句是退回到第 {a} 回合之前重新发的\n{which}那条路线没有接着走（{records} 行记录，{steps} 步{failed}）。会话条上它们是灰色斜纹。\n它的第一句：“{first}”"
             );
             let seq = turns[again].prompt_seq.unwrap_or_default();
             turns[again].blocks.insert(0, Block::Note { seq, kind: NoteKind::Branch, text });
             turns[again].tags.push("回头重来".into());
+            turns[again].rewound_from = Some(left);
             for pos in on_route {
                 let tv = &mut turns[pos];
                 if !tv.tags.iter().any(|x| x == "没接着走") {
@@ -915,6 +923,7 @@ fn build_turn<'a>(
         flat,
         blocks,
         calls: marks,
+        rewound_from: None,
     }
 }
 

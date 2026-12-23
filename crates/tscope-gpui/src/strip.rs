@@ -36,8 +36,12 @@ pub struct StripView {
     pub playhead: Option<f64>,
     /// Ink ticks under the track (search hits, a file's edits).
     pub marks: Vec<f64>,
+    /// Inside a subagent: its call's stretch (x0, x1), framed in ink; the rest faded.
+    pub frame: Option<(f64, f64)>,
     /// Draw it from left to right when it first shows (once per session).
     pub sweep_id: Option<SharedString>,
+    /// Clock times; false: one step a cell (a dataset sample), and the legend says steps.
+    pub timed: bool,
 }
 
 fn kind_bg(kind: Kind, p: &Palette, a: f32) -> Background {
@@ -56,6 +60,10 @@ impl StripView {
         let focus = self.focus;
         let dim_others = self.dim_others;
         let playhead = self.playhead;
+        let frame = self.frame;
+        // Turns on a route the session went back from: grey, hatched (回头重来).
+        let left: std::collections::HashSet<usize> =
+            self.layout.turns.iter().filter(|t| t.left).map(|t| t.index).collect();
         let pp = p;
         let track = canvas(
             |_, _, _| (),
@@ -74,9 +82,15 @@ impl StripView {
                             continue;
                         }
                         let ahead = playhead.is_some_and(|h| a > h);
-                        let alpha = if dim || ahead { DIM } else { 1.0 };
+                        let outside = frame.is_some_and(|(f0, f1)| z <= f0 || a >= f1);
+                        let alpha = if dim || ahead || outside { DIM } else { 1.0 };
                         let bounds = Bounds::new(point(px(px0), px(y0 + Y_TRACK)), size(px(px1 - px0), px(H_TRACK)));
-                        let mut q = fill(bounds, kind_bg(kind, &pp, alpha));
+                        let bg = if left.contains(&r.turn) {
+                            pattern_slash(pp.muted.opacity(0.6 * alpha), 1.5, 3.0)
+                        } else {
+                            kind_bg(kind, &pp, alpha)
+                        };
+                        let mut q = fill(bounds, bg);
                         let left = if i == 0 { px(4.) } else { px(0.) };
                         let right = if i + 1 == n || px1 >= bx + w - 0.5 { px(4.) } else { px(0.) };
                         q.corner_radii =
@@ -135,8 +149,16 @@ impl StripView {
                 .text_color(if on { p.ink } else { p.muted })
                 .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
                 .child(badge);
-            if t.tag {
-                label = label.child(div().flex_none().text_color(p.fail).child("你纠正"));
+            if let Some(tag) = t.tag {
+                // 你纠正 in red; 回头重来 in ink; 没接着走 faint like the route it names.
+                let (color, bold) = match tag {
+                    "你纠正" => (p.fail, false),
+                    "回头重来" => (p.ink, true),
+                    _ => (p.faint, false),
+                };
+                label = label.child(
+                    div().flex_none().text_color(color).when(bold, |d| d.font_weight(FontWeight::SEMIBOLD)).child(tag),
+                );
             }
             if let Some(title) = &t.title {
                 label = label.child(div().min_w_0().truncate().child(title.clone()));
@@ -188,6 +210,19 @@ impl StripView {
                         .child(div().px(px(4.)).bg(p.bg).text_size(px(12.)).text_color(p.faint).child(g.text.clone())),
                 );
         }
+        if let Some((f0, f1)) = self.frame {
+            d = d.child(
+                div()
+                    .absolute()
+                    .top(px(Y_TRACK - 4.))
+                    .left(px(PAD + f0 as f32 - 4.))
+                    .w(px((f1 - f0) as f32 + 8.))
+                    .h(px(H_TRACK + 8.))
+                    .border_2()
+                    .border_color(p.ink)
+                    .rounded(px(5.)),
+            );
+        }
         for &x in &self.marks {
             d = d.child(
                 div()
@@ -228,7 +263,7 @@ impl StripView {
                     }),
             );
         }
-        d = d.child(legend(p, small));
+        d = d.child(legend(p, small, self.timed));
         match self.sweep_id {
             // Drawn from left to right once, in 0.8 s (design/v4 motion).
             Some(id) => d.child(div().absolute().top_0().right_0().h(px(HEIGHT - 26.)).bg(p.bg).with_animation(
@@ -241,8 +276,9 @@ impl StripView {
     }
 }
 
-/// What the colours mean, at the right end of the clock-time row.
-fn legend(p: Palette, small: f32) -> Div {
+/// What the colours mean, at the right end of the clock-time row. Without clock times each
+/// cell is a step: the model's, a tool's, a tool that reported an error.
+fn legend(p: Palette, small: f32, timed: bool) -> Div {
     let sw = |bg: Background| div().flex_none().size(px(12.)).rounded(px(3.)).bg(bg);
     let item = |sw: Div, name: &'static str| div().flex().items_center().gap(px(6.)).child(sw).child(name);
     div()
@@ -256,10 +292,17 @@ fn legend(p: Palette, small: f32) -> Div {
         .gap(px(18.))
         .text_size(px(small))
         .text_color(p.muted)
-        .child(item(sw(p.model.into()), "模型在想"))
-        .child(item(sw(p.tool.into()), "跑工具"))
-        .child(item(sw(pattern_slash(p.tool, 1.5, 3.0)), "子代理"))
-        .child(item(sw(p.fail.into()), "没通过"))
+        .when(timed, |d| {
+            d.child(item(sw(p.model.into()), "模型在想"))
+                .child(item(sw(p.tool.into()), "跑工具"))
+                .child(item(sw(pattern_slash(p.tool, 1.5, 3.0)), "子代理"))
+                .child(item(sw(p.fail.into()), "没通过"))
+        })
+        .when(!timed, |d| {
+            d.child(item(sw(p.model.into()), "模型的一步"))
+                .child(item(sw(p.tool.into()), "工具的一步"))
+                .child(item(sw(p.fail.into()), "工具报错"))
+        })
 }
 
 /// The track's width in a window `window_w` px wide.

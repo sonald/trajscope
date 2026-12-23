@@ -732,16 +732,27 @@ impl ReaderView {
         let t = &self.theme;
         let m = &self.nav.model;
         let trail = self.nav.trail();
-        let badge = self.live.then(|| self.live_badge(p, cx));
+        // A dataset sample is a finished run's record: no "正在写入" even when its file is new.
+        let badge = (self.live && self.nav.card().is_none()).then(|| self.live_badge(p, cx));
         let ask = self.ask_button(p, cx);
-        let meta = [
-            Some(tscope_service::sources::label(self.nav.traj.harness).to_string()),
-            tscope_service::overview::when(&self.nav.traj, m.tz_offset_min),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ");
+        // Inside a subagent (design/v4 B1 states): "‹ 主会话  子代理：… 7 步 · 18 秒 · 没有出错".
+        let sub = self.nav.subagent_facts();
+        let meta = match &sub {
+            Some(facts) => facts.clone(),
+            None => [
+                Some(tscope_service::sources::label(self.nav.traj.harness).to_string()),
+                tscope_service::overview::when(&self.nav.traj, m.tz_offset_min),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · "),
+        };
+        let title = match (&sub, trail.last()) {
+            (Some(_), Some(last)) => format!("子代理：{}", last.strip_prefix("子代理 ").unwrap_or(last)),
+            _ => m.title.clone(),
+        };
+        let up = (trail.len() >= 2).then(|| format!("‹ {}", trail[trail.len() - 2]));
         let (count, at) = self.nav.hits();
         let search = div()
             .flex_none()
@@ -753,7 +764,7 @@ impl ReaderView {
             .when(!self.nav.query.is_empty(), |d| {
                 d.child(div().flex_none().text_size(px(12.5)).text_color(p.muted).child(match (count, at) {
                     (0, _) => "没有找到".to_string(),
-                    (c, Some(i)) => format!("{i}/{c}"),
+                    (c, Some(i)) => format!("第 {i} / {c} 处"),
                     (c, None) => format!("{c} 处"),
                 }))
             });
@@ -781,7 +792,22 @@ impl ReaderView {
             .gap(px(12.))
             .border_b_1()
             .border_color(p.line)
-            .when_some(self.on_back.clone(), |d, back| {
+            .when_some(up, |d, up| {
+                d.child(
+                    div()
+                        .id("up")
+                        .flex_none()
+                        .cursor_pointer()
+                        .text_size(px(t.small))
+                        .text_color(p.muted)
+                        .hover(|s| s.text_color(p.ink))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.press("backspace", cx);
+                        }))
+                        .child(up),
+                )
+            })
+            .when_some(self.on_back.clone().filter(|_| sub.is_none()), |d, back| {
                 d.child(
                     div()
                         .id("home")
@@ -801,24 +827,13 @@ impl ReaderView {
                     .flex()
                     .items_baseline()
                     .gap(px(10.))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(t.small))
-                            .text_color(p.faint)
-                            .child(m.project.clone().unwrap_or_default()),
-                    )
-                    .when(!trail.is_empty(), |d| {
+                    .when(sub.is_none(), |d| {
                         d.child(
                             div()
                                 .flex_none()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.))
                                 .text_size(px(t.small))
-                                .text_color(p.muted)
-                                .child(kbd("Backspace", p))
-                                .child(trail[..trail.len() - 1].join(" › ") + " ›"),
+                                .text_color(p.faint)
+                                .child(m.project.clone().unwrap_or_default()),
                         )
                     })
                     .child(
@@ -828,7 +843,7 @@ impl ReaderView {
                             .truncate()
                             .text_size(px(16.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(m.title.clone()),
+                            .child(title),
                     )
                     .child(div().flex_none().text_size(px(13.)).text_color(p.faint).child(meta)),
             )
@@ -849,7 +864,8 @@ impl ReaderView {
 
     /// The session strip under the title bar (design/v4): every page has it.
     fn strip_row(&self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let strip = self.strip.clone()?;
+        // The session you opened, also inside a subagent (its call's stretch framed).
+        let strip = self.nav.top_strip();
         if strip.turns.is_empty() {
             return None;
         }
@@ -859,12 +875,15 @@ impl ReaderView {
         let view = crate::strip::StripView {
             layout: layout.clone(),
             // The 概览 is the whole session: no turn in ink there.
-            focus: self.nav.current().map(|t| t.index).filter(|_| self.nav.page != Page::Overview),
-            dim_others: matches!(self.nav.page, Page::Convo | Page::Raw),
+            focus: self.nav.strip_focus(),
+            dim_others: matches!(self.nav.page, Page::Convo | Page::Raw) && self.nav.depth() == 0,
             live: self.live,
             playhead,
             marks: self.nav.strip_marks().into_iter().map(|t| layout.x(t)).collect(),
-            sweep_id: Some(format!("sweep-{}-{}", self.nav.traj.path, self.nav.depth()).into()),
+            frame: self.nav.strip_frame().map(|(a, b)| (layout.x(a), layout.x(b))),
+            // Once per session: not again on entering a subagent (the strip stays).
+            sweep_id: Some(format!("sweep-{}", self.nav.top_path()).into()),
+            timed: strip.timed,
         };
         Some(
             div()
@@ -878,6 +897,10 @@ impl ReaderView {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        // Inside a subagent the strip is the session's: its events are not here.
+                        if this.nav.depth() > 0 {
+                            return;
+                        }
                         if let Some(seq) = crate::strip::hit(&layout, ev.position.x.as_f32()) {
                             this.open_at(seq, cx);
                         }
@@ -898,7 +921,7 @@ impl ReaderView {
             .text_size(px(t.small))
             .text_color(p.muted)
             .child(div().size(px(7.)).rounded_full().bg(p.accent))
-            .child("正在写入")
+            .child(if self.nav.following { "正在写入 · 跟着最新" } else { "正在写入" })
             .when(!self.nav.following, |d| {
                 d.child(
                     div()
@@ -1077,7 +1100,6 @@ impl ReaderView {
                 .pr(px(40.))
                 .flex()
                 .flex_col()
-                .children(self.card.as_ref().map(|c| card_element(c, p)))
                 .child(div().flex_1().min_h_0().child(list)),
         )
     }
@@ -2000,6 +2022,43 @@ fn row_element(
             .child(div().text_size(px(t.small)).text_color(p.faint).child("回复"))
             .child(reply_body(&r.key, &r.title)),
         RowKind::Thinking => base.py(px(6.)).text_size(px(13.5)).text_color(p.faint).child(r.title.clone()),
+        // 回头重来 (design/v4 B1 states): a card; its Enter shows the route that was left.
+        RowKind::Note if r.tag == "分支" && r.title.starts_with("回头重来") => {
+            let mut lines = r.title.lines();
+            let head = lines.next().unwrap_or_default().to_string();
+            let route = lines.next().unwrap_or_default().to_string();
+            let first = lines.next().unwrap_or_default().to_string();
+            base.py(px(10.)).pr(px(24.)).child(
+                div()
+                    .rounded(px(8.))
+                    .bg(p.side)
+                    .when(r.focused, |d| d.border_1().border_color(p.ink))
+                    .px(px(18.))
+                    .py(px(14.))
+                    .flex()
+                    .gap(px(12.))
+                    .child(div().flex_none().text_size(px(16.)).text_color(p.ink).child("↶"))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(div().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).child(head))
+                            .child(div().text_size(px(13.5)).text_color(p.muted).child(route))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .text_size(px(13.))
+                                    .child(div().font_weight(FontWeight::MEDIUM).child("看那条路线"))
+                                    .child(kbd("Enter", p))
+                                    .child(div().ml(px(10.)).min_w_0().truncate().text_color(p.faint).child(first)),
+                            ),
+                    ),
+            )
+        }
         RowKind::Note => base
             .py(px(6.))
             .flex()
@@ -2156,6 +2215,8 @@ impl Render for ReaderView {
         .line_height(relative(1.6))
         .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(p.sel))
         .child(self.top_bar(p, cx))
+        // A dataset sample: how it was scored, on every page, above the strip.
+        .children(self.card.as_ref().filter(|_| self.nav.depth() == 0).map(|c| card_element(c, p, &self.sample_keys())))
         .children(self.strip_row(p, window, cx))
         .children(self.note_band(p))
         .children(self.nav.marked.clone().filter(|_| self.notice.is_none()).map(|m| {
@@ -2188,30 +2249,49 @@ impl Render for ReaderView {
 
 /// The card on top of a dataset sample (board Data-rollout): which task and sample, how it
 /// was scored.
-fn card_element(c: &tscope_service::sample::Card, p: Palette) -> Div {
+fn card_element(c: &tscope_service::sample::Card, p: Palette, keys: &str) -> Div {
+    let which = match c.sample {
+        Some((me, n)) => format!("第 {me} / {n} 条采样"),
+        None => c.head.clone(),
+    };
+    let verdict = match c.passed {
+        Some(false) => format!("✗ {}", c.verdict),
+        Some(true) => format!("✓ {}", c.verdict),
+        None => c.verdict.clone(),
+    };
     div()
         .flex_none()
-        .pt(px(28.))
-        .pb(px(8.))
-        .pl(px(20.))
+        .h(px(52.))
+        .px(px(32.))
+        .bg(p.side)
+        .border_b_1()
+        .border_color(p.line)
         .flex()
-        .flex_col()
-        .gap(px(6.))
-        .child(div().text_size(px(13.)).text_color(p.faint).child(c.head.clone()))
+        .items_center()
+        .gap(px(20.))
+        .text_size(px(13.5))
+        .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(which))
         .child(
             div()
-                .flex()
-                .flex_wrap()
-                .gap(px(6.))
-                .text_color(p.muted)
-                .child(
-                    div()
-                        .text_color(if c.passed == Some(false) { p.bad } else { p.ink })
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(c.verdict.clone() + "："),
-                )
-                .child(c.detail.clone()),
+                .flex_none()
+                .text_color(if c.passed == Some(false) { p.bad } else { p.ink })
+                .font_weight(FontWeight::MEDIUM)
+                .child(verdict),
         )
+        .child(div().flex_1().min_w_0().truncate().text_color(p.muted).child(c.detail.clone()))
+        .when(c.sample.is_some(), |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(12.5))
+                    .text_color(p.muted)
+                    .child(kbd(keys, p))
+                    .child("换这道题的另一条采样"),
+            )
+        })
 }
 
 /// A turn's rounds on the 概览, to the scale of the longest turn (design/v4).

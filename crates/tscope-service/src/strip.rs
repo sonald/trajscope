@@ -44,6 +44,21 @@ pub struct Round {
     pub seq: u32,
 }
 
+impl Turn {
+    /// The word written before the title: 回头重来, 没接着走, 你纠正.
+    pub fn tag(&self) -> Option<&'static str> {
+        if self.again {
+            Some("回头重来")
+        } else if self.left {
+            Some("没接着走")
+        } else if self.corrected {
+            Some("你纠正")
+        } else {
+            None
+        }
+    }
+}
+
 impl Round {
     pub fn failed(&self) -> bool {
         self.parts.iter().any(|p| p.kind == Kind::Fail)
@@ -57,6 +72,10 @@ pub struct Turn {
     pub title: String,
     /// The turn corrects the one before (你纠正).
     pub corrected: bool,
+    /// On a route the session went back from (没接着走): drawn grey and hatched.
+    pub left: bool,
+    /// Sent again from an earlier point (回头重来).
+    pub again: bool,
     pub a: Millis,
     pub b: Millis,
     pub rounds: Vec<Round>,
@@ -84,7 +103,7 @@ impl Strip {
 }
 
 /// One step's width on a step axis.
-const STEP: Millis = 1000;
+pub const STEP: Millis = 1000;
 
 /// The session's strip: from the reader's turns and the timeline's stretches.
 pub fn build(m: &ReaderModel, t: &Trajectory) -> Strip {
@@ -170,6 +189,8 @@ fn timed(m: &ReaderModel, tl: &crate::lanes::Timeline) -> Strip {
                 .highlights
                 .iter()
                 .any(|h| h.turn == vm.index && h.kind == crate::reader::HighlightKind::Corrected),
+            left: vm.tags.iter().any(|x| x == "没接着走"),
+            again: vm.tags.iter().any(|x| x == "回头重来"),
             a: vm.ts.unwrap_or(a).min(a),
             b,
             rounds: Vec::new(),
@@ -235,6 +256,8 @@ fn steps(m: &ReaderModel, t: &Trajectory) -> Strip {
                 .highlights
                 .iter()
                 .any(|h| h.turn == vm.index && h.kind == crate::reader::HighlightKind::Corrected),
+            left: vm.tags.iter().any(|x| x == "没接着走"),
+            again: vm.tags.iter().any(|x| x == "回头重来"),
             a: at,
             b: at,
             rounds: Vec::new(),
@@ -307,10 +330,12 @@ pub struct TurnBox {
     pub n: usize,
     pub x0: f64,
     pub x1: f64,
-    /// What fits over it: nothing, the number, + 你纠正, + the title.
+    /// What fits over it: nothing, the number, + its tag (你纠正 / 没接着走 / 回头重来), + the title.
     pub number: bool,
-    pub tag: bool,
+    pub tag: Option<&'static str>,
     pub title: Option<String>,
+    /// On a route left behind (drawn grey, hatched).
+    pub left: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -450,8 +475,9 @@ impl Strip {
                 x0,
                 x1,
                 number: room >= m.number,
-                tag: t.corrected && room >= m.tag,
+                tag: t.tag().filter(|s| room >= m.tag * s.chars().count() as f64 / 3.0),
                 title: (room >= m.title).then(|| t.title.clone()),
+                left: t.left,
             });
             for r in &t.rounds {
                 let (rx0, rx1) = (l.x(r.a), l.x(r.b));
@@ -528,8 +554,9 @@ pub struct TurnCells {
     pub x0: usize,
     pub x1: usize,
     pub number: bool,
-    pub tag: bool,
+    pub tag: Option<&'static str>,
     pub title: Option<String>,
+    pub left: bool,
 }
 
 /// The strip in whole cells (a layout made with [`CELLS`]).
@@ -628,6 +655,7 @@ impl Layout {
                     number: t.number,
                     tag: t.tag,
                     title: t.title.clone(),
+                    left: t.left,
                 })
                 .collect(),
             gaps: self.gaps.iter().map(|g| (cell(g.x), cell(g.x + g.w) - cell(g.x), g.text.clone())).collect(),

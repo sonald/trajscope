@@ -39,7 +39,9 @@ fn main() -> std::io::Result<()> {
         return Ok(());
     }
     if strip {
-        print!("{}", fixtures_gen::write_all(&out, &fixtures_gen::strip())?);
+        let mut v = fixtures_gen::strip();
+        v.extend(fixtures_gen::strip_states());
+        print!("{}", fixtures_gen::write_all(&out, &v)?);
         return Ok(());
     }
     if let Some(steps) = long_turn {

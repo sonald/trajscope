@@ -121,6 +121,8 @@ fn three_hundred_turns_in_two_hundred_cells() {
                 index: i + 1,
                 title: format!("turn {i}"),
                 corrected: i % 7 == 0,
+                left: false,
+                again: false,
                 a,
                 b: a + 50_000,
                 rounds: vec![strip::Round {

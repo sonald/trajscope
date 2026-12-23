@@ -240,6 +240,9 @@ struct Level {
     highlight: Option<usize>,
     /// What was entered from here, for the breadcrumb: "子代理 Find slow queries".
     entered: String,
+    /// The call that started the subagent entered from here (its stretch is framed on the
+    /// session strip).
+    call_seq: Option<u32>,
 }
 
 /// The reader when a replay started: folds, the selected step, the turn on screen.
@@ -324,6 +327,8 @@ pub struct ReaderNav {
     /// The session strip and the 改动, kept while the session is the same: (file, events,
     /// subagent depth) they were made from.
     strip_cache: std::cell::RefCell<Option<(CacheKey, Arc<Strip>)>>,
+    /// Inside a subagent: the session's own strip, which the top row keeps showing.
+    top_strip: std::cell::RefCell<Option<Arc<Strip>>>,
     changes_cache: std::cell::RefCell<Option<(CacheKey, Arc<crate::changes::Changes>)>>,
 }
 
@@ -383,6 +388,7 @@ impl ReaderNav {
             awaited: None,
             looking: None,
             strip_cache: Default::default(),
+            top_strip: Default::default(),
             changes_cache: Default::default(),
         };
         if nav.traj.harness == tscope_model::Harness::Dataset {
@@ -1273,7 +1279,6 @@ impl ReaderNav {
     /// Short marks under the session strip (design/v4 B1), as times on it: the picked file's
     /// changes on the 改动 page, the picked line on the 原文 page, else the search's hits.
     pub fn strip_marks(&self) -> Vec<Millis> {
-        let strip = self.strip();
         let seqs: Vec<u32> = match self.page {
             Page::Changes => {
                 let c = self.changes_shared();
@@ -1288,9 +1293,96 @@ impl ReaderNav {
                 .collect(),
             _ => self.hits.clone(),
         };
-        let mut out: Vec<Millis> = seqs.into_iter().filter_map(|s| strip.time_of(s)).collect();
+        let mut out: Vec<Millis> = seqs.into_iter().filter_map(|s| self.strip_time(s)).collect();
         out.dedup();
         out
+    }
+
+    /// The outermost subagent level's parent (the session you opened), when inside one.
+    fn root_level(&self) -> Option<&Level> {
+        self.history.iter().find_map(|p| match p {
+            Place::Up(l) => Some(&**l),
+            Place::Here { .. } => None,
+        })
+    }
+
+    /// The file of the session you opened (inside a subagent too).
+    pub fn top_path(&self) -> &str {
+        self.root_level().map_or(self.traj.path.as_str(), |l| l.traj.path.as_str())
+    }
+
+    /// The strip the top row draws: the session you opened, also inside a subagent (whose own
+    /// strip, [`Self::strip`], the outline's turn bars use).
+    pub fn top_strip(&self) -> Arc<Strip> {
+        match &*self.top_strip.borrow() {
+            Some(s) if self.depth() > 0 => s.clone(),
+            _ => self.strip(),
+        }
+    }
+
+    /// Inside a subagent: the stretch of the top strip its call took (the outermost call when
+    /// nested), framed there.
+    pub fn strip_frame(&self) -> Option<(Millis, Millis)> {
+        let l = self.root_level()?;
+        let seq = l.call_seq?;
+        let s = self.top_strip();
+        let at = s.time_of(seq)?;
+        if !s.timed {
+            // A step is a cell, its time its middle.
+            let half = crate::strip::STEP / 2;
+            return Some((at - half, at + half));
+        }
+        let end = l.traj.tool_call(seq).and_then(|c| c.result.as_ref()).and_then(|r| r.ts).unwrap_or(at);
+        Some((at, end.max(at)))
+    }
+
+    /// The turn the top strip shows in ink: the one on screen, or inside a subagent the turn it
+    /// was started from. None on the 概览 (the whole session).
+    pub fn strip_focus(&self) -> Option<usize> {
+        match self.root_level() {
+            // The turn whose call started the subagent.
+            Some(l) => l
+                .model
+                .turns
+                .iter()
+                .find(|t| l.call_seq.is_some_and(|s| t.calls.iter().any(|c| c.seq == s)))
+                .or_else(|| l.model.turns.get(l.turn))
+                .map(|t| t.index),
+            None => self.current().map(|t| t.index).filter(|_| self.page != Page::Overview),
+        }
+    }
+
+    /// Where an event is on the top strip. Inside a subagent its own clock times are used (they
+    /// fall within its call's stretch); a strip without clock times has no place for them.
+    fn strip_time(&self, seq: u32) -> Option<Millis> {
+        if self.depth() == 0 {
+            return self.strip().time_of(seq);
+        }
+        if !self.top_strip().timed {
+            return None;
+        }
+        let i = (seq.checked_sub(self.traj.first_seq)? as usize).min(self.traj.events.len().checked_sub(1)?);
+        self.traj.events[..=i].iter().rev().find_map(|e| e.ts)
+    }
+
+    /// Inside a subagent, the line under the title: "7 步 · 2 分 20 秒 · 没有出错".
+    pub fn subagent_facts(&self) -> Option<String> {
+        self.root_level()?;
+        let m = &self.model;
+        let steps: usize = m.turns.iter().map(|t| t.n_steps).sum();
+        let errors = self
+            .traj
+            .events
+            .iter()
+            .filter(|e| matches!(&e.kind, EventKind::ToolCall(c) if c.result.as_ref().is_some_and(|r| r.is_error)))
+            .count();
+        let ts: Vec<Millis> = self.traj.events.iter().filter_map(|e| e.ts).collect();
+        let mut parts = vec![format!("{steps} 步")];
+        if let (Some(a), Some(b)) = (ts.iter().min(), ts.iter().max()) {
+            parts.push(crate::reader::duration_text(b - a));
+        }
+        parts.push(if errors == 0 { "没有出错".into() } else { format!("{errors} 处出错") });
+        Some(parts.join(" · "))
     }
 
     /// What `tscope read --dump` prints for the same state: same options, this turn only.
@@ -1983,6 +2075,12 @@ impl ReaderNav {
                 }
             }
             RowKind::Note if row.seq.is_some() => self.show_page(Page::Raw),
+            RowKind::Note if row.tag == "分支" => {
+                if let Some(to) = self.current().and_then(|t| t.rewound_from) {
+                    self.push();
+                    self.go_turn(Some(to));
+                }
+            }
             _ => {}
         }
     }
@@ -2092,6 +2190,7 @@ impl ReaderNav {
                 self.copy_menu = false;
                 self.clear_search();
                 if self.depth() == 0 {
+                    *self.top_strip.borrow_mut() = None;
                     if let Some(t) = self.pending_whole.take() {
                         self.replace(t);
                     }
@@ -2107,6 +2206,15 @@ impl ReaderNav {
     /// Does nothing if the subagent's file was not found.
     pub fn enter_subagent(&mut self, agent_id: &str, title: &str) {
         let Some(mut sub) = self.traj.subagent(agent_id).cloned() else { return };
+        let call_seq = self.traj.events.iter().find_map(|e| match &e.kind {
+            EventKind::ToolCall(c) if c.result.as_ref().and_then(|r| r.agent_id.as_deref()) == Some(agent_id) => {
+                Some(e.seq)
+            }
+            _ => None,
+        });
+        if self.depth() == 0 {
+            *self.top_strip.borrow_mut() = Some(self.strip());
+        }
         // Reading something else now: stop following the latest turn.
         self.following = false;
         // Subagent files sit side by side, so one subagent can link to another it started:
@@ -2124,6 +2232,7 @@ impl ReaderNav {
             focus: self.focus.take(),
             highlight: self.highlight.take(),
             entered: format!("子代理 {title}"),
+            call_seq,
         };
         self.history.push(Place::Up(Box::new(up)));
         // The panel is about the session's own events: closed, and an answer on its way dropped.
@@ -2577,6 +2686,10 @@ fn push_block_rows(out: &mut Vec<Row>, turn: usize, b: &Block, depth: u8, hits: 
             }
             .to_string();
             r.failed = matches!(kind, NoteKind::Broken);
+            // The 回头重来 card: Enter shows the route that was left.
+            if matches!(kind, NoteKind::Branch) && text.starts_with("回头重来") {
+                r.focusable = true;
+            }
             // A record nothing recognises (01 RDR-9): Enter shows it as a tree, on the 原文 page.
             if matches!(kind, NoteKind::Unknown) {
                 r.focusable = true;

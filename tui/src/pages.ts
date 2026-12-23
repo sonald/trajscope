@@ -32,6 +32,8 @@ interface Styles {
   /** In a panel: a line that says what failed, faint text. */
   panelBad: any
   panelMuted: any
+  /** In a panel: what a band or card leads with. */
+  panelBold: any
   /** The palette's colours, when the app knows them (for marks drawn on the selection). */
   pal?: Json
 }
@@ -147,6 +149,7 @@ function styles(frame: Frame, ui: Ui): Styles {
       selBold: frame.styles.style({ fg: c.ink, bg: c.sel, bold: true }),
       panelBad: frame.styles.style({ fg: c.bad, bg: c.code }),
       panelMuted: frame.styles.style({ fg: c.muted, bg: c.code }),
+      panelBold: frame.styles.style({ fg: c.ink, bg: c.code, bold: true }),
       pal: c,
     }
   }
@@ -164,6 +167,7 @@ function styles(frame: Frame, ui: Ui): Styles {
     selBold: frame.styles.style({ inverse: true, bold: true }),
     panelBad: frame.styles.style({ fg: 1 }),
     panelMuted: frame.theme.muted,
+    panelBold: frame.styles.style({ bold: true }),
   }
   const bg = frame.background
   base = undefined
@@ -188,6 +192,7 @@ function styles(frame: Frame, ui: Ui): Styles {
     selBold: selOk ? frame.styles.style({ fg: c.ink, bg: c.sel, bold: true }) : own.selBold,
     panelBad: ink && reads(c.bad, c.code) ? frame.styles.style({ fg: c.bad, bg: c.code }) : own.bad,
     panelMuted: ink && reads(c.muted, c.code) ? frame.styles.style({ fg: c.muted, bg: c.code }) : own.muted,
+    panelBold: ink ? frame.styles.style({ fg: c.ink, bg: c.code, bold: true }) : own.bold,
     pal: selOk ? c : undefined,
   }
 }
@@ -888,8 +893,16 @@ function reader(frame: Frame, area: Rect, ui: Ui, st: Styles) {
   let x = area.x + 1
   const tabsW = TABS.reduce((w, [, name]) => w + widthOf(name) + 4, 0)
   const room = area.columns - tabsW - 2
-  const head = p.trail?.length ? `${p.trail.join(" › ")} › ${p.title}` : p.title
-  for (const [s, style] of [[p.project ?? "", st.muted], [head, st.bold], [p.meta ?? "", st.muted]] as [string, any][]) {
+  // Inside a subagent: where Backspace goes, what it is, its steps and time.
+  const trail: string[] = p.trail ?? []
+  const up = trail.length >= 2 ? `‹ ${trail[trail.length - 2]}` : ""
+  const head = p.sub && trail.length ? `子代理：${trail[trail.length - 1].replace(/^子代理 /, "")}` : p.title
+  // Being written: following the latest turn, or how to catch up.
+  const live = p.live ? (p.following ? "● 正在写入 · 跟着最新" : "● 正在写入  End 跟到最新") : ""
+  const parts: [string, any][] = p.sub
+    ? [[up, st.muted], [head, st.bold], [p.sub, st.muted], [live, st.accent]]
+    : [[p.project ?? "", st.muted], [head, st.bold], [p.meta ?? "", st.muted], [live, st.accent]]
+  for (const [s, style] of parts) {
     if (!s || x >= area.x + room) continue
     const w = Math.min(widthOf(s), area.x + room - x)
     put(frame, x, area.y, s, w, style)
@@ -902,18 +915,29 @@ function reader(frame: Frame, area: Rect, ui: Ui, st: Styles) {
     tx += widthOf(name) + 4
   }
   let y = area.y + 2
+  // A dataset sample: how it was scored, above the strip.
+  if (p.card) {
+    const c = p.card
+    if (st.panel) paint(frame, { x: area.x, y, columns: area.columns, rows: 1 }, st.panel)
+    const which = c.sample ? `第 ${c.sample[0]} / ${c.sample[1]} 条采样` : c.head
+    const verdict = `${c.passed === false ? "✗ " : c.passed === true ? "✓ " : ""}${c.verdict}`
+    const keys = c.sample ? `${c.keys ?? "[ ]"} 换这道题的另一条采样` : ""
+    let cx = area.x + 2
+    put(frame, cx, y, which, widthOf(which), st.panelBold)
+    cx += widthOf(which) + 3
+    put(frame, cx, y, verdict, widthOf(verdict), c.passed === false ? st.panelBad : st.panelBold)
+    cx += widthOf(verdict) + 3
+    const room = Math.max(0, area.columns - (cx - area.x) - widthOf(keys) - 4)
+    put(frame, cx, y, c.detail, Math.min(room, widthOf(c.detail)), st.panelMuted)
+    if (keys) right(frame, area.x, y, keys, area.columns - 2, st.panelMuted)
+    y += 2
+  }
   // The session strip: three lines.
   if (ui.strip?.cells) {
     strip(frame, { x: area.x + 1, y, columns: area.columns - 2, rows: 3 }, ui.strip, st)
     y += 4
   }
   const body: Rect = { x: area.x + 2, y, columns: area.columns - 4, rows: area.y + area.rows - 1 - y }
-  if (p.card) {
-    put(frame, body.x, y++, p.card.head, body.columns, st.muted)
-    put(frame, body.x, y, `${p.card.verdict}：`, 14, p.card.passed === false ? st.bad : st.bold)
-    put(frame, body.x + widthOf(p.card.verdict) + 2, y++, p.card.detail, body.columns - 16, st.muted)
-    y++
-  }
   if (p.marks?.length) put(frame, body.x, y++, `整条标了：${p.marks.join(" · ")}`, body.columns, st.accent)
   if (p.search?.on || p.search?.query) {
     const s = p.search
@@ -955,16 +979,32 @@ function strip(frame: Frame, r: Rect, s: Json, st: Styles) {
     put(frame, x, r.y, n, w, mine ? st.bold : st.muted)
     x += widthOf(n) + 1
     if (t.tag && x < r.x + t.x1) {
-      put(frame, x, r.y, "你纠正", r.x + t.x1 - x, st.bad)
-      x += 7
+      // 你纠正 in red; 回头重来 bold; 没接着走 faint like the route it names.
+      const style = t.tag === "你纠正" ? st.bad : t.tag === "回头重来" ? st.bold : st.muted
+      put(frame, x, r.y, t.tag, r.x + t.x1 - x, style)
+      x += widthOf(t.tag) + 1
     }
     if (t.title && x < r.x + t.x1 - 2) put(frame, x, r.y, t.title, r.x + t.x1 - x - 1, mine ? st.bold : st.muted)
   }
-  // 2: the track.
+  // 2: the track. Turns on a route left behind (回头重来) are grey and hatched; inside a
+  // subagent everything outside its call's stretch is faded.
+  const left = new Set((c.turns as Json[]).filter((t) => t.left).map((t) => t.index))
+  const frameAt: [number, number] | null = s.frame ?? null
   for (const run of c.runs) {
-    const set = dim && run.turn !== on ? st.faint : st.kind
     const k = run.kind ?? "track"
+    if (left.has(run.turn)) {
+      text(frame, r.x + run.x0, r.y + 1, "╱".repeat(run.x1 - run.x0), st.muted)
+      continue
+    }
     const glyph = k === "subagent" ? "▚" : k === "track" ? "▁" : "▆"
+    if (frameAt) {
+      for (let x = run.x0; x < run.x1; x++) {
+        const inside = x >= frameAt[0] && x < frameAt[1]
+        text(frame, r.x + x, r.y + 1, glyph, (inside ? st.kind : st.faint)[k] ?? st.faint.track)
+      }
+      continue
+    }
+    const set = dim && run.turn !== on ? st.faint : st.kind
     text(frame, r.x + run.x0, r.y + 1, glyph.repeat(run.x1 - run.x0), set[k] ?? set.track)
   }
   for (const [x, w, t] of c.gaps as [number, number, string][]) {
@@ -978,6 +1018,14 @@ function strip(frame: Frame, r: Rect, s: Json, st: Styles) {
   const legend = below ? 0 : LEGEND.reduce((w, [, , name]) => w + widthOf(name) + 4, 0)
   const legendX = r.x + r.columns - legend
   const taken: [number, number][] = []
+  // The subagent's stretch, framed from below: ╰──╯.
+  if (frameAt) {
+    const [a, b] = frameAt
+    const w = Math.max(1, b - a)
+    const line = w === 1 ? "▔" : "╰" + "─".repeat(Math.max(0, w - 2)) + "╯"
+    put(frame, r.x + a, r.y + 2, line, w, st.bold)
+    taken.push([a, a + w])
+  }
   for (const x of c.fails as number[]) {
     text(frame, r.x + x, r.y + 2, "✗", st.bad)
     taken.push([x, x + 1])
@@ -994,7 +1042,7 @@ function strip(frame: Frame, r: Rect, s: Json, st: Styles) {
     put(frame, r.x + x, r.y + 2, t, w, st.muted)
     taken.push([x, x + w])
   }
-  if (!below) legendAt(frame, legendX, r.y + 2, st)
+  if (!below) legendAt(frame, legendX, r.y + 2, st, undefined, s.timed === false)
 }
 
 /** On the 改动 page the strip's marks are the file's changes: the legend goes to the foot line,
@@ -1003,9 +1051,16 @@ function legendBelow(s: Json): boolean {
   return !!s?.marks?.length && !!s.changes
 }
 
-function legendAt(frame: Frame, x: number, y: number, st: Styles, extra?: string) {
+/** Without clock times each cell is a step (a dataset sample). */
+const LEGEND_STEPS: [string, string, string][] = [
+  ["model", "▆", "模型的一步"],
+  ["tool", "▆", "工具的一步"],
+  ["fail", "▆", "工具报错"],
+]
+
+function legendAt(frame: Frame, x: number, y: number, st: Styles, extra?: string, steps = false) {
   let lx = x
-  for (const [k, glyph, name] of LEGEND) {
+  for (const [k, glyph, name] of steps ? LEGEND_STEPS : LEGEND) {
     text(frame, lx, y, glyph, st.kind[k])
     put(frame, lx + 1, y, name, widthOf(name), st.muted)
     lx += widthOf(name) + 4
@@ -1402,7 +1457,13 @@ function outlineCol(frame: Frame, r: Rect, p: Json, st: Styles) {
 }
 
 /** The lines a row takes, and how to draw them. */
+/** The 回头重来 card (design/v4 B1 states): three lines in the conversation. */
+function isRewind(row: Json): boolean {
+  return row.kind === "note" && row.tag === "分支" && String(row.title ?? "").startsWith("回头重来")
+}
+
 function rowLines(row: Json, i: number): number {
+  if (isRewind(row)) return 4
   switch (row.kind) {
     case "prompt":
       return 5
@@ -1451,6 +1512,20 @@ function rowsCol(frame: Frame, r: Rect, ui: Ui, st: Styles) {
         right(frame, trackX, y + 4, last[1], trackW, st.muted)
       }
       y += 5
+      continue
+    }
+    if (isRewind(row)) {
+      const [head, route, first] = String(row.title).split("\n")
+      const box: Rect = { x: r.x + 1, y, columns: r.columns - 2, rows: 3 }
+      if (st.panel) paint(frame, box, st.panel)
+      if (on) for (let k = 0; k < 3; k++) text(frame, r.x, y + k, "▌", st.selBold)
+      put(frame, box.x + 1, y, `↶ ${head ?? ""}`, box.columns - 2, st.panelBold)
+      // The hint about the hatching goes first when the line is short of room.
+      const routeLine = widthOf(route ?? "") > box.columns - 4 ? (route ?? "").replace(/(）。).*$/, "$1") : (route ?? "")
+      put(frame, box.x + 3, y + 1, routeLine, widthOf(routeLine), st.panelMuted)
+      put(frame, box.x + 3, y + 2, "看那条路线 Enter", 16, st.panelBold)
+      put(frame, box.x + 21, y + 2, first ?? "", Math.min(widthOf(first ?? ""), box.columns - 22), st.panelMuted)
+      y += 4
       continue
     }
     if (row.kind === "reply") {

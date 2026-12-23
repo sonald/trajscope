@@ -38,6 +38,11 @@ fn counts(a: u32, r: u32) -> String {
 }
 
 impl ReaderView {
+    /// The keys that go to the task's other samples ("[ ]"), from the key table.
+    pub(super) fn sample_keys(&self) -> String {
+        self.keymap.hints(&[("reader.prev_turn reader.next_turn", "")]).remove(0).0
+    }
+
     /// The keys under a page's column, from the key table.
     fn foot_keys(&self, p: Palette) -> Div {
         let mut d =

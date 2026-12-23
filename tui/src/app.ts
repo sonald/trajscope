@@ -124,12 +124,17 @@ export function createApp(core: Backend, redraw: () => void = () => {}, colors: 
   // While a model request runs in the core, ask for the state now and then until it is done.
   let polling: ReturnType<typeof setTimeout> | undefined
   // A playing 回放 is moved on by the core between these asks too.
+  // A session being written is asked about once a second: the core reads what was appended.
   const poll = (vm: Json) => {
-    if (!(vm?.busy || vm?.page?.replay?.playing) || polling) return
-    polling = setTimeout(() => {
-      polling = undefined
-      run(async () => settle(await core.call("state")))
-    }, POLL_MS)
+    const live = vm?.screen === "reader" && !!vm?.page?.live
+    if (!(vm?.busy || vm?.page?.replay?.playing || live) || polling) return
+    polling = setTimeout(
+      () => {
+        polling = undefined
+        run(async () => settle(await core.call("state")))
+      },
+      vm?.busy || vm?.page?.replay?.playing ? POLL_MS : 1000,
+    )
   }
 
   const settle = async (vm: Json) => {
