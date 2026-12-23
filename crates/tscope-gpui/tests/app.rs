@@ -306,6 +306,22 @@ fn the_task_table_opens_a_sample_and_comes_back(cx: &mut TestAppContext) {
     });
     assert_eq!((screen, n), (Screen::Group, 2));
     assert_eq!(summary, "2 条采样，通过 1 条 · 每一步都一样");
+    // design/v4 5c: c puts the cursor's sample beside the one with the other result; Esc comes
+    // back on it.
+    app.update(cx, |v, cx| {
+        v.cursor = 1;
+        cx.notify();
+    });
+    cx.simulate_keystrokes("c");
+    let (screen, title, said) = app.read_with(cx, |v, _| {
+        (v.screen, v.compare.as_ref().map(|c| c.title.clone()), v.compare.as_ref().map(|c| c.said.clone()))
+    });
+    assert_eq!(
+        (screen, title.as_deref(), said.as_deref()),
+        (Screen::Compare, Some("采样 2 和采样 1"), Some("每一步都一样"))
+    );
+    cx.simulate_keystrokes("escape");
+    assert_eq!(app.read_with(cx, |v, _| (v.screen, v.cursor)), (Screen::Group, 1));
     let path = app.read_with(cx, |v, _| v.group.as_ref().unwrap().samples[1].path.clone());
     app.update_in(cx, |v, window, cx| v.open_session(&path, window, cx));
     // 05 M3-5: ] goes to the task's other sample, and the card says which.

@@ -95,7 +95,10 @@ pub struct Shell {
     pub task_page: Option<crate::task_view::Page>,
     pub task_preview: Option<crate::task_view::Preview>,
     pub group: Option<crate::group::Group>,
-    pub compare: Option<crate::compare::Compare>,
+    /// 一道题的采样 as the page draws it (design/v4 b3-group).
+    pub group_page: Option<crate::group_view::GroupPage>,
+    /// 两条对比 (design/v4 b3-compare).
+    pub compare: Option<crate::group_view::PairPage>,
     // 统计
     pub stats_span: Span,
     pub stats_query: String,
@@ -214,6 +217,7 @@ impl Shell {
             task_page: None,
             task_preview: None,
             group: None,
+            group_page: None,
             compare: None,
             stats_span: Span::Week,
             stats_query: Span::Week.tql(),
@@ -507,7 +511,8 @@ impl Shell {
         match crate::datasets::remove(&self.data, &name) {
             Ok(()) => {
                 if self.dataset.as_deref() == Some(name.as_str()) {
-                    (self.dataset, self.tasks, self.group, self.compare) = (None, None, None, None);
+                    (self.dataset, self.tasks, self.group, self.group_page, self.compare) =
+                        (None, None, None, None, None);
                     (self.task_page, self.task_preview) = (None, None);
                 }
                 let at = self.cursor;
@@ -600,18 +605,20 @@ impl Shell {
                 (self.task_page, self.tasks, self.task_preview) = (Some(page), Some(t), None);
             }
         }
-        if let Some(task) = self.group.as_ref().map(|g| g.task_id.clone())
-            && let Ok(g) = crate::group::group_at(&self.data, &name, &task)
-        {
-            self.group = Some(g);
+        if let Some(task) = self.group.as_ref().map(|g| g.task_id.clone()) {
+            let config = self.config();
+            if let Ok((g, page)) = crate::group_view::group_page(&self.data, &name, &task, config.as_deref()) {
+                (self.group, self.group_page) = (Some(g), Some(page));
+            }
         }
     }
 
     pub fn show_group(&mut self, task: &str) {
         let Some(name) = self.dataset.clone() else { return };
-        match crate::group::group_at(&self.data, &name, task) {
-            Ok(g) => {
-                self.group = Some(g);
+        let config = self.config();
+        match crate::group_view::group_page(&self.data, &name, task, config.as_deref()) {
+            Ok((g, page)) => {
+                (self.group, self.group_page) = (Some(g), Some(page));
                 self.screen = Screen::Group;
                 self.cursor = 0;
             }
@@ -619,21 +626,49 @@ impl Shell {
         }
     }
 
-    /// The cursor's sample beside the first (the second, when the cursor is on the first).
+    /// The task before or after this one in the table (as the table has them now): `←` `→`.
+    pub fn step_task(&mut self, forward: bool) {
+        let Some(t) = &self.tasks else { return };
+        let Some(now) = self.group.as_ref().map(|g| g.task_id.clone()) else { return };
+        let ids: Vec<&str> = t.rows.iter().map(|r| r.task_id.as_str()).collect();
+        let Some(i) = ids.iter().position(|id| *id == now) else { return };
+        let next = if forward { i + 1 } else { i.wrapping_sub(1) };
+        if let Some(id) = ids.get(next).map(|s| s.to_string()) {
+            self.show_group(&id);
+        }
+    }
+
+    /// The cursor's sample beside the one `c` picks ([`crate::group_view::compare_with`]).
     pub fn compare_samples(&mut self) {
         let Some(g) = &self.group else { return };
-        if g.samples.len() < 2 {
-            return;
-        }
-        let other = if self.cursor == 0 { 1 } else { 0 };
-        let (a, b) = (g.samples[other].path.clone(), g.samples[self.cursor].path.clone());
-        match crate::compare::compare_files(&a, &b) {
+        let Some(other) = crate::group_view::compare_with(g, self.cursor) else { return };
+        match crate::group_view::pair_page(g, self.cursor, other) {
             Ok(c) => {
                 self.compare = Some(c);
                 self.screen = Screen::Compare;
+                self.cursor = 0;
             }
             Err(e) => self.fail(e),
         }
+    }
+
+    /// `x` on 两条对比: another sample on the right.
+    pub fn swap_right(&mut self) {
+        let (Some(g), Some(c)) = (&self.group, &self.compare) else { return };
+        let Some(next) = crate::group_view::next_right(g, c.left.i, c.right.i) else { return };
+        match crate::group_view::pair_page(g, c.left.i, next) {
+            Ok(c) => {
+                self.compare = Some(c);
+                self.cursor = 0;
+            }
+            Err(e) => self.fail(e),
+        }
+    }
+
+    /// Back from 两条对比: the group, on the left one.
+    fn leave_compare(&mut self) {
+        self.cursor = self.compare.as_ref().map_or(0, |c| c.left.i);
+        self.screen = Screen::Group;
     }
 
     pub fn enter_settings(&mut self) {
@@ -1479,15 +1514,29 @@ impl Shell {
                 true
             }
             (Screen::Group, "backspace" | "escape") => {
+                // Back to the table, on this task.
+                let task = self.group.as_ref().map(|g| g.task_id.clone());
                 self.screen = Screen::Tasks;
+                if let Some(i) = task.and_then(|id| self.tasks.as_ref()?.rows.iter().position(|r| r.task_id == id)) {
+                    self.cursor = i;
+                    self.sync_task_preview();
+                }
                 true
             }
             (Screen::Group, "c") => {
                 self.compare_samples();
                 true
             }
+            (Screen::Group, "left" | "right") => {
+                self.step_task(k == "right");
+                true
+            }
             (Screen::Compare, "backspace" | "escape") => {
-                self.screen = Screen::Group;
+                self.leave_compare();
+                true
+            }
+            (Screen::Compare, "x") => {
+                self.swap_right();
                 true
             }
             (Screen::Datasets, "delete") => {
@@ -1562,7 +1611,8 @@ impl Shell {
             Screen::Stats => self.stats.as_ref().map_or(0, |p| p.top.len()),
             Screen::Settings => SETTING_ROWS.len(),
             Screen::Review => self.review.as_ref().map_or(0, |r| r.len()),
-            Screen::Reader | Screen::Compare | Screen::Judges => 0,
+            Screen::Compare => self.compare.as_ref().map_or(0, |c| c.rows.len()),
+            Screen::Reader | Screen::Judges => 0,
         }
     }
 
@@ -1619,7 +1669,17 @@ impl Shell {
                     self.open(&p);
                 }
             }
-            Screen::Reader | Screen::Compare | Screen::Settings | Screen::Judges => {}
+            // In the conversation, at that step (the left one's, else the right one's).
+            Screen::Compare => {
+                if let Some((p, seq)) = self.compare.as_ref().and_then(|c| c.open_at(i)) {
+                    self.open(&p);
+                    if let Some(r) = &mut self.reader {
+                        r.show_page(Page::Convo);
+                        r.go_to_seq(seq);
+                    }
+                }
+            }
+            Screen::Reader | Screen::Settings | Screen::Judges => {}
         }
     }
 
@@ -1727,14 +1787,17 @@ impl Shell {
                 }
                 None => Value::Null,
             },
-            Screen::Group => match &self.group {
-                Some(g) => json!({
-                    "dataset": g.dataset, "task": g.task_id, "summary": g.summary(), "prompt": g.prompt, "split_at": g.split_at,
-                    "samples": g.samples.iter().map(|s| json!({
-                        "label": s.label, "passed": s.passed, "result": s.result, "reward": s.reward, "steps": s.steps, "ending": s.ending,
-                        "at_split": s.at_split, "parts": s.reward_parts,
-                    })).collect::<Vec<_>>(),
-                }),
+            Screen::Group => match &self.group_page {
+                Some(g) => {
+                    let mut v = serde_json::to_value(g).unwrap_or(Value::Null);
+                    let km = &self.keymap;
+                    v["keys"] = json!({
+                        "down": km.hint("list.down"), "up": km.hint("list.up"), "open": km.hint("list.open"),
+                        "compare": km.hint("group.compare"), "prev": km.hint("group.prev_task"),
+                        "next": km.hint("group.next_task"), "back": km.hint("group.back"),
+                    });
+                    v
+                }
                 None => Value::Null,
             },
             Screen::Stats => match &self.stats {
@@ -1786,9 +1849,18 @@ impl Shell {
                 })));
                 v
             }),
-            Screen::Compare => {
-                self.compare.as_ref().map_or(Value::Null, |c| serde_json::to_value(c).unwrap_or(Value::Null))
-            }
+            Screen::Compare => match &self.compare {
+                Some(c) => {
+                    let mut v = serde_json::to_value(c).unwrap_or(Value::Null);
+                    let km = &self.keymap;
+                    v["keys"] = json!({
+                        "down": km.hint("list.down"), "up": km.hint("list.up"), "open": km.hint("list.open"),
+                        "swap": km.hint("compare.swap"), "back": km.hint("compare.back"),
+                    });
+                    v
+                }
+                None => Value::Null,
+            },
             Screen::Settings => match &self.llm {
                 Some(env) => {
                     let s = crate::llm::Settings::load(&env.config).unwrap_or_default();

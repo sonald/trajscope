@@ -321,6 +321,17 @@ test("datasets: the task table, a task's samples, one sample and its card", asyn
   await a.press("enter")
   assert.equal(a.ui.vm.screen, "group")
   assert.match(a.screen(), /前 1 步两条都一样，从第 2 步开始走岔/)
+  // design/v4 5c: the cells, the steps after they part, the chosen one's steps; c beside the other result.
+  assert.match(a.screen(), /走岔之后：第 2–3 步各自做了什么/)
+  assert.match(a.screen(), /Enter 打开这条 +c 和采样 2 对比/)
+  await a.press("c")
+  assert.equal(a.ui.vm.screen, "compare")
+  assert.equal(a.ui.vm.page.title, "采样 1 和采样 2")
+  assert.match(a.screen(), /采样 1 和采样 2 +前 1 步一样；之后采样 1 走了/)
+  assert.match(a.screen(), /x 换一条来比/)
+  await a.press("escape")
+  assert.equal(a.ui.vm.screen, "group")
+  assert.equal(a.ui.vm.cursor, 0)
   await a.press("enter")
   assert.equal(a.ui.vm.screen, "reader")
   // The sample band above the strip (B1 states): which sample, its verdict, how to switch.

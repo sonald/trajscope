@@ -6,6 +6,7 @@ mod datasets;
 mod dropped;
 mod export;
 mod first;
+mod group;
 mod home;
 mod judges;
 mod mapping;
@@ -214,6 +215,8 @@ pub struct AppView {
     pub task_preview: Option<tscope_service::task_view::Preview>,
     task_preview_work: Option<Task<()>>,
     tasks_scroll: ScrollHandle,
+    /// 两条对比's rows, scrolled to the cursor.
+    pair_scroll: ScrollHandle,
     /// The 统计 page: its span, the query box, the page, while working it out.
     pub stats_span: tscope_service::stats::Span,
     stats_query: Entity<InputState>,
@@ -221,9 +224,11 @@ pub struct AppView {
     review_query: Entity<InputState>,
     pub stats: Option<tscope_service::stats::Page>,
     loading_stats: Option<Task<()>>,
-    /// The task whose samples are shown.
+    /// The task whose samples are shown, and the page drawn from them (design/v4 b3-group).
     pub group: Option<tscope_service::group::Group>,
-    pub compare: Option<tscope_service::compare::Compare>,
+    pub group_page: Option<tscope_service::group_view::GroupPage>,
+    /// 两条对比 (design/v4 b3-compare).
+    pub compare: Option<tscope_service::group_view::PairPage>,
     /// The dialog, while it is open.
     pub opening: Option<Opening>,
     ds_input: Entity<InputState>,
@@ -421,6 +426,7 @@ impl AppView {
             task_preview: None,
             task_preview_work: None,
             tasks_scroll: ScrollHandle::new(),
+            pair_scroll: ScrollHandle::new(),
             stats_span: tscope_service::stats::Span::Week,
             stats_query,
             review: None,
@@ -428,6 +434,7 @@ impl AppView {
             stats: None,
             loading_stats: None,
             group: None,
+            group_page: None,
             compare: None,
             opening: None,
             ds_input,
@@ -792,9 +799,10 @@ impl AppView {
         let Some(name) = self.dataset.clone() else { return };
         self.read_tasks(true, cx);
         if let Some(task) = self.group.as_ref().map(|g| g.task_id.clone())
-            && let Ok(g) = tscope_service::group::group_at(&self.o.data, &name, &task)
+            && let Ok((g, page)) =
+                tscope_service::group_view::group_page(&self.o.data, &name, &task, self.o.config.as_deref())
         {
-            self.group = Some(g);
+            (self.group, self.group_page) = (Some(g), Some(page));
         }
         cx.notify();
     }
@@ -802,9 +810,9 @@ impl AppView {
     /// A task's samples side by side (reads its samples' files: a few, quick).
     pub fn show_group(&mut self, task_id: &str, cx: &mut Context<Self>) {
         let Some(name) = self.dataset.clone() else { return };
-        match tscope_service::group::group_at(&self.o.data, &name, task_id) {
-            Ok(g) => {
-                self.group = Some(g);
+        match tscope_service::group_view::group_page(&self.o.data, &name, task_id, self.o.config.as_deref()) {
+            Ok((g, page)) => {
+                (self.group, self.group_page) = (Some(g), Some(page));
                 self.screen = Screen::Group;
                 self.cursor = 0;
             }
@@ -1076,7 +1084,7 @@ impl AppView {
             self.refresh_review(window, cx);
             window.focus(&self.focus, cx);
             cx.notify();
-        } else if matches!(self.back_to, Screen::Tasks | Screen::Group | Screen::Stats) {
+        } else if matches!(self.back_to, Screen::Tasks | Screen::Group | Screen::Compare | Screen::Stats) {
             self.screen = self.back_to;
             if self.back_to != Screen::Stats {
                 self.reload_results(cx);
@@ -1132,7 +1140,9 @@ impl AppView {
         });
         self.reader = Some(reader);
         self.back_to = match self.screen {
-            Screen::Sessions | Screen::Tasks | Screen::Group | Screen::Stats | Screen::Review => self.screen,
+            Screen::Sessions | Screen::Tasks | Screen::Group | Screen::Compare | Screen::Stats | Screen::Review => {
+                self.screen
+            }
             _ => Screen::Home,
         };
         self.screen = Screen::Reader;
@@ -1264,12 +1274,19 @@ impl AppView {
         );
         let lists = matches!(
             self.screen,
-            Screen::Datasets | Screen::Tasks | Screen::Group | Screen::Stats | Screen::Settings | Screen::Review
+            Screen::Datasets
+                | Screen::Tasks
+                | Screen::Group
+                | Screen::Compare
+                | Screen::Stats
+                | Screen::Settings
+                | Screen::Review
         );
         let len = match self.screen {
             Screen::Datasets => self.ds_list.len(),
             Screen::Tasks => self.task_table.as_ref().map_or(0, |t| t.rows.len()),
             Screen::Group => self.group.as_ref().map_or(0, |g| g.samples.len()),
+            Screen::Compare => self.compare.as_ref().map_or(0, |c| c.rows.len()),
             Screen::Stats => self.stats.as_ref().map_or(0, |p| p.top.len()),
             Screen::Settings => settings::ROWS,
             Screen::Review => self.review.as_ref().map_or(0, |r| r.len()),
@@ -1313,6 +1330,9 @@ impl AppView {
                     self.tasks_scroll.scroll_to_item(self.cursor);
                     self.load_task_preview(cx);
                 }
+                if self.screen == Screen::Compare {
+                    self.pair_scroll.scroll_to_item(self.cursor);
+                }
             }
             (_, "k" | "up") if lists => {
                 self.cursor = self.cursor.saturating_sub(1);
@@ -1324,6 +1344,9 @@ impl AppView {
                 if self.screen == Screen::Tasks {
                     self.tasks_scroll.scroll_to_item(self.cursor);
                     self.load_task_preview(cx);
+                }
+                if self.screen == Screen::Compare {
+                    self.pair_scroll.scroll_to_item(self.cursor);
                 }
             }
             // 打开 HuggingFace 数据集, as the terminal has it.
@@ -1360,24 +1383,15 @@ impl AppView {
             (Screen::Stats, "/") => self.stats_query.update(cx, |s, cx| s.focus(window, cx)),
             (Screen::Stats, "escape") => self.enter_home(window, cx),
             (Screen::Tasks, "backspace" | "escape") => self.enter_datasets(window, cx),
-            (Screen::Group, "c") => {
-                // The cursor's sample beside the first (the second, when on the first).
-                if let Some(g) = self.group.as_ref().filter(|g| g.samples.len() >= 2) {
-                    let other = if self.cursor == 0 { 1 } else { 0 };
-                    match tscope_service::compare::compare_files(&g.samples[other].path, &g.samples[self.cursor].path) {
-                        Ok(c) => {
-                            self.compare = Some(c);
-                            self.screen = Screen::Compare;
-                        }
-                        Err(e) => self.notice = Some(format!("{e:#}")),
-                    }
-                }
+            (Screen::Group, "c") => self.compare_samples(cx),
+            (Screen::Group, "left" | "right") => self.step_task(key == "right", cx),
+            (Screen::Compare, "x") => self.swap_right(cx),
+            (Screen::Compare, "enter") => self.open_pair_row(self.cursor, window, cx),
+            (Screen::Compare, "backspace" | "escape") => {
+                self.cursor = self.compare.as_ref().map_or(0, |c| c.left.i);
+                self.screen = Screen::Group;
             }
-            (Screen::Compare, "backspace" | "escape") => self.screen = Screen::Group,
-            (Screen::Group, "backspace" | "escape") => {
-                self.screen = Screen::Tasks;
-                cx.notify();
-            }
+            (Screen::Group, "backspace" | "escape") => self.leave_group(cx),
             (Screen::Datasets, "escape") => self.enter_home(window, cx),
             (Screen::First, "enter") => self.enter_home(window, cx),
             (Screen::First, "a") => self.pick_folder(window, cx),
@@ -1579,209 +1593,6 @@ impl AppView {
 }
 
 impl AppView {
-    /// 数据集 (board Data-open, behind its dialog): the datasets imported, and the way to open
-    /// one from the Hub.
-    /// Two samples side by side, their steps aligned (05 M5-3): the same in faint, different
-    /// in ink, a step only one has against an empty cell.
-    fn compare_page(&self, p: Palette) -> Div {
-        use tscope_service::compare::Mark;
-        let Some(c) = self.compare.clone() else { return div() };
-        let cell = |s: &Option<tscope_service::compare::Side>, faint: bool| {
-            let d = div().flex_1().min_w_0().px(px(14.)).truncate();
-            match s {
-                Some(s) => d
-                    .text_color(if s.failed {
-                        p.bad
-                    } else if faint {
-                        p.faint
-                    } else {
-                        p.ink
-                    })
-                    .child(format!("{:>3}  {}", s.step, s.title)),
-                None => d.text_color(p.faint).child("—"),
-            }
-        };
-        let rows = c.rows.iter().map(|r| {
-            let faint = r.mark == Mark::Same;
-            div()
-                .flex()
-                .items_center()
-                .min_h(px(40.))
-                .border_b_1()
-                .border_color(p.line)
-                .font_family(self.o.theme.mono.clone())
-                .text_size(px(13.5))
-                .child(cell(&r.left, faint))
-                .child(div().flex_none().w(px(28.)).text_color(p.faint).child(match r.mark {
-                    Mark::Same => "=",
-                    Mark::Changed => "≠",
-                    Mark::OnlyLeft => "‹",
-                    Mark::OnlyRight => "›",
-                }))
-                .child(cell(&r.right, faint))
-        });
-        let head =
-            |t: String| div().flex_1().min_w_0().px(px(14.)).truncate().text_size(px(13.)).text_color(p.faint).child(t);
-        div().flex_1().min_h_0().flex().justify_center().child(
-            Self::column(1180.)
-                .gap(px(20.))
-                .child(div().text_size(px(14.)).text_color(p.muted).child("‹ 回到这道题的采样（Backspace）"))
-                .child(div().text_size(px(24.)).font_weight(FontWeight::SEMIBOLD).child("两条对比"))
-                .child(div().text_color(p.muted).child(c.summary()))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .flex()
-                                .py(px(8.))
-                                .child(head(c.left.clone()))
-                                .child(div().w(px(28.)))
-                                .child(head(c.right.clone())),
-                        )
-                        .children(rows),
-                ),
-        )
-    }
-
-    /// One task's samples side by side (board Data-group): a column per sample.
-    fn group_page(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let Some(g) = self.group.clone() else { return div() };
-        let n = g.samples.len().max(1) as f32;
-        let label_w = 0.16;
-        let col_w = (1.0 - label_w) / n;
-        let row = |name: String, cells: Vec<Div>| {
-            div()
-                .flex()
-                .items_center()
-                .py(px(13.))
-                .border_b_1()
-                .border_color(p.line)
-                .child(
-                    div()
-                        .flex_none()
-                        .w(relative(label_w))
-                        .px(px(14.))
-                        .text_size(px(14.))
-                        .text_color(p.muted)
-                        .child(name),
-                )
-                .children(cells.into_iter().map(|c| div().flex_none().w(relative(col_w)).px(px(14.)).child(c)))
-        };
-        let txt = |s: String| div().truncate().child(s);
-        let head = div()
-            .flex()
-            .py(px(10.))
-            .border_b_1()
-            .border_color(p.line)
-            .text_size(px(13.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(p.faint)
-            .child(div().flex_none().w(relative(label_w)))
-            .children(g.samples.iter().enumerate().map(|(i, s)| {
-                div()
-                    .flex_none()
-                    .w(relative(col_w))
-                    .px(px(14.))
-                    .when(i == self.cursor, |d| d.text_color(p.ink).bg(p.sel).rounded(px(6.)))
-                    .child(s.label.clone())
-            }));
-        let result = g
-            .samples
-            .iter()
-            .map(|s| {
-                let c = match s.passed {
-                    Some(true) => p.ink,
-                    Some(false) => p.bad,
-                    None => p.faint,
-                };
-                div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(c).child(s.result.clone())
-            })
-            .collect();
-        let short = |r: f64| format!("{r:.3}").trim_end_matches('0').trim_end_matches('.').to_string();
-        let reward = g.samples.iter().map(|s| txt(s.reward.map_or("没有".into(), short))).collect();
-        let steps = g.samples.iter().map(|s| txt(s.steps.to_string())).collect();
-        let ending = g.samples.iter().map(|s| txt(s.ending.clone())).collect();
-        let mut table =
-            div().flex().flex_col().child(head).child(row("结果".into(), result)).child(row("奖励".into(), reward));
-        if g.samples.iter().any(|s| !s.reward_parts.is_empty()) {
-            let parts = g
-                .samples
-                .iter()
-                .map(|s| {
-                    div().flex().flex_col().text_size(px(13.)).text_color(p.muted).children(s.reward_parts.iter().map(
-                        |(k, v)| div().truncate().child(format!("{} {}", k.trim_end_matches("_reward"), short(*v))),
-                    ))
-                })
-                .collect();
-            table = table.child(row("奖励分项".into(), parts));
-        }
-        table = table.child(row("步数".into(), steps)).child(row("结束方式".into(), ending));
-        if let Some(k) = g.split_at {
-            let at =
-                g.samples.iter().map(|s| txt(s.at_split.clone().unwrap_or_else(|| "（没有这一步）".into()))).collect();
-            table = table.child(row(format!("第 {k} 步"), at));
-        }
-        let open = g
-            .samples
-            .iter()
-            .enumerate()
-            .map(|(i, s)| {
-                let path = s.path.clone();
-                div().child(
-                    div()
-                        .id(("open-sample", i))
-                        .cursor_pointer()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.accent)
-                        .on_click(cx.listener(move |this, _, window, cx| this.open_session(&path, window, cx)))
-                        .child("打开 ›"),
-                )
-            })
-            .collect();
-        table = table.child(row(String::new(), open));
-        let back = div()
-            .id("group-back")
-            .cursor_pointer()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .text_size(px(14.))
-            .text_color(p.muted)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.screen = Screen::Tasks;
-                cx.notify();
-            }))
-            .child("‹")
-            .child(g.dataset.clone());
-        div().flex_1().min_h_0().flex().justify_center().child(
-            Self::column(1080.)
-                .gap(px(24.))
-                .child(back)
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.))
-                        .child(
-                            div()
-                                .text_size(px(24.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .line_height(relative(1.3))
-                                .child(g.task_id.clone()),
-                        )
-                        .child(div().text_color(p.muted).child(g.summary())),
-                )
-                .when(!g.prompt.is_empty(), |d| {
-                    d.child(
-                        div().max_w(px(720.)).text_color(p.muted).child(g.prompt.chars().take(400).collect::<String>()),
-                    )
-                })
-                .child(table),
-        )
-    }
-
     /// The 打开 HuggingFace 数据集 dialog over the page (board Data-open).
     fn dialog(&self, o: &Opening, p: Palette, cx: &mut Context<Self>) -> Div {
         use tscope_service::remote::size_text;
@@ -2006,14 +1817,18 @@ impl Render for AppView {
                 div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.tasks_page(p, window, cx))
             }
             Screen::Group => {
-                div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.group_page(p, cx))
+                div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.group_page(p, window, cx))
             }
             Screen::Stats => {
                 div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.stats_page(p, window, cx))
             }
-            Screen::Compare => {
-                div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.compare_page(p))
-            }
+            Screen::Compare => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(self.nav(p, cx))
+                .child(self.compare_page(p, window, cx)),
             Screen::Settings => {
                 div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.settings_page(p, cx))
             }

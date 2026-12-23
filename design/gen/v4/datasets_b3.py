@@ -45,12 +45,27 @@ def commands(t, k, n, ending):
     return cmds
 
 
-def trajectory(prompt, steps):
+def said(output, kind):
+    """A hand-written step's output as the command would print it: pytest's count of failures as it
+    is ("1 failed", "2 failed, 56 passed"), any other failure as a traceback ending in its error."""
+    if kind != 'err':
+        return output
+    if output[:1].isdigit():
+        return output
+    last = output if ':' in output else f'{output}: depth 1 != 2'
+    return 'Traceback (most recent call last):\n  File "reproduce.py", line 7, in <module>\n' + last
+
+
+def trajectory(prompt, steps, written=False):
     traj = [{'role': 'system', 'text': 'You are an autonomous programmer working in a repository.'},
             {'role': 'user', 'text': prompt}]
     for i, (cmd, output, kind) in enumerate(steps):
         traj.append({'role': 'ai', 'text': f'Step {i + 1}.\n```\n{cmd}\n```'})
-        traj.append({'role': 'user', 'text': ERR if kind == 'err' else (output or OK[i % len(OK)])})
+        if written:
+            text = said(output, kind)
+        else:
+            text = ERR if kind == 'err' else (output or OK[i % len(OK)])
+        traj.append({'role': 'user', 'text': text})
     return traj
 
 
@@ -76,7 +91,7 @@ def swe_mini():
             target = {'pass': True, 'fail': False, 'none': None, 'infra': False}[s['result']]
             rows.append({'instance_id': t['id'], 'model_name': 'demo-model', 'target': target,
                          'exit_status': EXIT[s['ending']], 'generated_patch': '', 'eval_logs': '',
-                         'trajectory': trajectory(t['prompt'], steps)})
+                         'trajectory': trajectory(t['prompt'], steps, 'steps' in s)})
             judged.append(s['judge'])
     with open(os.path.join(out, 'swe-mini.jsonl'), 'w') as f:
         for r in rows:

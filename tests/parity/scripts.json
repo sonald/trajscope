@@ -12,6 +12,8 @@
   {"name": "datasets-page-disarmed", "steps": [{"keys": ["d", "delete", "j", "k"]}]},
   {"name": "back-from-group", "steps": [{"keys": ["d", "enter", "enter", "j", "enter", "backspace", "backspace"]}]},
   {"name": "compare", "steps": [{"keys": ["d", "enter", "enter", "j", "c"]}]},
+  {"name": "compare-swap-back", "steps": [{"keys": ["d", "enter", "enter", "j", "c", "j", "x", "j", "escape"]}]},
+  {"name": "group-next-task", "steps": [{"keys": ["d", "enter", "enter", "right", "right", "left", "j", "escape"]}]},
   {"name": "raw-is-4", "steps": [{"keys": ["j", "enter", "4", "n"]}]},
   {"name": "changes-tab", "steps": [{"keys": ["j", "enter", "3", "j", "tab", "j", "enter", "backspace"]}]},
   {"name": "raw-lines", "steps": [{"keys": ["j", "enter", "4", "j", "j", "]", "tab", "[", "enter"]}]},

@@ -209,8 +209,34 @@ fn task_preview(p: Option<&tscope_service::task_view::Preview>) -> Value {
     p.map_or(Value::Null, |p| json!([p.head, p.split, p.same, p.at]))
 }
 
-fn group_results(g: Option<&tscope_service::group::Group>) -> Value {
-    g.map_or(Value::Null, |g| json!([g.summary(), g.samples.iter().map(|s| s.result.clone()).collect::<Vec<_>>()]))
+/// 一道题的采样 (design/v4 B3): the counts, where they part, each sample's result and whom `c`
+/// puts beside it, its steps' results.
+fn group_results(g: Option<&tscope_service::group_view::GroupPage>) -> Value {
+    g.map_or(Value::Null, |g| {
+        json!([
+            g.place,
+            g.count,
+            g.split,
+            g.judge,
+            g.samples
+                .iter()
+                .map(|s| json!([s.result, s.vs_text, s.judged, s.lines.iter().map(|l| &l.result).collect::<Vec<_>>()]))
+                .collect::<Vec<_>>()
+        ])
+    })
+}
+
+/// 两条对比: who is on each side, the sentence, the rows' marks.
+fn pair_state(c: Option<&tscope_service::group_view::PairPage>) -> Value {
+    c.map_or(Value::Null, |c| {
+        json!([
+            c.title,
+            c.said,
+            c.folded_span,
+            c.rows.iter().map(|r| serde_json::to_value(r.mark).unwrap()).collect::<Vec<_>>(),
+            c.summary
+        ])
+    })
 }
 
 /// 会话 (design/v4 B2): the selected session, where Tab put the keys, the filters as set.
@@ -295,9 +321,12 @@ fn shell_state(s: &Shell) -> Value {
         tscope_service::shell::Screen::Group => {
             v["cursor"] = json!(s.cursor);
             v["task"] = json!(s.group.as_ref().map(|g| g.task_id.clone()));
-            v["results"] = group_results(s.group.as_ref());
+            v["results"] = group_results(s.group_page.as_ref());
         }
-        tscope_service::shell::Screen::Compare => v["compare"] = json!(s.compare.as_ref().map(|c| c.summary())),
+        tscope_service::shell::Screen::Compare => {
+            v["cursor"] = json!(s.cursor);
+            v["compare"] = pair_state(s.compare.as_ref());
+        }
         tscope_service::shell::Screen::Settings => {
             v["cursor"] = json!(s.cursor);
             v["settings"] = settings_state(&s.llm.as_ref().unwrap().config);
@@ -323,7 +352,7 @@ fn gpui_state(app: &Entity<AppView>, cx: &mut VisualTestContext) -> Value {
             v.task_tab.text(),
             v.group.as_ref().map(|g| g.task_id.clone()),
             v.reader().cloned(),
-            v.compare.as_ref().map(|c| c.summary()),
+            pair_state(v.compare.as_ref()),
         )
     });
     let export = app.read_with(cx, |v, _| sheet_state(v.export.as_ref()));
@@ -355,9 +384,12 @@ fn gpui_state(app: &Entity<AppView>, cx: &mut VisualTestContext) -> Value {
         Screen::Group => {
             out["cursor"] = json!(cursor);
             out["task"] = json!(task);
-            out["results"] = app.read_with(cx, |v, _| group_results(v.group.as_ref()));
+            out["results"] = app.read_with(cx, |v, _| group_results(v.group_page.as_ref()));
         }
-        Screen::Compare => out["compare"] = json!(compare),
+        Screen::Compare => {
+            out["cursor"] = json!(cursor);
+            out["compare"] = compare;
+        }
         Screen::Settings => {
             out["cursor"] = json!(cursor);
             out["settings"] = settings_state(&root().join("target/parity/data/config"));

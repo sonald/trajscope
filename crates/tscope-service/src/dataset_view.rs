@@ -303,29 +303,29 @@ pub(crate) fn mapping_used(
 
 /// "文件 + 模块 + 实体" from `reward_dict.file_reward + reward_dict.module_reward + …`.
 fn parts_text(expr: &str) -> String {
-    expr.split('+')
-        .map(|p| {
-            let last = p.trim().rsplit('.').next().unwrap_or_default();
-            let word = last.trim_end_matches("_reward").trim_end_matches("_score");
-            match word {
-                "file" => "文件".to_string(),
-                "module" => "模块".to_string(),
-                "entity" => "实体".to_string(),
-                "format" => "格式".to_string(),
-                "correct" | "correctness" => "正确".to_string(),
-                w => w.to_string(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" + ")
+    expr.split('+').map(part_word).collect::<Vec<_>>().join(" + ")
 }
 
-fn number_text(x: f64) -> String {
+/// A reward part's name in a word: `reward_dict.file_reward` → "文件".
+pub(crate) fn part_word(p: &str) -> String {
+    let last = p.trim().rsplit('.').next().unwrap_or_default();
+    let word = last.trim_end_matches("_reward").trim_end_matches("_score");
+    match word {
+        "file" => "文件".to_string(),
+        "module" => "模块".to_string(),
+        "entity" => "实体".to_string(),
+        "format" => "格式".to_string(),
+        "correct" | "correctness" => "正确".to_string(),
+        w => w.to_string(),
+    }
+}
+
+pub(crate) fn number_text(x: f64) -> String {
     if x.fract() == 0.0 { format!("{x:.0}") } else { format!("{x}") }
 }
 
 /// What a dataset's result is, in a few words.
-fn result_text(m: Option<&tscope_adapters::hf::Mapping>, samples: &[Sample]) -> String {
+pub(crate) fn result_text(m: Option<&tscope_adapters::hf::Mapping>, samples: &[Sample]) -> String {
     let Some(m) = m else { return String::new() };
     let f = &m.fields;
     let reward = f.reward.as_deref().filter(|r| Some(*r) != f.resolved.as_deref());

@@ -105,14 +105,17 @@ export = { keys = ["ctrl+e"], name = "导出" }
 name = "一道题的采样"
 parent = "list"
 [scope.group.actions]
-compare = { keys = ["c"], name = "两条对比" }
-back = { keys = ["backspace", "escape"], name = "回题目表" }
+compare = { keys = ["c"], name = "和通过的那条对比（全对、全错的题：和步数最少的那条）" }
+prev_task = { keys = ["left"], name = "上一题" }
+next_task = { keys = ["right"], name = "下一题" }
+back = { keys = ["escape", "backspace"], name = "回题目表" }
 
 [scope.compare]
 name = "两条对比"
-parent = "global"
+parent = "list"
 [scope.compare.actions]
-back = { keys = ["backspace", "escape"], name = "回这道题的采样" }
+swap = { keys = ["x"], name = "换一条来比" }
+back = { keys = ["escape", "backspace"], name = "回这道题的采样" }
 
 [scope.stats]
 name = "统计"

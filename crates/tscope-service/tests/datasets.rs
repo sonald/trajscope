@@ -332,25 +332,50 @@ fn reimport_and_delete_keep_the_index_clean() {
     assert_eq!((count(&data), hits(&data)), (0, 0));
 }
 
-/// 05 M5-3: two samples side by side, aligned.
+/// SWE-agent rows whose steps are (command, what came back); `target` passed or not.
+fn swe_row(task: &str, target: bool, steps: &[(&str, &str)]) -> Value {
+    let mut traj = vec![
+        serde_json::json!({"role": "system", "text": "s"}),
+        serde_json::json!({"role": "user", "text": format!("Fix {task}.")}),
+    ];
+    for (c, out) in steps {
+        traj.push(serde_json::json!({"role": "ai", "text": format!("Next.\n```\n{c}\n```")}));
+        traj.push(serde_json::json!({"role": "user", "text": out}));
+    }
+    serde_json::json!({"instance_id": task, "model_name": "m", "target": target, "exit_status": "submitted",
+        "generated_patch": "", "eval_logs": "", "trajectory": traj})
+}
+
+/// 05 M5-3, design/v4 b3-compare: two samples lined up on the commands they share — `=` the
+/// same result, `≠` (Changed) another result, a step only one took on its own row.
 #[test]
 fn two_samples_compared() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("index");
-    let act = |cmds: &[&str]| {
-        let mut traj = vec![
-            serde_json::json!({"role": "system", "text": "s"}),
-            serde_json::json!({"role": "user", "text": "Fix it."}),
-        ];
-        for c in cmds {
-            traj.push(serde_json::json!({"role": "ai", "text": format!("Next.\n```\n{c}\n```")}));
-            traj.push(serde_json::json!({"role": "user", "text": "ok"}));
-        }
-        serde_json::json!({"instance_id": "t", "model_name": "m", "target": true, "exit_status": "submitted", "generated_patch": "", "eval_logs": "", "trajectory": traj})
-    };
     let rows = [
-        act(&["ls", "grep x src", "edit 1", "pytest", "submit"]),
-        act(&["ls", "cat setup.py", "grep x src", "edit 2", "submit"]),
+        swe_row(
+            "t",
+            true,
+            &[
+                ("ls", "a b"),
+                ("grep x src", "src/x.py:1"),
+                ("edit a.py 1:2", ""),
+                ("pytest", "1 failed"),
+                ("submit", ""),
+            ],
+        ),
+        swe_row(
+            "t",
+            true,
+            &[
+                ("ls", "a b"),
+                ("cat setup.py", "[x]"),
+                ("grep x src", "src/x.py:1"),
+                ("edit b.py 3:4", ""),
+                ("pytest", "5 passed"),
+                ("submit", ""),
+            ],
+        ),
     ];
     let d = import(&data, &jsonl(dir.path(), "c", &rows), None, Some("c")).unwrap();
     let c =
@@ -358,10 +383,119 @@ fn two_samples_compared() {
             .unwrap();
     use tscope_service::compare::Mark::*;
     let marks: Vec<_> = c.rows.iter().map(|r| r.mark).collect();
-    assert_eq!(marks, [Same, OnlyRight, Same, Changed, OnlyLeft, Same]);
-    assert_eq!(c.summary(), "3 步一样，1 步不同，左边多 1 步，右边多 1 步");
-    assert_eq!(c.rows[3].left.as_ref().unwrap().title, "edit 1");
-    assert_eq!(c.rows[3].right.as_ref().unwrap().step, 4);
+    // ls; cat (right only); grep; the two edits apart (the right's first); pytest with another
+    // result; submit.
+    assert_eq!(marks, [Same, OnlyRight, Same, OnlyRight, OnlyLeft, Changed, Same]);
+    assert_eq!(c.summary(), "3 步一样，1 步结果不同，左边多 1 步，右边多 2 步");
+    let pytest = &c.rows[5];
+    assert_eq!(pytest.left.as_ref().map(|s| (s.step, s.result.as_str(), s.failed)), Some((4, "1 failed", true)));
+    assert_eq!(pytest.right.as_ref().map(|s| (s.step, s.result.as_str(), s.failed)), Some((5, "5 passed", false)));
+}
+
+/// design/v4 b3-group, b3-compare: the group page of a task (where they part, what each did
+/// after, every step's result, whom `c` puts beside each) and the pair page (the shared steps
+/// folded, a sentence from the edits); `x` and `←` `→` in the shell.
+#[test]
+fn the_group_and_pair_pages() {
+    use tscope_service::group_view::{compare_with, group_page, next_right, pair_page};
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("index");
+    let head = [
+        ("grep -rn depth src", "src/a.py:3"),
+        ("python reproduce.py", "Traceback (most recent call last):\nAssertionError: 1 != 2"),
+    ];
+    let with = |rest: &[(&'static str, &'static str)]| head.iter().chain(rest).copied().collect::<Vec<_>>();
+    let rows = [
+        swe_row(
+            "demo__a-1",
+            false,
+            &with(&[
+                ("find . -name x", "3 个文件"),
+                ("edit src/compiler.py 1:2", ""),
+                ("pytest tests -q", "1 failed, 9 passed"),
+                ("submit", ""),
+            ]),
+        ),
+        swe_row(
+            "demo__a-1",
+            true,
+            &with(&[("edit src/runtime.py 4:5", "改好了"), ("pytest tests -q", "10 passed"), ("submit", "")]),
+        ),
+        swe_row(
+            "demo__a-1",
+            false,
+            &with(&[
+                ("edit src/runtime.py 9:9", ""),
+                ("pytest tests -q", "2 failed, 8 passed"),
+                ("git diff", "+1 -1"),
+                ("submit", ""),
+            ]),
+        ),
+        swe_row("demo__b-2", true, &[("ls", "x"), ("submit", "")]),
+        swe_row("demo__b-2", true, &[("ls", "x"), ("cat x", "y"), ("submit", "")]),
+    ];
+    import(&data, &jsonl(dir.path(), "g", &rows), None, Some("g")).unwrap();
+    index(&data);
+    let (g, page) = group_page(&data, "g", "demo__a-1", None).unwrap();
+    assert_eq!(page.place, "第 1 / 2 题");
+    assert_eq!((page.count.as_str(), page.split.as_str()), ("3 条采样，通过 1 条", "前 2 步都一样，从第 3 步开始走岔"));
+    assert_eq!(page.after_title, "走岔之后：第 3–5 步各自做了什么");
+    assert_eq!(page.after_first, "走岔之后：第 3 步各自做了什么");
+    assert_eq!(page.ticks, [1, 5]);
+    let s0 = &page.samples[0];
+    assert_eq!((s0.result.as_str(), s0.cells.as_str(), s0.steps.as_str()), ("没通过", ".x..x.", "6 步"));
+    let results: Vec<_> = s0.lines.iter().map(|l| (l.result.as_str(), l.failed)).collect();
+    assert_eq!(
+        results,
+        [
+            ("src/a.py:3", false),
+            ("AssertionError: 1 != 2", true),
+            ("3 个文件", false),
+            ("", false),
+            ("1 failed, 9 passed", true),
+            ("", false)
+        ]
+    );
+    assert_eq!(
+        s0.after.iter().map(|l| l.command.as_str()).collect::<Vec<_>>(),
+        ["find . -name x", "edit src/compiler.py 1:2", "pytest tests -q"]
+    );
+    // c: a failing one beside the one that passed; the one that passed beside the first failing.
+    assert_eq!((compare_with(&g, 0), compare_with(&g, 1), compare_with(&g, 2)), (Some(1), Some(0), Some(1)));
+    assert_eq!(page.samples[2].vs_text, "和采样 2 对比");
+    assert_eq!(next_right(&g, 0, 1), Some(2));
+    assert_eq!(next_right(&g, 0, 2), Some(1));
+
+    let pair = pair_page(&g, 0, 1).unwrap();
+    assert_eq!(pair.title, "采样 1 和采样 2");
+    assert_eq!(pair.said, "前 2 步一样；之后采样 1 走了 4 步、改的是 compiler.py，采样 2 走了 3 步、改的是 runtime.py");
+    assert_eq!((pair.same, pair.folded_span.as_str()), (2, "1–2"));
+    assert_eq!(pair.folded, "grep -rn depth src · python reproduce.py");
+    use tscope_service::compare::Mark::*;
+    assert_eq!(pair.rows.iter().map(|r| r.mark).collect::<Vec<_>>(), [OnlyRight, OnlyLeft, OnlyLeft, Changed, Same]);
+    // Enter on a row: the left's step, else the right's.
+    assert_eq!(pair.open_at(0).map(|(p, _)| p), Some(std::path::PathBuf::from(&pair.right.path)));
+    assert_eq!(pair.open_at(1).map(|(p, _)| p), Some(std::path::PathBuf::from(&pair.left.path)));
+
+    // All passed: the one with the fewest steps.
+    let (g2, _) = group_page(&data, "g", "demo__b-2", None).unwrap();
+    assert_eq!((compare_with(&g2, 0), compare_with(&g2, 1)), (Some(1), Some(0)));
+
+    // The shell: the table, the group, c, x, back on the left one; → the next task, Esc the table on it.
+    let mut sh = tscope_service::shell::Shell::new(&data, 0);
+    for k in ["d", "enter", "enter", "j", "j", "c"] {
+        sh.key(k);
+    }
+    assert_eq!(sh.vm()["screen"], "compare");
+    assert_eq!(sh.vm()["page"]["title"], "采样 3 和采样 2");
+    sh.key("x");
+    assert_eq!(sh.vm()["page"]["title"], "采样 3 和采样 1");
+    sh.key("escape");
+    assert_eq!((sh.vm()["screen"].as_str(), sh.vm()["cursor"].as_u64()), (Some("group"), Some(2)));
+    sh.key("right");
+    assert_eq!(sh.vm()["page"]["task"], "demo__b-2");
+    sh.key("escape");
+    assert_eq!((sh.vm()["screen"].as_str(), sh.vm()["cursor"].as_u64()), (Some("tasks"), Some(1)));
 }
 
 /// v4 5a: the 数据集 page's cards and page against the synthetic rows' hand count, and
@@ -488,7 +622,8 @@ fn the_task_page_and_its_preview() {
     assert_eq!(v.split, "前 2 步都一样，从第 3 步开始走岔");
     assert_eq!(v.same, 2);
     let cells: Vec<&str> = v.samples.iter().map(|s| s.cells.as_str()).collect();
-    assert_eq!(cells, [".x.", ".x.", ".x"]);
+    // pytest's "1 failed" counts as a step that failed (v4 5c).
+    assert_eq!(cells, [".x.", ".xx", ".x"]);
     assert_eq!(v.samples[1].result, "没通过");
     assert!(v.samples.iter().all(|s| s.reward.is_empty()), "0 and 1 beside the verdict say nothing more");
     assert_eq!(v.at_title, "第 3 步各自做了什么");

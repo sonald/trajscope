@@ -507,12 +507,14 @@ fn action_in(text: &str) -> Option<String> {
 }
 
 /// Whether a command's output (text-action datasets carry no exit code) says it failed: a Python
-/// traceback, an `XxxError:` / `XxxException:` line, the shell not finding a command or file.
+/// traceback, an `XxxError:` / `XxxException:` line, the shell not finding a command or file,
+/// pytest's summary counting failures ("1 failed, 57 passed", "==== 2 errors in 0.3s ====").
 fn looks_failed(text: &str) -> bool {
     text.lines().any(|l| {
         let l = l.trim_start();
         let head = l.split(':').next().unwrap_or_default();
-        l.starts_with("Traceback (most recent call last)")
+        pytest_failed(l)
+            || l.starts_with("Traceback (most recent call last)")
             || (l.contains(':')
                 && !head.is_empty()
                 && head.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
@@ -520,6 +522,25 @@ fn looks_failed(text: &str) -> bool {
             || l.ends_with(": command not found")
             || l.ends_with(": No such file or directory")
     })
+}
+
+/// pytest's last line when something failed: "1 failed, 57 passed in 0.41s", "== 2 errors ==" —
+/// every part a count and a word, the first count a failure.
+fn pytest_failed(l: &str) -> bool {
+    let l = l.trim_matches(|c: char| c == '=' || c.is_whitespace());
+    let l = l
+        .rsplit_once(" in ")
+        .filter(|(_, t)| t.ends_with('s') && t.starts_with(|c: char| c.is_ascii_digit()))
+        .map_or(l, |(a, _)| a);
+    let parts: Vec<(&str, &str)> = l
+        .split(", ")
+        .filter_map(|p| {
+            p.split_once(' ')
+                .filter(|(n, w)| n.chars().all(|c| c.is_ascii_digit()) && !n.is_empty() && !w.contains(' '))
+        })
+        .collect();
+    parts.len() == l.split(", ").count()
+        && parts.iter().any(|(n, w)| *n != "0" && (*w == "failed" || w.starts_with("error")))
 }
 
 fn text_actions(steps: &Value, text_key: Option<&str>, role_key: Option<&str>) -> Vec<Value> {
@@ -744,6 +765,12 @@ mod tests {
         assert!(looks_failed(tb));
         assert!(looks_failed("ModuleNotFoundError: No module named 'x'"));
         assert!(looks_failed("bash: pytes: command not found"));
+        assert!(looks_failed("1 failed, 57 passed in 0.41s"));
+        assert!(looks_failed("========= 2 errors in 0.30s ========="));
+        assert!(!looks_failed("58 passed in 0.2s"));
+        assert!(!looks_failed("0 failed"));
+        assert!(!looks_failed("3 failed attempts were retried"));
+        assert!(looks_failed("2 failed, 56 passed"));
         assert!(looks_failed("cat: setup.cfg: No such file or directory"));
         assert!(!looks_failed("12 passed in 0.31s"));
         assert!(!looks_failed("src/errors.py:12: class ParseError(Exception):"));

@@ -178,10 +178,10 @@ fn reward_only(m: Option<&tscope_adapters::hf::Mapping>) -> bool {
 }
 
 /// A judge column: its name, whether it ran on every sample, its vouched answers by trajectory.
-type Column = (String, bool, HashMap<u64, bool>);
+pub(crate) type Column = (String, bool, HashMap<u64, bool>);
 
 /// The judge columns on these samples, and how many there are in all (tried or run).
-fn judge_columns(data: &Path, samples: &[Sample]) -> (Vec<Column>, usize) {
+pub(crate) fn judge_columns(data: &Path, samples: &[Sample]) -> (Vec<Column>, usize) {
     let on = crate::dataset_view::judges_on(data, samples);
     let vouched = tscope_store::judges::Judges::read(data).and_then(|j| j.vouched()).unwrap_or_default();
     let cols = on

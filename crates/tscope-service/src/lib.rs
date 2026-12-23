@@ -14,6 +14,7 @@ pub mod find;
 pub mod flags;
 pub mod follow;
 pub mod group;
+pub mod group_view;
 pub mod home;
 pub mod html;
 pub mod hub_open;

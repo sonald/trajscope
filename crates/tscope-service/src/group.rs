@@ -33,6 +33,23 @@ pub struct Sample {
     pub at_split: Option<String>,
     /// Per step (tool call), whether it failed: the one-step-a-cell bar.
     pub errors: Vec<bool>,
+    /// Every step: its command and what came back, in a line each (design/v4 b3-group).
+    pub lines: Vec<StepLine>,
+    /// The files its edits changed, by name, in the order it first changed them.
+    pub edited: Vec<String>,
+}
+
+/// A step in a line: "8  pytest tests/test_runtime.py -q  ✗ 1 failed".
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct StepLine {
+    /// 第 n 步 (from 1).
+    pub n: usize,
+    pub seq: u32,
+    /// The command (or path, or the tool's name).
+    pub command: String,
+    /// What came back, in a few words: the error's line when it failed, else its last line.
+    pub result: String,
+    pub failed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -110,6 +127,70 @@ fn title(c: &ToolCall) -> String {
     s
 }
 
+/// What a step got back, in a few words (design/v4 b3-group's right column): when it failed,
+/// the line that says so ("1 failed", "AssertionError: …"); else its last line.
+pub fn brief(c: &ToolCall) -> String {
+    let Some(r) = &c.result else { return String::new() };
+    let body = format!("{}\n{}", r.head, r.tail);
+    let lines: Vec<&str> =
+        body.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("Exit code")).collect();
+    let said = |l: &str| {
+        let head = l.split(':').next().unwrap_or_default();
+        let bare = l.trim_matches(|c: char| c == '=' || c.is_whitespace());
+        (l.contains(':') && !head.contains(' ') && (head.ends_with("Error") || head.ends_with("Exception")))
+            || (bare.split_whitespace().nth(1).is_some_and(|w| w.starts_with("failed") || w.starts_with("error"))
+                && bare.split_whitespace().next().is_some_and(|n| n.chars().all(|c| c.is_ascii_digit())))
+            || l.ends_with("command not found")
+            || l.ends_with("No such file or directory")
+    };
+    let line = if r.is_error { lines.iter().rev().find(|l| said(l)).or(lines.last()) } else { lines.last() };
+    let line = line.map(|l| l.trim_matches(|c: char| c == '=' || c.is_whitespace())).unwrap_or_default();
+    let mut s: String = line.chars().take(60).collect();
+    if line.chars().count() > 60 {
+        s.push('…');
+    }
+    s
+}
+
+/// The file a step edits, by name: an edit or write call's path, or a text action's
+/// `edit path …`, `create path`, `str_replace_editor str_replace path …`.
+pub fn edited_file(c: &ToolCall) -> Option<String> {
+    use tscope_model::ToolKind;
+    let path = match c.kind {
+        ToolKind::Edit | ToolKind::Write => c.path.clone(),
+        _ => None,
+    }
+    .or_else(|| {
+        let cmd = c.command.as_deref()?;
+        let words: Vec<&str> = cmd.split_whitespace().collect();
+        match words.as_slice() {
+            ["edit" | "create" | "insert", p, ..] => Some(p.to_string()),
+            ["str_replace_editor", "str_replace" | "create" | "insert" | "undo_edit", p, ..] => Some(p.to_string()),
+            _ => None,
+        }
+    })?;
+    Some(path.rsplit('/').next().unwrap_or(&path).to_string()).filter(|n| !n.is_empty())
+}
+
+/// Every step of `t` in a line.
+pub fn step_lines(t: &Trajectory) -> Vec<StepLine> {
+    t.events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::ToolCall(c) => Some((e.seq, c)),
+            _ => None,
+        })
+        .enumerate()
+        .map(|(i, (seq, c))| StepLine {
+            n: i + 1,
+            seq,
+            command: title(c),
+            result: brief(c),
+            failed: c.result.as_ref().is_some_and(|r| r.is_error),
+        })
+        .collect()
+}
+
 /// Build the group from its samples' files, with what people said in `labels`.
 pub fn group_of(
     dataset: &str,
@@ -163,6 +244,13 @@ pub fn group_of(
                 ending: e.exit_status.as_deref().map(ending).unwrap_or_default(),
                 at_split: at_column.get(i).copied().flatten().and_then(|j| cs.get(j)).map(|c| title(c)),
                 errors: cs.iter().map(|c| c.result.as_ref().is_some_and(|r| r.is_error)).collect(),
+                lines: step_lines(t),
+                edited: cs.iter().filter_map(|c| edited_file(c)).fold(Vec::new(), |mut v, f| {
+                    if !v.contains(&f) {
+                        v.push(f);
+                    }
+                    v
+                }),
             }
         })
         .collect();

@@ -93,7 +93,9 @@ function state(vm: any, rows: any[]): any {
     case "group":
       s.cursor = vm.cursor
       s.task = p.task
-      s.results = p ? [p.summary, p.samples.map((x: any) => x.result)] : null
+      s.results = p
+        ? [p.place, p.count, p.split, p.judge, p.samples.map((x: any) => [x.result, x.vs_text, x.judged, x.lines.map((l: any) => l.result)])]
+        : null
       break
     case "settings": {
       s.cursor = vm.cursor
@@ -108,14 +110,10 @@ function state(vm: any, rows: any[]): any {
     case "judges":
       s.judges = p
       break
-    case "compare": {
-      const parts = [`${p.same} 步一样`]
-      if (p.changed) parts.push(`${p.changed} 步不同`)
-      if (p.only_left) parts.push(`左边多 ${p.only_left} 步`)
-      if (p.only_right) parts.push(`右边多 ${p.only_right} 步`)
-      s.compare = parts.join("，")
+    case "compare":
+      s.cursor = vm.cursor
+      s.compare = p ? [p.title, p.said, p.folded_span, p.rows.map((r: any) => r.mark), p.summary] : null
       break
-    }
   }
   return s
 }
