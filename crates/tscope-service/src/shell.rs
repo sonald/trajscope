@@ -363,7 +363,10 @@ impl Shell {
         if let Some((c, _)) = applied {
             self.choices = c;
         }
-        self.cursor = was.and_then(|p| self.all.iter().position(|r| r.path == p)).unwrap_or(0);
+        // The one cursor is every page's: only 会话's is moved.
+        if self.screen == Screen::Sessions {
+            self.cursor = was.and_then(|p| self.all.iter().position(|r| r.path == p)).unwrap_or(0);
+        }
     }
 
     /// The 会话 page's keys while Tab has them on the filters (design/v4 b3-states): ←/→ and
@@ -1469,7 +1472,7 @@ impl Shell {
                 }
             }
             Screen::Stats => {
-                if let Some(p) = self.stats.as_ref().and_then(|p| p.top.get(i)).map(|t| PathBuf::from(&t.0)) {
+                if let Some(p) = self.stats.as_ref().and_then(|p| p.top.get(i)).map(|t| PathBuf::from(&t.path)) {
                     self.open(&p);
                 }
             }
@@ -1579,10 +1582,26 @@ impl Shell {
             },
             Screen::Stats => match &self.stats {
                 Some(p) => json!({
-                    "title": p.span.title(), "range": p.range, "query": self.stats_query,
-                    "cost": p.cost_usd, "active": crate::reader::duration_text(p.active_ms), "sessions": p.sessions, "without_cost": p.without_cost,
-                    "by_project": p.by_project, "by_day": p.by_day,
-                    "top": p.top.iter().map(|t| json!({"title": t.1, "project": t.2, "cost": t.3, "active": crate::reader::duration_text(t.4)})).collect::<Vec<_>>(),
+                    "title": p.span.title(), "span": if p.span == crate::stats::Span::Week { "week" } else { "month" },
+                    "range": format!("最近 {} 天 · {}", p.span.days(), p.range), "query": self.stats_query,
+                    "keys": {
+                        "week": self.keymap.hint("stats.week"), "month": self.keymap.hint("stats.month"),
+                        "query": self.keymap.hint("stats.query"), "ask": self.keymap.hint("stats.ask"),
+                    },
+                    "figures": p.figures(),
+                    "days": p.days.iter().map(|d| json!({
+                        "label": d.label, "work": d.work_ms, "work_text": crate::stats::hours_text(d.work_ms),
+                        "cost": d.cost_usd, "cost_text": crate::stats::dollars_text(d.cost_usd),
+                    })).collect::<Vec<_>>(),
+                    "split": p.split().iter().map(|(kind, name, ms)| json!({
+                        "kind": kind, "name": name, "ms": ms, "text": crate::reader::duration_text(*ms),
+                    })).collect::<Vec<_>>(),
+                    "projects": p.by_project.iter().map(|x| json!({
+                        "name": x.name, "cost": x.cost_usd, "cost_text": crate::stats::cents_text(x.cost_usd),
+                        "plus": x.without_cost > 0, "work_text": crate::reader::duration_text(x.work_ms),
+                        "sessions": x.sessions, "fails": x.fails,
+                    })).collect::<Vec<_>>(),
+                    "top": p.top.iter().map(crate::sessions::row_json).collect::<Vec<_>>(),
                 }),
                 None => json!({"query": self.stats_query}),
             },

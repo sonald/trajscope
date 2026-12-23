@@ -10,6 +10,7 @@ mod mapping;
 mod review;
 mod sessions;
 mod settings;
+mod stats;
 mod tql_ask;
 pub use settings::SettingsUi;
 use std::path::{Path, PathBuf};
@@ -149,6 +150,8 @@ pub struct AppView {
     /// 主页's column, and where its first session row is among the column's children (drawn
     /// last), so j/k can bring the selected one into view.
     home_scroll: ScrollHandle,
+    /// 统计's costliest sessions, scrolled to the selected one.
+    stats_scroll: ScrollHandle,
     home_row0: std::cell::Cell<usize>,
     /// 全部快捷键 (`?`, `F1` on 会话) over the page.
     pub help: bool,
@@ -364,6 +367,7 @@ impl AppView {
             preview_job: None,
             sessions_scroll: ScrollHandle::new(),
             home_scroll: ScrollHandle::new(),
+            stats_scroll: ScrollHandle::new(),
             home_row0: std::cell::Cell::new(0),
             help: false,
             filter: Filter::default(),
@@ -1236,10 +1240,12 @@ impl AppView {
             (_, "j" | "down") if lists => {
                 self.cursor = (self.cursor + 1).min(len.saturating_sub(1));
                 self.settings_keyed();
+                self.stats_scroll.scroll_to_item(self.cursor);
             }
             (_, "k" | "up") if lists => {
                 self.cursor = self.cursor.saturating_sub(1);
                 self.settings_keyed();
+                self.stats_scroll.scroll_to_item(self.cursor);
             }
             // 打开 HuggingFace 数据集, as the terminal has it.
             (Screen::Datasets, "o") => self.open_dialog(window, cx),
@@ -1267,7 +1273,9 @@ impl AppView {
                 }
             }
             (Screen::Stats, "enter") => {
-                if let Some(p) = self.stats.as_ref().and_then(|s| s.top.get(self.cursor)).map(|t| PathBuf::from(&t.0)) {
+                if let Some(p) =
+                    self.stats.as_ref().and_then(|s| s.top.get(self.cursor)).map(|t| PathBuf::from(&t.path))
+                {
                     self.open_session(&p, window, cx);
                 }
             }
@@ -1963,197 +1971,6 @@ impl AppView {
         )
     }
 
-    /// 统计 (board Stats): the query, three numbers, by project, by day, the costliest sessions.
-    fn stats_page(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        use tscope_service::reader::duration_text;
-        use tscope_service::stats::Span;
-        let t = &self.o.theme;
-        let money = |c: f64| if c >= 10.0 { format!("${c:.0}") } else { format!("${c:.2}") };
-        let seg = div().flex().gap(px(2.)).p(px(3.)).rounded(px(9.)).bg(p.side).children(
-            [Span::Week, Span::Month].into_iter().map(|s| {
-                let on = s == self.stats_span;
-                div()
-                    .id(if s == Span::Week { "span-week" } else { "span-month" })
-                    .cursor_pointer()
-                    .px(px(14.))
-                    .py(px(4.))
-                    .rounded(px(7.))
-                    .text_size(px(13.))
-                    .when(on, |d| d.bg(p.card).text_color(p.ink))
-                    .when(!on, |d| d.text_color(p.muted))
-                    .on_click(cx.listener(move |this, _, window, cx| this.set_stats_span(s, window, cx)))
-                    .child(if s == Span::Week { "周" } else { "月" })
-            }),
-        );
-        let page = self.stats.clone().unwrap_or_default();
-        let head = div()
-            .flex()
-            .items_end()
-            .gap(px(16.))
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .text_size(px(24.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .line_height(relative(1.3))
-                            .child(self.stats_span.title()),
-                    )
-                    .child(div().text_color(p.muted).child(page.range.clone())),
-            )
-            .child(seg);
-        let query = div()
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .h(px(44.))
-            .pl(px(14.))
-            .pr(px(6.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(p.line2)
-            .bg(p.card)
-            .child(div().flex_none().text_size(px(13.5)).text_color(p.faint).child("查询"))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .font_family(t.mono.clone())
-                    .text_size(px(13.5))
-                    .child(Input::new(&self.stats_query).appearance(false)),
-            )
-            .when(self.tql_ask_offered(), |d| d.child(self.tql_ask_button(p, cx)))
-            .child(button("run-stats", "运行", false, p).on_click(cx.listener(|this, _, _, cx| this.run_stats(cx))));
-        let figure = |big: String, small: String| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(div().text_size(px(30.)).font_weight(FontWeight::SEMIBOLD).line_height(relative(1.2)).child(big))
-                .child(div().text_size(px(13.5)).text_color(p.faint).child(small))
-        };
-        let cost_note = if page.without_cost > 0 {
-            format!("花费（{} 个会话没记）", page.without_cost)
-        } else {
-            "花费".into()
-        };
-        let figures = div()
-            .flex()
-            .gap(px(64.))
-            .child(figure(money(page.cost_usd), cost_note))
-            .child(figure(duration_text(page.active_ms), "用时".into()))
-            .child(figure(page.sessions.to_string(), "个会话".into()));
-        let pmax = page.by_project.iter().map(|x| x.1).fold(0.0, f64::max).max(1e-9);
-        let projects =
-            div().flex_1().min_w_0().flex().flex_col().gap(px(8.)).child(section_label("按项目，花费", p)).children(
-                page.by_project.iter().map(|(n, v)| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(14.))
-                        .h(px(36.))
-                        .child(div().flex_none().w(px(116.)).truncate().text_size(px(14.5)).child(n.clone()))
-                        .child(div().flex_1().min_w_0().h(px(8.)).child(
-                            div().h_full().rounded(px(4.)).bg(p.muted).w(relative((*v / pmax).clamp(0.0, 1.0) as f32)),
-                        ))
-                        .child(
-                            div()
-                                .flex_none()
-                                .w(px(64.))
-                                .flex()
-                                .justify_end()
-                                .text_size(px(14.))
-                                .text_color(p.muted)
-                                .child(money(*v)),
-                        )
-                }),
-            );
-        let dmax = page.by_day.iter().map(|x| x.1).fold(0.0, f64::max).max(1e-9);
-        let narrow = page.by_day.len() > 10;
-        let n_days = page.by_day.len();
-        let bars = page.by_day.iter().enumerate().map(|(i, (d, v))| {
-            let show_day = !narrow || i % 5 == 0 || i + 1 == n_days;
-            let bar = div().h(relative((*v / dmax).clamp(0.0, 1.0) as f32)).rounded_t(px(4.)).bg(p.muted);
-            let bar = if narrow { bar.w_full() } else { bar.w(px(28.)) };
-            div()
-                .flex_1()
-                .h_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(8.))
-                .child(div().text_size(px(12.5)).text_color(p.faint).child(if narrow {
-                    String::new()
-                } else {
-                    format!("{v:.0}")
-                }))
-                .child(div().flex_1().w_full().flex().items_end().justify_center().child(bar))
-                .child(div().text_size(px(13.)).text_color(p.faint).child(if show_day {
-                    d.clone()
-                } else {
-                    String::new()
-                }))
-        });
-        let days = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(section_label("按天，花费（美元）", p))
-            .child(div().h(px(156.)).flex().gap(px(if narrow { 2. } else { 8. })).children(bars));
-        let rows = page.top.iter().enumerate().map(|(i, (path, title, project, c, ms))| {
-            let path = std::path::PathBuf::from(path);
-            let title = if title.is_empty() { "（没有标题）".to_string() } else { title.clone() };
-            div()
-                .id(("top", i))
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .py(px(13.))
-                .border_b_1()
-                .border_color(p.line)
-                .when(i == self.cursor, |d| d.bg(p.sel))
-                .hover(|s| s.bg(p.sel))
-                .on_click(cx.listener(move |this, _, window, cx| this.open_session(&path, window, cx)))
-                .child(div().flex_none().w(relative(0.5)).pr(px(14.)).truncate().text_size(px(14.5)).child(title))
-                .child(
-                    div()
-                        .flex_none()
-                        .w(relative(0.2))
-                        .px(px(14.))
-                        .truncate()
-                        .text_color(p.muted)
-                        .child(project.clone()),
-                )
-                .child(div().flex_none().w(relative(0.14)).px(px(14.)).flex().justify_end().child(money(*c)))
-                .child(
-                    div()
-                        .flex_none()
-                        .w(relative(0.16))
-                        .px(px(14.))
-                        .flex()
-                        .justify_end()
-                        .text_color(p.muted)
-                        .child(duration_text(*ms)),
-                )
-        });
-        let top = div().flex().flex_col().gap(px(4.)).child(section_label("花得最多的会话", p)).children(rows);
-        let mut col = Self::column(1080.).gap(px(28.)).child(head).child(query);
-        if let Some(n) = &self.notice {
-            col = col.child(div().text_color(p.bad).child(n.clone()));
-        }
-        if self.stats.is_some() {
-            col = col.child(figures).child(div().flex().gap(px(64.)).child(projects).child(days)).child(top);
-        } else {
-            col = col.child(div().text_color(p.faint).child("正在算……"));
-        }
-        div().flex_1().min_h_0().flex().justify_center().child(col)
-    }
-
     /// The 打开 HuggingFace 数据集 dialog over the page (board Data-open).
     fn dialog(&self, o: &Opening, p: Palette, cx: &mut Context<Self>) -> Div {
         use tscope_service::remote::size_text;
@@ -2270,10 +2087,6 @@ fn kbd(k: impl Into<SharedString>, p: Palette, t: &Theme) -> Div {
         .child(k.into())
 }
 
-fn section_label(text: &'static str, p: Palette) -> Div {
-    div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(p.faint).child(text)
-}
-
 /// A two-line row of a list: title, one fact below, the time on the right.
 #[allow(clippy::too_many_arguments)]
 fn list_row(
@@ -2381,7 +2194,7 @@ impl Render for AppView {
                 div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.group_page(p, cx))
             }
             Screen::Stats => {
-                div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.stats_page(p, cx))
+                div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.stats_page(p, window, cx))
             }
             Screen::Compare => {
                 div().flex_1().min_h_0().flex().flex_col().child(self.nav(p, cx)).child(self.compare_page(p))

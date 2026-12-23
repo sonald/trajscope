@@ -336,11 +336,11 @@ fn the_stats_page_follows_its_query(cx: &mut TestAppContext) {
     assert_eq!(kept, 1);
     app.update_in(cx, |v, window, cx| v.set_stats_span(Span::Month, window, cx));
     wait_stats(&app, cx);
-    assert_eq!(app.read_with(cx, |v, _| v.stats.as_ref().unwrap().by_day.len()), 30);
+    assert_eq!(app.read_with(cx, |v, _| v.stats.as_ref().unwrap().days.len()), 30);
     // The costliest session opens; Backspace comes back.
     app.update_in(cx, |v, window, cx| v.set_stats_query("| where n_steps > 0", window, cx));
     wait_stats(&app, cx);
-    let path = app.read_with(cx, |v, _| v.stats.as_ref().unwrap().top.first().map(|t| t.0.clone()));
+    let path = app.read_with(cx, |v, _| v.stats.as_ref().unwrap().top.first().map(|t| t.path.clone()));
     if let Some(path) = path {
         app.update_in(cx, |v, window, cx| v.open_session(std::path::Path::new(&path), window, cx));
         cx.simulate_keystrokes("backspace");

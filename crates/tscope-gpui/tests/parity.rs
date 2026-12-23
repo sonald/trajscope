@@ -226,6 +226,19 @@ fn sessions_state(
     json!({"selected": selected.map(|r| r.title.clone()), "hit": hit, "at": at, "menu": menu, "values": values})
 }
 
+/// 统计 (design/v4 b2-stats): the span, the four numbers, the days, the projects, the costliest.
+fn stats_state(p: Option<&tscope_service::stats::Page>) -> Value {
+    p.map_or(Value::Null, |p| {
+        json!({
+            "title": p.span.title(),
+            "figures": p.figures().iter().map(|f| [f.big.clone(), f.sub.clone()]).collect::<Vec<_>>(),
+            "days": p.days.iter().map(|d| [d.label.clone(), tscope_service::stats::hours_text(d.work_ms)]).collect::<Vec<_>>(),
+            "projects": p.by_project.iter().map(|x| x.name.clone()).collect::<Vec<_>>(),
+            "top": p.top.iter().map(|r| r.title.clone()).collect::<Vec<_>>(),
+        })
+    })
+}
+
 fn shell_state(s: &Shell) -> Value {
     let screen = serde_json::to_value(s.screen).unwrap();
     let mut v = json!({"screen": screen, "export": sheet_state(s.export.as_ref())});
@@ -236,7 +249,11 @@ fn shell_state(s: &Shell) -> Value {
             v["sessions"] =
                 sessions_state(s.selected_session(), s.selected_hit(), s.filter_at, s.menu, &s.filter, &s.choices)
         }
-        tscope_service::shell::Screen::Datasets | tscope_service::shell::Screen::Stats => v["cursor"] = json!(s.cursor),
+        tscope_service::shell::Screen::Datasets => v["cursor"] = json!(s.cursor),
+        tscope_service::shell::Screen::Stats => {
+            v["cursor"] = json!(s.cursor);
+            v["stats"] = stats_state(s.stats.as_ref());
+        }
         tscope_service::shell::Screen::Tasks => {
             v["cursor"] = json!(s.cursor);
             v["tab"] = json!(s.task_tab.text());
@@ -286,7 +303,11 @@ fn gpui_state(app: &Entity<AppView>, cx: &mut VisualTestContext) -> Value {
                 sessions_state(v.selected_session(), v.selected_hit(), v.filter_at, v.menu, &v.filter, &v.choices)
             })
         }
-        Screen::Datasets | Screen::Stats => out["cursor"] = json!(cursor),
+        Screen::Datasets => out["cursor"] = json!(cursor),
+        Screen::Stats => {
+            out["cursor"] = json!(cursor);
+            out["stats"] = app.read_with(cx, |v, _| stats_state(v.stats.as_ref()));
+        }
         Screen::Tasks => {
             out["cursor"] = json!(cursor);
             out["tab"] = json!(tab);

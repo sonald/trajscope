@@ -340,8 +340,18 @@ test("stats: a query typed and run", async () => {
   await a.type("| where n_steps > 0")
   await a.press("enter")
   assert.equal(a.ui.vm.editing, false)
-  assert.equal(a.ui.vm.page.sessions, 2)
+  const p = a.ui.vm.page
+  assert.deepEqual(p.figures.map((f: any) => f.label), ["花费", "在干活", "个会话", "次检查没通过"])
+  assert.equal(p.figures[2].big, "2")
+  assert.equal(p.days.length, 7)
+  assert.equal(p.days.at(-1).label, "今天")
   assert.match(a.screen(), /花得最多的会话/)
+  assert.match(a.screen(), /每天干活的时间/)
+  assert.match(a.screen(), /时间花在哪/)
+  // m: the month, thirty days.
+  await a.press("m")
+  assert.equal(a.ui.vm.page.span, "month")
+  assert.equal(a.ui.vm.page.days.length, 30)
 })
 
 test("labels: a codebook key marks the focused row, the list shows it", async () => {
@@ -544,7 +554,7 @@ test("one sentence to a query: on 统计, filled into the box, not run until Ent
     assert.match(a.screen(), /按 Enter 运行/)
     await a.press("enter")
     assert.equal(a.ui.vm.editing, false)
-    assert.equal(a.ui.vm.page.sessions, 0)
+    assert.equal(a.ui.vm.page.figures[2].big, "0")
   } finally {
     server.close()
   }

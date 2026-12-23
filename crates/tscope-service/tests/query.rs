@@ -132,33 +132,47 @@ fn filters() {
     assert_eq!(matching(&q, &Filter { days: Some(90), ..Filter::everything() }, later).unwrap().len(), 6);
 }
 
-/// 05 M3-7: the 统计 page's numbers are `tscope stats`'s, and its query picks the sessions.
+/// 05 M3-7, design/v4 b2-stats: the 统计 page's week is the home page's 这一周 (the working
+/// time from the sessions' strips), its query picks the sessions, and its days are local days.
 #[test]
-fn the_stats_page_agrees_with_tscope_stats() {
-    use tscope_service::stats::{Span, page, stats};
+fn the_stats_page_is_the_home_week() {
+    use tscope_service::stats::{Span, page};
     let dir = tempfile::tempdir().unwrap();
     let data = indexed(dir.path());
     let store = tscope_service::index::open_store_reader(&data).unwrap();
     let q = Query::open(&store).unwrap();
-    // A day after the fixtures: every session is in the week.
+    // A day after the fixtures: every session is in the week. At +08:00, as the shots are.
     let now = fixtures_gen::START + 86_400_000;
-    let s = stats(&q, now).unwrap();
-    let p = page(&q, now, Span::Week, None, 0).unwrap();
-    assert_eq!((p.sessions, p.active_ms, p.without_cost), (s.week.sessions, s.week.active_ms, s.week.without_cost));
-    assert!((p.cost_usd - s.week.cost_usd).abs() < 1e-9, "{} vs {}", p.cost_usd, s.week.cost_usd);
-    assert_eq!(p.by_day.len(), 7);
-    let by_day: f64 = p.by_day.iter().map(|d| d.1).sum();
-    let by_project: f64 = p.by_project.iter().map(|d| d.1).sum();
+    let tz = 8 * 60;
+    let h = tscope_service::home::home(&data, now, 10, tz).unwrap().week;
+    let p = page(&store, &q, now, Span::Week, None, tz).unwrap();
+    assert_eq!((p.sessions, p.without_cost), (h.sessions, h.without_cost));
+    assert_eq!((p.model_ms, p.tool_ms, p.away_ms), (h.model_ms, h.tool_ms, h.away_ms));
+    assert!(p.work_ms() > 0);
+    assert!((p.cost_usd - h.cost_usd).abs() < 1e-9, "{} vs {}", p.cost_usd, h.cost_usd);
+    let days: Vec<(String, i64)> = p.days.iter().map(|d| (d.label.clone(), d.work_ms)).collect();
+    assert_eq!(days, h.days);
+    assert_eq!(p.range, h.range);
+    // Every dollar is on some day and some project; every session in some project.
+    let by_day: f64 = p.days.iter().map(|d| d.cost_usd).sum();
+    let by_project: f64 = p.by_project.iter().map(|x| x.cost_usd).sum();
     assert!((by_day - p.cost_usd).abs() < 1e-9 && (by_project - p.cost_usd).abs() < 1e-9, "{p:?}");
-    assert!(!p.top.is_empty() && p.top.windows(2).all(|w| w[0].3 >= w[1].3));
+    assert_eq!(p.by_project.iter().map(|x| x.sessions).sum::<usize>(), p.sessions);
+    assert_eq!(p.by_project.iter().map(|x| x.fails).sum::<usize>(), p.fails);
+    assert!(p.fails > 0 && p.failed_sessions > 0 && p.failed_sessions <= p.sessions);
+    assert!(!p.top.is_empty() && p.top.iter().all(|r| r.has_cost));
+    let [cost, work, n, fails] = p.figures();
+    assert_eq!((cost.label, work.label, n.big.as_str(), fails.label), ("花费", "在干活", "6", "次检查没通过"));
     // The query picks the sessions: only pi.
-    let pi = page(&q, now, Span::Week, Some("| where harness == pi and started_at > -7d"), 0).unwrap();
+    let pi = page(&store, &q, now, Span::Week, Some("| where harness == pi and started_at > -7d"), tz).unwrap();
     assert_eq!(pi.sessions, 2);
     assert!(pi.cost_usd < p.cost_usd);
     // Grouping is not a filter.
-    assert!(page(&q, now, Span::Week, Some("| group model | agg n = count()"), 0).is_err());
-    // A month: thirty days.
-    assert_eq!(page(&q, now, Span::Month, None, 8 * 60).unwrap().by_day.len(), 30);
+    assert!(page(&store, &q, now, Span::Week, Some("| group model | agg n = count()"), tz).is_err());
+    // A month: thirty days, the last today.
+    let m = page(&store, &q, now, Span::Month, None, tz).unwrap();
+    assert_eq!(m.days.len(), 30);
+    assert_eq!(m.days.last().unwrap().label, "今天");
 }
 
 /// 02 §3.4: in parallel calls the `!` follows the call that failed, not the last call.

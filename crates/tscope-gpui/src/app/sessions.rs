@@ -300,7 +300,7 @@ impl AppView {
             .collect();
         let dropped = self.every.len().saturating_sub(self.all.len());
         let status = if !self.found_for.is_empty() {
-            div().child(self.found_status())
+            div().min_w_0().truncate().child(self.found_status())
         } else if dropped > 0 && self.filter.is_on() {
             div()
                 .flex()
@@ -334,8 +334,7 @@ impl AppView {
                         .child("到筛选"),
                 )
             })
-            .child(div().flex_1())
-            .child(div().text_size(px(13.)).text_color(p.faint).child(status))
+            .child(div().flex_1().min_w_0().flex().justify_end().text_size(px(13.)).text_color(p.faint).child(status))
     }
 
     /// Filter `at`'s menu, under its chip.

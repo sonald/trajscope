@@ -1118,8 +1118,8 @@ function found(frame: Frame, R: Rect, vm: Json, p: Json, st: Styles, ui: Ui) {
     const ln = lines[l]
     const row = list[ln.s]
     if (ln.kind === "row") {
-      const today = row.day === "今天"
-      const when = today ? row.clock : `${row.day} ${row.clock}`
+      // Today's: the clock; "昨天 21:00"; a date over its clock.
+      const when = row.day ? `${row.day} ${row.clock}` : row.clock
       if (widthOf(when) <= fixed - 2) put(frame, R.x, y, when, fixed - 2, st.muted)
       else put(frame, R.x, y, row.day, fixed - 2, st.muted)
       const end = put2(frame, tx, y, row.title, st.bold, titleW - (row.corrected ? 7 : 0))
@@ -1133,8 +1133,7 @@ function found(frame: Frame, R: Rect, vm: Json, p: Json, st: Styles, ui: Ui) {
       const m = String(row.money ?? "").replace(/ ([MK]) token$/, "$1 tok")
       put(frame, x1 - widthOf(m), y, m, widthOf(m), row.has_cost ? st.base : st.muted)
     } else if (ln.kind === "meta") {
-      const today = row.day === "今天"
-      if (!today && widthOf(`${row.day} ${row.clock}`) > fixed - 2) put(frame, R.x, y, row.clock, fixed - 2, st.muted)
+      if (row.day && widthOf(`${row.day} ${row.clock}`) > fixed - 2) put(frame, R.x, y, row.clock, fixed - 2, st.muted)
       put(frame, tx, y, row.meta ?? "", titleW, st.muted)
     } else if (ln.kind === "hit") {
       const h: Json = row.hits[ln.j ?? 0]
@@ -1398,37 +1397,163 @@ function compare(frame: Frame, r: Rect, vm: Json, st: Styles) {
   }
 }
 
-const BARS = "▁▂▃▄▅▆▇█"
-
+/** 统计 (design/v4 b2-stats): the week or the month of the sessions a query picks — four
+ *  numbers, every day's working time and cost, where the time went, by project, and the
+ *  costliest sessions on their small strips. */
 function stats(frame: Frame, r: Rect, vm: Json, st: Styles) {
   const p = vm.page
+  const keys = p.keys ?? {}
   let y = r.y
-  title(frame, r, y, p.title ?? "统计", st)
-  if (p.range) put(frame, r.x + 10, y, p.range, r.columns - 10, st.muted)
-  y += 2
-  put(frame, r.x, y, "查询 ", 5, st.muted)
-  put(frame, r.x + 5, y++, p.query + (vm.editing ? "▏" : ""), r.columns - 5, vm.editing ? undefined : st.muted)
-  if (p.cost == null) return
-  y++
-  const money = (c: number) => (c >= 10 ? `$${c.toFixed(0)}` : `$${c.toFixed(2)}`)
-  put(frame, r.x, y++, `花费 ${money(p.cost)}${p.without_cost ? `（${p.without_cost} 个会话没记）` : ""}   用时 ${p.active}   ${p.sessions} 个会话`, r.columns, st.bold)
-  y++
-  put(frame, r.x, y++, "按项目，花费", r.columns, st.muted)
-  const pmax = Math.max(1e-9, ...p.by_project.map((x: [string, number]) => x[1]))
-  for (const [name, c] of p.by_project) {
-    const bar = "█".repeat(Math.max(1, Math.round((c / pmax) * 24)))
-    cols(frame, r, y++, [name, bar, money(c)], [18, 26], undefined, [false, false, true])
+  // 这一周 · 最近 7 天 · its days · 周 w 月 m; the query and 用一句话问 on the right.
+  let x = put2(frame, r.x, y, p.title ?? "统计", st.bold)
+  if (p.range) x = put2(frame, x + 2, y, p.range, st.muted)
+  const on = st.pal ? frame.styles.style({ fg: st.pal.bg, bg: st.pal.ink, bold: true }) : frame.styles.style({ inverse: true, bold: true })
+  x += 3
+  for (const [span, name, key] of [["week", "周", keys.week ?? "w"], ["month", "月", keys.month ?? "m"]] as const) {
+    const s = ` ${name} ${key} `
+    put(frame, x, y, s, widthOf(s), p.span === span ? on : st.muted)
+    x += widthOf(s) + 1
   }
-  y++
-  const dmax = Math.max(1e-9, ...p.by_day.map((x: [string, number]) => x[1]))
-  const spark = p.by_day.map(([, c]: [string, number]) => (c > 0 ? BARS[Math.min(7, Math.floor((c / dmax) * 7.999))] : " ")).join("")
-  put(frame, r.x, y++, `按天，花费   ${p.by_day[0]?.[0] ?? ""} ${spark} ${p.by_day.at(-1)?.[0] ?? ""}`, r.columns, st.muted)
-  y++
-  put(frame, r.x, y++, "花得最多的会话", r.columns, st.muted)
-  p.top.forEach((t: Json, i: number) => {
-    if (y >= r.y + r.rows) return
-    cols(frame, r, y++, [t.title || "（没有标题）", t.project, money(t.cost), t.active], [Math.floor(r.columns * 0.5), 16, 10], i === vm.cursor ? st.sel : undefined, [false, false, true, true])
+  const ask = vm.ask_tql ? `${keys.ask ?? "a"} 用一句话问` : ""
+  const qx = Math.max(x + 4, r.x + Math.floor(r.columns * 0.58))
+  const qw = r.x + r.columns - qx - (ask ? widthOf(ask) + 4 : 0)
+  const lead = `查询 ${keys.query ?? "/"} `
+  put(frame, qx, y, lead, widthOf(lead), st.muted)
+  put(frame, qx + widthOf(lead), y, `${p.query ?? ""}${vm.editing ? "▏" : ""}`, qw - widthOf(lead), vm.editing ? st.bold : undefined)
+  if (ask) put(frame, r.x + r.columns - widthOf(ask), y, ask, widthOf(ask), st.muted)
+  y += 2
+  if (!p.figures) {
+    put(frame, r.x, y, "正在算……", r.columns, st.muted)
+    return
+  }
+  // The four numbers, each as wide as what it says.
+  let fx = r.x
+  for (const f of p.figures as Json[]) {
+    const fw = Math.max(widthOf(f.big), widthOf(f.label), widthOf(f.sub)) + 6
+    put(frame, fx, y, f.big, r.x + r.columns - fx, st.bold)
+    put(frame, fx, y + 1, f.label, r.x + r.columns - fx, undefined)
+    put(frame, fx, y + 2, f.sub, r.x + r.columns - fx, st.muted)
+    fx += Math.max(24, fw)
+  }
+  y += 4
+  for (let c = r.x; c < r.x + r.columns; c++) text(frame, c, y, "─", st.kind.track)
+  y += 2
+  const LW = Math.floor(r.columns * 0.45)
+  const RX = r.x + LW + 3
+  const RW = r.x + r.columns - RX
+  for (let yy = y - 1; yy < r.y + r.rows; yy++) text(frame, r.x + LW + 1, yy, "│", st.kind.track)
+  // Left: 每天干活的时间, 每天的花费, 时间花在哪.
+  const days: Json[] = p.days ?? []
+  let ly = y
+  put(frame, r.x, ly++, "每天干活的时间", LW, st.bold)
+  ly = dayColumn(frame, r.x, ly, LW, days.map((d) => [d.label, d.work, d.work_text]), 7, st) + 1
+  put(frame, r.x, ly++, "每天的花费", LW, st.bold)
+  ly = dayColumn(frame, r.x, ly, LW, days.map((d) => [d.label, d.cost, d.cost_text]), 6, st) + 1
+  put(frame, r.x, ly++, "时间花在哪", LW, st.bold)
+  const segs: Json[] = p.split ?? []
+  const total = Math.max(1, segs.reduce((a, s) => a + s.ms, 0))
+  let bx = r.x
+  // You away in the bars' grey.
+  const kindOf = (k: string) => (k === "away" ? "track" : k)
+  segs.forEach((s, i) => {
+    const n = i === segs.length - 1 ? r.x + LW - bx : Math.round((s.ms / total) * LW)
+    if (n > 0) block(frame, bx, ly, n, kindOf(s.kind), st)
+    bx += n
   })
+  ly++
+  let gx = r.x
+  for (const s of segs) {
+    text(frame, gx, ly, "■", st.kind[kindOf(s.kind)] ?? st.kind.track)
+    gx = put2(frame, gx + 1, ly, `${s.name} ${s.text}`, undefined, r.x + LW - gx - 1) + 3
+  }
+  // Right: 按项目, 花得最多的会话.
+  let ry = y
+  const ex = put2(frame, RX, ry, "按项目", st.bold)
+  put(frame, ex + 2, ry++, "花费 · 用时 · 会话 · 没通过", RW - (ex + 2 - RX), st.muted)
+  ry++
+  const projects: Json[] = p.projects ?? []
+  const most = Math.max(1e-9, ...projects.map((x) => x.cost))
+  const nameW = Math.min(18, Math.max(10, ...projects.map((x) => widthOf(x.name) + 2)))
+  const tailW = 12 + 14 + 6 + 6
+  const barW = Math.max(6, RW - nameW - tailW - 2)
+  for (const x of projects) {
+    if (ry >= r.y + r.rows - 1) break
+    put(frame, RX, ry, x.name, nameW - 1, undefined)
+    const n = Math.max(x.cost > 0 ? 1 : 0, Math.round((x.cost / most) * barW))
+    if (n) text(frame, RX + nameW, ry, "▆".repeat(n), st.kind.ink ?? st.bold)
+    let cx = RX + nameW + barW + 2
+    right(frame, cx, ry, x.cost_text, 9, undefined)
+    if (x.plus) put(frame, cx + 10, ry, "+", 1, st.muted)
+    cx += 12
+    right(frame, cx, ry, x.work_text, 13, st.muted)
+    cx += 14
+    right(frame, cx, ry, `${x.sessions}个`, 5, st.muted)
+    cx += 6
+    if (x.fails) right(frame, cx, ry, `✗${x.fails}`, 5, st.bad)
+    ry += 2
+  }
+  ry++
+  put(frame, RX, ry, "花得最多的会话", RW, st.bold)
+  ry += 2
+  const top: Json[] = p.top ?? []
+  if (!top.length) put(frame, RX, ry, "没有记了花费的会话", RW, st.muted)
+  top.forEach((row, i) => {
+    if (ry >= r.y + r.rows) return
+    const sel = i === vm.cursor
+    if (sel) {
+      paint(frame, { x: RX - 1, y: ry, columns: RW + 1, rows: 1 }, st.sel)
+      text(frame, RX - 1, ry, "▌", st.selBold)
+    }
+    // "6日 周日 09:05": the month left out to fit one line.
+    const when = row.day ? `${String(row.day).replace(/^\d+月/, "")} ${row.clock}` : row.clock
+    put(frame, RX, ry, when, 14, sel ? st.sel : st.muted)
+    const tx = RX + 15
+    const titleW = Math.max(10, Math.floor((RW - 15) * 0.45))
+    const end = put2(frame, tx, ry, row.title, sel ? st.selBold : st.base, titleW - (row.corrected ? 8 : 0))
+    if (row.corrected) put(frame, end + 2, ry, "你纠正", 6, sel ? st.sel : st.bad)
+    const x1 = RX + RW
+    const sx = tx + titleW + 2
+    const sw = Math.max(4, x1 - 30 - sx)
+    const len = Math.max(3, Math.round(Math.min(1, (row.track?.ms ?? 0) / (90 * 60_000)) * sw))
+    const e = cells(frame, ry, sx, row.track ?? {}, len, !!row.live, st)
+    if (row.long) put(frame, e, ry, "›", 1, st.muted)
+    if (row.fails) right(frame, x1 - 28, ry, `✗${row.fails}`, 4, sel ? st.sel : st.bad)
+    const d = row.active ?? ""
+    put(frame, x1 - 9 - widthOf(d), ry, d, widthOf(d), sel ? st.sel : st.muted)
+    const m = String(row.money ?? "")
+    put(frame, x1 - widthOf(m), ry, m, widthOf(m), sel ? st.sel : st.base)
+    ry += 2
+  })
+}
+
+/** `n` cells of a bar: painted (a background fills the whole cell), or █ at 16 colours.
+ *  `today` is the ink. */
+function block(frame: Frame, x: number, y: number, n: number, kind: string, st: Styles) {
+  const c = st.pal
+  const color = c && (kind === "today" ? c.ink : kind === "track" ? c.line2 : c[kind])
+  if (color) text(frame, x, y, " ".repeat(n), frame.styles.style({ bg: color }))
+  else text(frame, x, y, "█".repeat(n), kind === "today" ? st.base : (st.kind[kind] ?? st.kind.track))
+}
+
+/** Bars of whole cells from `h` rows up, the value over each, the day under it; today white
+ *  (ink). A month's 30 are one cell each, a day every 5. Returns the line after the days. */
+function dayColumn(frame: Frame, x: number, y: number, w: number, days: [string, number, string][], h: number, st: Styles): number {
+  const n = Math.max(1, days.length)
+  const many = n > 10
+  const bw = many ? Math.max(1, Math.floor(w / n) - 1) : Math.max(4, Math.min(8, Math.floor(w / n) - 3))
+  const pitch = many ? bw + 1 : Math.floor(w / n)
+  const max = Math.max(1e-9, ...days.map((d) => d[1]))
+  const top = days.reduce((a, d, i) => (d[1] > days[a][1] ? i : a), 0)
+  const base = y + h
+  days.forEach(([label, v, t], i) => {
+    const today = i === days.length - 1
+    const cx = x + i * pitch
+    const cellsUp = v > 0 ? Math.max(1, Math.round((v / max) * (h - 1))) : 0
+    for (let k = 0; k < cellsUp; k++) block(frame, cx, base - 1 - k, bw, today ? "today" : "track", st)
+    if (t && (!many || today || i === top)) put(frame, cx, base - 1 - cellsUp, t, Math.max(pitch - 1, widthOf(t)), st.muted)
+    if (!many || today || i % 5 === 0) put(frame, cx, base, label, Math.max(pitch - 1, widthOf(label)), today ? st.bold : st.muted)
+  })
+  return base + 1
 }
 
 /** 审查队列: what a query picks that has no label yet; labelled ones drop off on the way back. */

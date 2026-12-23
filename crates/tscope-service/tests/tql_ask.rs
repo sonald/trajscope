@@ -118,7 +118,7 @@ fn a_sentence_becomes_a_query_in_the_stats_box() {
     assert!(vm["tql_ask"].is_null(), "{vm}");
     assert_eq!(vm["editing"], true);
     assert_eq!(vm["page"]["query"], "| where cost > 1 and harness == \"claude_code\"");
-    assert_eq!(vm["page"]["sessions"], before["sessions"]);
+    assert_eq!(vm["page"]["figures"], before["figures"]);
     assert_eq!(vm["page"]["range"], before["range"]);
     assert!(vm["notice"].as_str().unwrap().contains("按 Enter 运行"), "{vm}");
     // It can be edited, then Enter runs it.
@@ -127,7 +127,7 @@ fn a_sentence_becomes_a_query_in_the_stats_box() {
     let vm = sh.vm();
     assert_eq!(vm["editing"], false);
     assert_eq!(vm["page"]["query"], "| where cost > 1 and harness == \"claude_code\" and cost > 10");
-    assert_eq!(vm["page"]["sessions"], 0);
+    assert_eq!(vm["page"]["figures"][2]["big"], "0");
 
     // One request; nothing from the session in it.
     let sent = stub.sent.lock().unwrap();

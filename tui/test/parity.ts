@@ -52,8 +52,20 @@ function state(vm: any, rows: any[]): any {
       break
     }
     case "datasets":
+      s.cursor = vm.cursor
+      break
     case "stats":
       s.cursor = vm.cursor
+      // 统计 (design/v4 b2-stats): the span, the four numbers, the days, the projects, the costliest.
+      s.stats = p.figures
+        ? {
+            title: p.title,
+            figures: p.figures.map((f: any) => [f.big, f.sub]),
+            days: p.days.map((d: any) => [d.label, d.work_text]),
+            projects: p.projects.map((x: any) => x.name),
+            top: p.top.map((r: any) => r.title),
+          }
+        : null
       break
     case "tasks":
       s.cursor = vm.cursor
