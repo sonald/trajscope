@@ -6,6 +6,10 @@ cd "$(dirname "$0")/.."
 # No test talks to the real Hub: anything that forgets its stub fails here, on a closed local port.
 export HF_ENDPOINT=http://127.0.0.1:9
 unset HF_TOKEN
+# Nor your own sessions: anything started without --home (serve, the desktop app) sees an empty home.
+TSCOPE_HOME=$(mktemp -d)
+export TSCOPE_HOME
+trap 'rm -rf "$TSCOPE_HOME"' EXIT
 step() { printf '\n== %s\n' "$*"; }
 
 step fmt
@@ -33,7 +37,7 @@ fi
 
 step "fixtures: same seed, same bytes"
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+trap 'rm -rf "$tmp" "$TSCOPE_HOME"' EXIT
 cargo run -q --locked -p fixtures-gen -- --seed 1 --out "$tmp/a" > "$tmp/a.sum"
 cargo run -q --locked -p fixtures-gen -- --seed 1 --out "$tmp/b" > "$tmp/b.sum"
 cmp "$tmp/a.sum" "$tmp/b.sum"
