@@ -198,14 +198,31 @@ pub struct Scan {
     /// Sessions among `files` (a Claude Code subagent file is part of its session).
     pub sessions: usize,
     pub bytes: u64,
+    /// The sessions by the month they were last written (see [`month_of`]), oldest first.
+    pub months: Vec<(i64, usize)>,
 }
 
 pub fn scan(source: &Source) -> Scan {
     let exists = source.root.is_dir();
     let files = if exists { source.files() } else { Vec::new() };
     let sessions = files.iter().filter(|f| !is_subagent_path(f)).count();
-    let bytes = files.iter().filter_map(|f| std::fs::metadata(f).ok()).map(|m| m.len()).sum();
-    Scan { source: source.clone(), exists, files, sessions, bytes }
+    let mut bytes = 0;
+    let mut months = std::collections::BTreeMap::<i64, usize>::new();
+    for f in &files {
+        let Ok(m) = std::fs::metadata(f) else { continue };
+        bytes += m.len();
+        let written = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+        if let Some(d) = written.filter(|_| !is_subagent_path(f)) {
+            *months.entry(month_of(d.as_millis() as i64)).or_default() += 1;
+        }
+    }
+    Scan { source: source.clone(), exists, files, sessions, bytes, months: months.into_iter().collect() }
+}
+
+/// A month as one number: year × 12 + the month from 0 (UTC; the 第一次打开 page's bars).
+pub fn month_of(ms: i64) -> i64 {
+    let (y, m, _) = crate::home::civil(ms, 0);
+    y * 12 + m - 1
 }
 
 /// Bring one file's rows up to date, read the way its harness needs, and its full-text
@@ -392,6 +409,8 @@ pub struct SourceState {
     pub exists: bool,
     pub sessions: usize,
     pub bytes: u64,
+    /// Sessions by month, as [`Scan::months`].
+    pub months: Vec<(i64, usize)>,
     /// Files to read and files read so far.
     pub total: usize,
     pub done: usize,
@@ -498,6 +517,7 @@ impl SourceState {
             exists: false,
             sessions: 0,
             bytes: 0,
+            months: Vec::new(),
             total: 0,
             done: 0,
             failed: 0,
@@ -551,6 +571,7 @@ fn run_job(state: &std::sync::Mutex<JobState>, data: &Path, from: usize, hold: O
                 r.exists = sc.exists;
                 r.sessions = sc.sessions;
                 r.bytes = sc.bytes;
+                r.months = sc.months.clone();
                 r.total = sc.files.len();
             });
         }

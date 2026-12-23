@@ -67,6 +67,19 @@ fn first_open_indexes_and_leads_home(cx: &mut TestAppContext) {
             .collect::<Vec<_>>()
     });
     assert_eq!(rows, [("2 个会话".to_string(), 2, 2), ("没找到".to_string(), 0, 0), ("1 个会话".to_string(), 1, 1)]);
+    // A bar a month: they add up to the sessions; what is indexed is listed to open now.
+    let months = app.read_with(cx, |v, _| {
+        v.job_state
+            .sources
+            .iter()
+            .map(|s| (s.months.iter().map(|m| m.1).sum::<usize>(), s.sessions))
+            .collect::<Vec<_>>()
+    });
+    assert!(months.iter().all(|(m, s)| m == s), "{months:?}");
+    cx.run_until_parked();
+    app.update(cx, |v, cx| v.look_at_job(cx));
+    cx.run_until_parked();
+    assert_eq!(app.read_with(cx, |v, _| v.first_recent.len()), 3);
 
     // Add a folder of pi sessions from somewhere else: it gets a row and is indexed.
     let extra = dir.path().join("elsewhere");

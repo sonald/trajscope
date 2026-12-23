@@ -36,6 +36,8 @@ help = { keys = ["?"], name = "全部快捷键" }
 name = "第一次打开"
 [scope.first.actions]
 go_home = { keys = ["enter"], name = "进入主页" }
+add_folder = { keys = ["a"], name = "添加目录" }
+open_hub = { keys = ["o"], name = "打开 HuggingFace 数据集" }
 
 [scope.home]
 name = "主页"

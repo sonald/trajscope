@@ -4,6 +4,7 @@
 
 mod dropped;
 mod export;
+mod first;
 mod home;
 mod judges;
 mod mapping;
@@ -150,6 +151,11 @@ pub struct AppView {
     /// 主页's column, and where its first session row is among the column's children (drawn
     /// last), so j/k can bring the selected one into view.
     home_scroll: ScrollHandle,
+    /// 第一次打开's 已经可以看了: the newest sessions indexed so far, read again as it goes.
+    pub first_recent: Vec<tscope_service::home::HomeRow>,
+    first_recent_job: Option<Task<()>>,
+    first_recent_at: Option<std::time::Instant>,
+    first_recent_seen: Option<(usize, bool)>,
     /// 统计's costliest sessions, scrolled to the selected one.
     stats_scroll: ScrollHandle,
     home_row0: std::cell::Cell<usize>,
@@ -247,6 +253,9 @@ pub struct AppView {
 const POLL: Duration = Duration::from_millis(100);
 /// Coming back to the home page indexes again when the last pass started this long ago.
 const REINDEX_AFTER: Duration = Duration::from_secs(30);
+
+/// Sessions under 已经可以看了 on 第一次打开.
+const FIRST_RECENT: usize = 4;
 
 fn now_ms() -> i64 {
     tscope_service::home::now_ms()
@@ -367,6 +376,10 @@ impl AppView {
             preview_job: None,
             sessions_scroll: ScrollHandle::new(),
             home_scroll: ScrollHandle::new(),
+            first_recent: Vec::new(),
+            first_recent_job: None,
+            first_recent_at: None,
+            first_recent_seen: None,
             stats_scroll: ScrollHandle::new(),
             home_row0: std::cell::Cell::new(0),
             help: false,
@@ -496,7 +509,37 @@ impl AppView {
             self.job_state = st;
             cx.notify();
         }
+        if self.screen == Screen::First {
+            self.read_first_recent(cx);
+        }
         finished
+    }
+
+    /// 已经可以看了: the newest sessions in the index so far, off the main thread, at most
+    /// once a second while it is being built (and once more when it is done).
+    fn read_first_recent(&mut self, cx: &mut Context<Self>) {
+        // Files read so far (and whether it is done): read again only when that moved.
+        let progress = (self.job_state.sources.iter().map(|s| s.done).sum::<usize>(), self.job_state.finished);
+        if self.first_recent_job.is_some()
+            || self.first_recent_seen == Some(progress)
+            || (!progress.1 && self.first_recent_at.is_some_and(|t| t.elapsed() < Duration::from_secs(1)))
+        {
+            return;
+        }
+        self.first_recent_at = Some(std::time::Instant::now());
+        self.first_recent_seen = Some(progress);
+        let (data, tz) = (self.o.data.clone(), self.o.tz_offset_min);
+        let work = cx.background_spawn(async move {
+            tscope_service::home::home(&data, now_ms(), FIRST_RECENT, tz).map(|h| h.recent).unwrap_or_default()
+        });
+        self.first_recent_job = Some(cx.spawn(async move |this, cx| {
+            let rows = work.await;
+            let _ = this.update(cx, |v, cx| {
+                v.first_recent = rows;
+                v.first_recent_job = None;
+                cx.notify();
+            });
+        }));
     }
 
     pub fn load_recent(&mut self, cx: &mut Context<Self>) {
@@ -1304,6 +1347,11 @@ impl AppView {
             }
             (Screen::Datasets, "escape") => self.enter_home(window, cx),
             (Screen::First, "enter") => self.enter_home(window, cx),
+            (Screen::First, "a") => self.pick_folder(window, cx),
+            (Screen::First, "o") => {
+                self.enter_datasets(window, cx);
+                self.open_dialog(window, cx);
+            }
             (Screen::Home, "j" | "down") => {
                 self.cursor =
                     if self.keyed { (self.cursor + 1).min(self.home.recent.len().saturating_sub(1)) } else { 0 };
@@ -1381,145 +1429,15 @@ impl AppView {
     fn brand(&self, p: Palette) -> Div {
         div()
             .flex_none()
+            .h(px(56.))
             .flex()
-            .items_baseline()
+            .items_center()
             .gap(px(8.))
             .px(px(32.))
-            .py(px(24.))
-            .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child("TrajScope"))
-            .child(div().text_size(px(13.)).text_color(p.faint).child("轨迹镜"))
-    }
-
-    fn source_row(&self, i: usize, s: &SourceState, p: Palette) -> Div {
-        let t = &self.o.theme;
-        let missing = s.scanned && (!s.exists || s.sessions == 0);
-        let indexing = s.scanned && s.exists && s.total > 0 && !s.finished;
-        let pct = if s.total == 0 { 0.0 } else { s.done as f32 / s.total as f32 };
-        div()
-            .py(px(18.))
             .border_b_1()
             .border_color(p.line)
-            .child(
-                div()
-                    .flex()
-                    .items_baseline()
-                    .gap(px(16.))
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(120.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(if missing { p.muted } else { p.ink })
-                            .child(sources::label(s.source.harness)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(t.mono.clone())
-                            .text_size(px(13.5))
-                            .text_color(p.faint)
-                            .child(s.source.shown_path(self.o.home.as_deref())),
-                    )
-                    .child(
-                        div()
-                            .id(("status", i))
-                            .flex_none()
-                            .text_size(px(14.))
-                            .text_color(if missing { p.faint } else { p.muted })
-                            .child(source_status(s)),
-                    ),
-            )
-            .when(indexing, |d| {
-                d.child(
-                    div()
-                        .mt(px(10.))
-                        .flex()
-                        .items_center()
-                        .gap(px(14.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .h(px(6.))
-                                .rounded(px(3.))
-                                .bg(p.line)
-                                .overflow_hidden()
-                                .child(div().h_full().w(relative(pct)).rounded(px(3.)).bg(p.accent)),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(px(13.5))
-                                .text_color(p.faint)
-                                .child(format!("建索引 {} / {}", s.done, s.total)),
-                        ),
-                )
-            })
-    }
-
-    fn first_open(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let rows: Vec<Div> = self.job_state.sources.iter().enumerate().map(|(i, s)| self.source_row(i, s, p)).collect();
-        let lead = match &self.job_state.error {
-            Some(e) => e.clone(),
-            None => "只读取，不改动原文件。索引在后台继续，现在就可以进去看。".to_string(),
-        };
-        div().flex_1().flex().flex_col().min_h_0().child(self.brand(p)).child(
-            div().flex_1().flex().justify_center().items_start().pt(px(72.)).child(
-                div()
-                    .w_full()
-                    .max_w(px(640.))
-                    .px(px(32.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(28.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .text_size(px(28.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .line_height(relative(1.3))
-                                    .child("找到了这些会话"),
-                            )
-                            .child(div().text_color(p.muted).child(lead)),
-                    )
-                    .child(div().flex().flex_col().border_t_1().border_color(p.line).children(rows))
-                    .when_some(self.notice.clone(), |d, n| d.child(div().text_color(p.bad).child(n)))
-                    .child(
-                        div().flex().child(
-                            button("add", "+  添加目录", false, p)
-                                .on_click(cx.listener(|this, _, window, cx| this.pick_folder(window, cx))),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .mt(px(12.))
-                            .flex()
-                            .items_center()
-                            .gap(px(20.))
-                            .child(
-                                button("enter", "进入主页", true, p)
-                                    .on_click(cx.listener(|this, _, window, cx| this.enter_home(window, cx))),
-                            )
-                            .child(
-                                div()
-                                    .id("first-open-ds")
-                                    .cursor_pointer()
-                                    .text_size(px(14.5))
-                                    .text_color(p.accent)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.enter_datasets(window, cx);
-                                        this.open_dialog(window, cx);
-                                    }))
-                                    .child("打开 HuggingFace 数据集"),
-                            ),
-                    ),
-            ),
-        )
+            .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child("TrajScope"))
+            .child(div().text_size(px(13.)).text_color(p.faint).child("轨迹镜"))
     }
 
     /// The main navigation on the left (board app shell). 数据集, 统计 and 设置 come in M3.
@@ -2176,7 +2094,7 @@ impl Render for AppView {
         }
         let t = self.o.theme.clone();
         let body = match self.screen {
-            Screen::First => self.first_open(p, cx),
+            Screen::First => self.first_open(p, window, cx),
             Screen::Sessions => div()
                 .flex_1()
                 .min_h_0()
