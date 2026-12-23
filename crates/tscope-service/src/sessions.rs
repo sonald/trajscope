@@ -81,13 +81,79 @@ pub struct Preview {
     pub path: String,
     pub overview: Overview,
     pub strip: Arc<Strip>,
+    /// The session as read, and its steps as the reader shows them (a search hit's).
+    pub traj: Arc<tscope_model::Trajectory>,
+    pub steps: std::collections::HashMap<u32, crate::reader::StepVm>,
 }
 
 /// Reads the session (front ends keep the last few).
 pub fn preview(path: &str, tz_offset_min: i32) -> Option<Preview> {
     let t = crate::open(Path::new(path)).ok()?;
     let nav = crate::nav::ReaderNav::new(t, false, tz_offset_min);
-    Some(Preview { path: path.into(), overview: nav.overview(), strip: nav.top_strip() })
+    let steps = nav
+        .model
+        .turns
+        .iter()
+        .flat_map(|t| crate::reader::steps_in(t).into_iter().map(|s| (s.seq, s.clone())))
+        .collect();
+    let (overview, strip) = (nav.overview(), nav.top_strip());
+    Some(Preview { path: path.into(), overview, strip, traj: Arc::new(nav.traj), steps })
+}
+
+/// A search hit as the 会话 page shows it without opening the session (design/v4 b2-search):
+/// the call and how it went, the start of its output.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HitView {
+    /// 测试, 命令, 读 … (the reader's tag); empty for what is not a tool call.
+    pub tag: String,
+    /// What it ran or did: the command, "读 src/lib.rs".
+    pub title: String,
+    /// "✗ 1 项失败 · 退出码 101 · 14 秒", "通过 · 3 秒".
+    pub outcome: String,
+    pub failed: bool,
+    /// The output's first lines, and which of them say something failed.
+    pub output: Vec<String>,
+    pub bad: Vec<usize>,
+}
+
+/// Lines of output a hit's preview shows at most.
+pub const HIT_LINES: usize = 40;
+
+impl Preview {
+    /// The hit at `seq` (a tool call: its step and output; anything else: nothing more than the
+    /// hit's own excerpt).
+    pub fn hit(&self, seq: u32) -> Option<HitView> {
+        let s = self.steps.get(&seq)?;
+        let d = crate::detail::step_detail(&self.traj, seq, 0).ok();
+        let failed = matches!(s.status, crate::reader::StepStatus::Failed | crate::reader::StepStatus::Interrupted);
+        let mut said: Vec<String> = s.outcome.clone().into_iter().collect();
+        if let Some(c) = d.as_ref().and_then(|d| d.exit_code).filter(|c| *c != 0)
+            && !said.iter().any(|o| o.contains("退出码"))
+        {
+            said.push(format!("退出码 {c}"));
+        }
+        if let Some(ms) = s.duration_ms {
+            said.push(duration_text(ms));
+        }
+        let output: Vec<String> = d
+            .map(|d| d.output_head.lines().take(HIT_LINES).map(|l| l.replace('\t', "    ")).collect())
+            .unwrap_or_default();
+        let bad = output.iter().enumerate().filter(|(_, l)| says_failed(l)).map(|(i, _)| i).collect();
+        let title = s.detail.clone().unwrap_or_else(|| s.title.clone());
+        Some(HitView { tag: s.tag.into(), title, outcome: said.join(" · "), failed, output, bad })
+    }
+}
+
+/// An output line that says something failed: `… FAILED`, `panicked at`, `error:`.
+fn says_failed(l: &str) -> bool {
+    let t = l.trim_start();
+    l.contains("FAILED")
+        || l.contains("panicked at")
+        || t.starts_with("error")
+        || t.starts_with("Error")
+        || t.starts_with("FAIL ")
+        || l.contains("AssertionError")
+        || l.contains("Traceback")
 }
 
 /// The 概览 as JSON for the terminal, with each turn's rounds at one scale (the longest turn's):
@@ -108,6 +174,47 @@ pub fn overview_json(o: &Overview, strip: &Strip) -> Value {
     v["tracks"] = Value::Object(tracks);
     v["source"] = crate::overview::SOURCE_NOTE.into();
     v
+}
+
+/// The turn (its index) the record at `seq` is in.
+pub fn turn_index(strip: &Strip, seq: u32) -> Option<usize> {
+    let t = strip.time_of(seq)?;
+    strip.turns.iter().find(|x| x.a <= t && t <= x.b).map(|x| x.index)
+}
+
+/// A search hit as JSON for the terminal.
+/// The line over a search's results: how many, in how many sessions, how many the filters
+/// dropped.
+pub fn found_status(
+    found: &[crate::find::SessionHits],
+    every: usize,
+    total: usize,
+    query: &str,
+    searching: bool,
+) -> String {
+    let query = query.trim();
+    let filtered = found.len() < every;
+    let shown: usize = found.iter().map(|s| s.hits.len() + s.more).sum();
+    if searching && found.is_empty() {
+        "正在找…".into()
+    } else if found.is_empty() && filtered {
+        format!("筛选后没有“{query}”")
+    } else if found.is_empty() {
+        format!("没有找到“{query}”")
+    } else if filtered {
+        format!("{shown} 处，在 {} 个会话里 · 筛掉了 {} 个会话", found.len(), every - found.len())
+    } else if total > crate::find::MAX_HITS {
+        format!("{total} 处，列出最相关的 {} 处所在的 {} 个会话", crate::find::MAX_HITS, found.len())
+    } else {
+        format!("{total} 处，在 {} 个会话里 · 最相关的在前", found.len())
+    }
+}
+
+pub fn hit_json(h: &crate::find::Hit) -> Value {
+    json!({
+        "label": h.label, "excerpt": h.excerpt, "mark": h.mark, "tag": h.tag, "code": h.code,
+        "outcome": h.outcome, "failed": h.failed, "at": h.at, "path": h.path,
+    })
 }
 
 /// A row as JSON for the terminal (主页 and 会话 draw the same).

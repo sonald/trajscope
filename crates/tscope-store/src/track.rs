@@ -93,12 +93,22 @@ enum Who {
 
 /// The track of trajectory `traj_id` from its file's step rows.
 pub fn of(steps: &[StepRow], traj_id: u64) -> Track {
+    walk(steps, traj_id).0
+}
+
+/// Where each record of trajectory `traj_id` falls on its track (working time, ms), by seq:
+/// a search hit's tick on a small strip. Records with no time are not on it.
+pub fn positions(steps: &[StepRow], traj_id: u64) -> std::collections::HashMap<u32, i64> {
+    walk(steps, traj_id).1
+}
+
+fn walk(steps: &[StepRow], traj_id: u64) -> (Track, std::collections::HashMap<u32, i64>) {
     let mut rows: Vec<&StepRow> = steps.iter().filter(|s| s.traj_id == traj_id).collect();
     rows.sort_by_key(|s| s.seq);
     let calls: std::collections::HashMap<u32, &StepRow> =
         rows.iter().filter(|s| s.kind == "tool_call").map(|s| (s.seq, *s)).collect();
-    // (when, who, turn, a check failed here)
-    let mut marks: Vec<(i64, Who, u32, bool)> = Vec::new();
+    // (when, who, turn, a check failed here, seq)
+    let mut marks: Vec<(i64, Who, u32, bool, u32)> = Vec::new();
     for s in &rows {
         let Some(ts) = s.ts else { continue };
         let who = match s.kind.as_str() {
@@ -114,7 +124,7 @@ pub fn of(steps: &[StepRow], traj_id: u64) -> Track {
         let failed = who == Who::Tool
             && s.pair_seq.and_then(|c| calls.get(&c)).is_some_and(|c| c.is_test == Some(true))
             && (s.is_error == Some(true) || s.exit_code.is_some_and(|c| c != 0));
-        marks.push((ts, who, s.turn, failed));
+        marks.push((ts, who, s.turn, failed, s.seq));
     }
     // Results can be written after later records (parallel calls): by time, stable.
     marks.sort_by_key(|m| m.0);
@@ -124,6 +134,7 @@ pub fn of(steps: &[StepRow], traj_id: u64) -> Track {
     ts.sort_unstable();
     t.active_ms = ts.windows(2).map(|w| (w[1] - w[0]).min(IDLE)).sum();
     let mut away = false;
+    let mut at: std::collections::HashMap<u32, i64> = marks.first().map(|m| (m.4, 0)).into_iter().collect();
     for w in marks.windows(2) {
         let (a, b) = (w[0].0, w[1].0);
         let gap = b - a;
@@ -132,6 +143,7 @@ pub fn of(steps: &[StepRow], traj_id: u64) -> Track {
             Who::Away => {
                 t.away_ms += gap;
                 away = true;
+                at.insert(w[1].4, t.ms);
                 continue;
             }
             Who::You => {
@@ -139,6 +151,7 @@ pub fn of(steps: &[StepRow], traj_id: u64) -> Track {
                     t.away_ms += gap - AWAY_AFTER;
                     away = true;
                 }
+                at.insert(w[1].4, t.ms);
                 continue;
             }
             _ => {}
@@ -171,6 +184,7 @@ pub fn of(steps: &[StepRow], traj_id: u64) -> Track {
         }
         t.ms += gap;
         cur.b = t.ms;
+        at.insert(w[1].4, t.ms);
         if failed {
             t.fails.push(t.ms);
         }
@@ -182,7 +196,18 @@ pub fn of(steps: &[StepRow], traj_id: u64) -> Track {
     }
     // A turn with no working time (only a prompt) is not drawn.
     t.turns.retain(|x| x.b > x.a);
-    t
+    // A record with no time of its own (a call written with its turn) sits where the one
+    // before it does.
+    let mut last = 0;
+    for s in &rows {
+        match at.get(&s.seq) {
+            Some(&x) => last = x,
+            None => {
+                at.insert(s.seq, last);
+            }
+        }
+    }
+    (t, at)
 }
 
 #[cfg(test)]
@@ -239,6 +264,14 @@ mod tests {
         assert_eq!(t.fails, vec![5 * min]);
         assert_eq!(t.days(0), vec![(0, 16 * min)]);
         assert_eq!(Track::decode(Some(&t.encode())), t);
+        // Each record on the axis: the failed result at 5, your prompt where the work stopped.
+        let at = positions(&steps, 1);
+        let on = |seq: u32| at.get(&seq).copied();
+        assert_eq!(
+            (on(1), on(3), on(4), on(6), on(9), on(10)),
+            (Some(0), Some(2 * min), Some(5 * min), Some(6 * min), Some(15 * min), Some(16 * min))
+        );
+        assert_eq!(on(11), None);
     }
 
     #[test]

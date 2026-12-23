@@ -19,6 +19,8 @@ export interface Ui {
   stripCols?: number
   /** 会话's list: the row at its top, kept between frames so it scrolls only when it must. */
   listTop?: number
+  /** The search results' first line shown. */
+  foundTop?: number
   /** The 原文 page's lines on screen, `{from, rows, column}`. */
   raw?: Json
   /** The 原文 page's list rows and column cells, as last drawn. */
@@ -119,7 +121,8 @@ export function createApp(core: Backend, redraw: () => void = () => {}, colors: 
   const fetchStrip = async () => {
     const screen = ui.vm?.screen
     const columns = ui.columns ?? 120
-    const preview = screen === "sessions" && !!ui.vm?.page?.preview && sessionsPreview(columns) > 0
+    const page = ui.vm?.page
+    const preview = screen === "sessions" && !!(page?.preview || page?.hit) && sessionsPreview(columns) > 0
     if (screen !== "reader" && !(screen === "home" && ui.vm?.page?.resume) && !preview) {
       // Nothing to ask for: noted as asked at this width, or view() would ask again forever.
       ui.strip = undefined

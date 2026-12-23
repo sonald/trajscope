@@ -1221,7 +1221,7 @@ fn shell_title(call: &ToolCall) -> String {
         .unwrap_or_else(|| first_line(call.command.as_deref().unwrap_or(""), 120))
 }
 
-fn failure_label(text: &str, exit_code: Option<i32>) -> String {
+pub(crate) fn failure_label(text: &str, exit_code: Option<i32>) -> String {
     if let Some(c) = CARGO_FAILED.captures(text) {
         return format!("✗ {} 项失败", &c[1]);
     }

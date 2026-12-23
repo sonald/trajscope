@@ -13,6 +13,7 @@ use gpui_kit::component::{Icon, IconName};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use tscope_service::filter::{Filter, menus, pick};
+use tscope_service::find::{Hit, SessionHits};
 use tscope_service::home::HomeRow;
 use tscope_service::sessions::Preview;
 
@@ -48,16 +49,40 @@ impl AppView {
         (self.screen == Screen::Sessions && self.found_for.is_empty()).then(|| self.all.get(self.hit_cursor)).flatten()
     }
 
-    /// Its preview, once read.
-    pub fn preview(&self) -> Option<&Preview> {
-        let path = &self.selected_session()?.path;
-        self.previews.iter().find(|p| &p.path == path).map(|p| p.as_ref())
+    /// The search hit the keys are on (words typed): its session, itself, and which of the
+    /// session's it is (from 0).
+    pub fn selected_hit(&self) -> Option<(&SessionHits, &Hit, usize)> {
+        if self.screen != Screen::Sessions || self.found_for.is_empty() {
+            return None;
+        }
+        let mut i = self.hit_cursor;
+        for s in &self.found {
+            if i < s.hits.len() {
+                return Some((s, &s.hits[i], i));
+            }
+            i -= s.hits.len();
+        }
+        None
     }
 
-    /// Read the selected session's preview off the main thread (the newest selection wins);
-    /// the last few are kept.
+    /// The file the preview is of: the selected session's, or the selected hit's.
+    fn preview_path(&self) -> Option<String> {
+        match self.selected_hit() {
+            Some((_, h, _)) => Some(h.path.clone()),
+            None => self.selected_session().map(|r| r.path.clone()),
+        }
+    }
+
+    /// Its preview, once read.
+    pub fn preview(&self) -> Option<&Preview> {
+        let path = self.preview_path()?;
+        self.previews.iter().find(|p| p.path == path).map(|p| p.as_ref())
+    }
+
+    /// Read the selected session's (or hit's file's) preview off the main thread (the newest
+    /// selection wins); the last few are kept.
     pub(super) fn fetch_preview(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self.selected_session().map(|r| r.path.clone()) else { return };
+        let Some(path) = self.preview_path() else { return };
         if self.previews.iter().any(|p| p.path == path) || self.preview_job.as_ref().is_some_and(|(p, _)| *p == path) {
             return;
         }
@@ -95,6 +120,14 @@ impl AppView {
             // Its row in the list: headers come before each day's rows.
             let day = self.groups.iter().position(|g| i < g.start + g.len).unwrap_or(0);
             self.sessions_scroll.scroll_to_item(i + day + 1);
+        } else {
+            // Its session's block of hits.
+            let mut n = 0;
+            let gi = self.found.iter().position(|s| {
+                n += s.hits.len();
+                i < n
+            });
+            self.sessions_scroll.scroll_to_item(gi.unwrap_or(0));
         }
         self.fetch_preview(cx);
         cx.notify();
@@ -195,7 +228,7 @@ impl AppView {
             .child(if self.found_for.is_empty() {
                 self.day_list(p, main_w - 2.0 * pad, wide, cx)
             } else {
-                div().id("hits").flex_1().min_h_0().overflow_y_scroll().child(self.sessions(p, cx))
+                self.found_list(p, main_w - 2.0 * pad, wide, cx)
             });
         div()
             .flex_1()
@@ -267,7 +300,7 @@ impl AppView {
             .collect();
         let dropped = self.every.len().saturating_sub(self.all.len());
         let status = if !self.found_for.is_empty() {
-            div()
+            div().child(self.found_status())
         } else if dropped > 0 && self.filter.is_on() {
             div()
                 .flex()
@@ -419,7 +452,7 @@ impl AppView {
             for i in g.start..g.start + g.len {
                 let r = &self.all[i];
                 let on = i == self.hit_cursor;
-                list = list.child(row_view(("srow", i), r, on, false, sw, tw, wide, p).on_click(cx.listener(
+                list = list.child(row_view(("srow", i), r, on, false, sw, tw, wide, &[], p).on_click(cx.listener(
                     move |this, _, window, cx| {
                         if this.hit_cursor == i {
                             this.open_selected(window, cx);
@@ -458,6 +491,9 @@ impl AppView {
             .flex()
             .flex_col()
             .overflow_y_scroll();
+        if !self.found_for.is_empty() {
+            return self.hit_pane(pane, p, width - 2.0 * pad, cx);
+        }
         let Some(row) = self.selected_session() else { return pane };
         let head = div()
             .flex()
@@ -673,4 +709,231 @@ impl AppView {
                 .child(div().text_size(px(13.)).text_color(p.faint).child("Esc 关掉")),
         )
     }
+}
+
+impl AppView {
+    /// What the search found, said above the list: "37 处，在 9 个会话里 · 最相关的在前".
+    fn found_status(&self) -> String {
+        tscope_service::sessions::found_status(
+            &self.found,
+            self.found_every.len(),
+            self.found_total,
+            &self.found_for,
+            self.is_searching(),
+        )
+    }
+
+    /// The sessions with hits, best first: each its row (the hits ticked under its small
+    /// strip), then the hits it lists — what it is, the words in place, how it went, where.
+    fn found_list(&self, p: Palette, width: f32, wide: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let sw = if wide { 360.0 } else { 150.0 };
+        let tw = (width - sw - 86.0 - 40.0 - 74.0 - if wide { 86.0 } else { 70.0 } - 5.0 * 18.0 - 14.0).max(180.0);
+        let mono = self.o.theme.mono.clone();
+        let mut list = div()
+            .id("hits")
+            .flex_1()
+            .min_h_0()
+            .mx(px(-14.))
+            .px(px(14.))
+            .overflow_y_scroll()
+            .track_scroll(&self.sessions_scroll);
+        let mut flat = 0usize;
+        for (gi, s) in self.found.iter().enumerate() {
+            let first = flat;
+            let mut g = div().flex().flex_col().pb(px(18.)).child(
+                row_view(("found", gi), &s.session, false, true, sw, tw, wide, &s.ticks, p)
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_hit_at(first, window, cx))),
+            );
+            for h in &s.hits {
+                let i = flat;
+                flat += 1;
+                let on = i == self.hit_cursor;
+                g = g.child(hit_row(i, h, on, &self.found_for, mono.clone(), p).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        if this.hit_cursor == i {
+                            this.open_hit_at(i, window, cx);
+                        } else {
+                            this.select(i, cx);
+                        }
+                    },
+                )));
+            }
+            if s.more > 0 {
+                g = g.child(
+                    div()
+                        .pl(px(118.))
+                        .pt(px(2.))
+                        .text_size(px(13.))
+                        .text_color(p.faint)
+                        .child(format!("还有 {} 处", s.more)),
+                );
+            }
+            list = list.child(g);
+        }
+        list
+    }
+
+    /// The selected hit without opening its session (design/v4 b2-search): where it is, the
+    /// session's strip with its turn standing out and the hits ticked, the call and how it
+    /// went, the start of its output.
+    fn hit_pane(&self, pane: Stateful<Div>, p: Palette, inner: f32, _cx: &mut Context<Self>) -> Stateful<Div> {
+        let t = &self.o.theme;
+        let Some((s, h, n)) = self.selected_hit() else { return pane };
+        let head = div().text_size(px(13.)).text_color(p.faint).child(format!(
+            "{} · {} · 这条会话里第 {}/{} 处",
+            s.session.title,
+            h.label,
+            n + 1,
+            s.hits.len() + s.more
+        ));
+        let Some(pv) = self.preview().filter(|pv| pv.path == h.path) else {
+            return pane.child(head).child(div().pt(px(16.)).text_color(p.faint).child("正在读这条会话…"));
+        };
+        let layout = Rc::new(pv.strip.layout(inner as f64, self.o.tz_offset_min));
+        let marks: Vec<f64> = s
+            .hits
+            .iter()
+            .filter(|x| x.path == pv.path)
+            .filter_map(|x| pv.strip.time_of(x.seq))
+            .map(|t| layout.x(t))
+            .collect();
+        let strip = crate::strip::StripView {
+            layout,
+            focus: tscope_service::sessions::turn_index(&pv.strip, h.seq),
+            dim_others: true,
+            live: s.session.live,
+            playhead: None,
+            marks,
+            frame: None,
+            sweep_id: None,
+            timed: pv.strip.timed,
+        };
+        let view = pv.hit(h.seq);
+        let mono = t.mono.clone();
+        let what: Div = match &view {
+            Some(v) => div()
+                .pt(px(20.))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .gap(px(12.))
+                        .child(div().flex_none().text_size(px(15.)).text_color(p.muted).child(v.tag.clone()))
+                        .child(marked(&v.title, &self.found_for, true, mono.clone(), p).text_size(px(19.))),
+                )
+                .when(!v.outcome.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_size(px(14.))
+                            .text_color(if v.failed { p.fail } else { p.muted })
+                            .child(v.outcome.clone()),
+                    )
+                }),
+            None => div()
+                .pt(px(20.))
+                .flex()
+                .items_baseline()
+                .gap(px(12.))
+                .child(div().flex_none().text_size(px(15.)).text_color(p.muted).child(h.tag))
+                .child(
+                    marked(&h.excerpt, &self.found_for, h.code, mono.clone(), p).text_size(px(16.)).whitespace_normal(),
+                ),
+        };
+        let output = view.as_ref().filter(|v| !v.output.is_empty()).map(|v| {
+            div()
+                .mt(px(16.))
+                .p(px(14.))
+                .rounded(px(8.))
+                .bg(p.code)
+                .flex()
+                .flex_col()
+                .font_family(mono.clone())
+                .text_size(px(13.))
+                .line_height(relative(1.5))
+                .children(v.output.iter().enumerate().map(|(i, l)| {
+                    let bad = v.bad.contains(&i);
+                    div()
+                        .px(px(4.))
+                        .min_h(px(19.))
+                        .truncate()
+                        .when(bad, |d| d.bg(p.fail.opacity(0.10)).text_color(p.fail))
+                        .child(if l.is_empty() { " ".to_string() } else { l.clone() })
+                }))
+        });
+        let keys = div()
+            .pt(px(20.))
+            .flex()
+            .items_center()
+            .gap(px(18.))
+            .text_size(px(13.))
+            .text_color(p.muted)
+            .child(div().flex().items_center().gap(px(6.)).child("在对话里打开这一处").child(kbd(
+                self.keymap.hint("sessions.open"),
+                p,
+                t,
+            )))
+            .child(div().flex().items_center().gap(px(6.)).child("下一处").child(kbd(
+                self.keymap.hint("sessions.down"),
+                p,
+                t,
+            )));
+        pane.child(head)
+            .child(div().mx(px(-24.)).pt(px(10.)).child(strip.render(p, 13.)))
+            .child(what)
+            .children(output)
+            .child(keys)
+    }
+}
+
+/// One hit under its session's row: what it is (测试, 读, 你 …), the words found inverted in
+/// place, how the call went, where it is.
+fn hit_row(i: usize, h: &Hit, on: bool, query: &str, mono: SharedString, p: Palette) -> Stateful<Div> {
+    div()
+        .id(("hit", i))
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .gap(px(14.))
+        .min_h(px(44.))
+        .ml(px(64.))
+        .px(px(14.))
+        .rounded(px(8.))
+        .relative()
+        .when(on, |d| {
+            d.bg(p.sel).child(div().absolute().left_0().top_0().bottom_0().w(px(3.)).rounded_l(px(8.)).bg(p.ink))
+        })
+        .hover(|d| d.bg(p.sel))
+        .child(div().flex_none().w(px(36.)).text_size(px(13.)).text_color(p.muted).child(h.tag))
+        .child(marked(&h.excerpt, query, h.code, mono, p).flex_shrink(1.).min_w_0().text_size(px(14.5)))
+        .when_some(h.outcome.clone(), |d, o| {
+            d.child(div().flex_none().text_size(px(13.)).text_color(if h.failed { p.fail } else { p.faint }).child(o))
+        })
+        .child(div().flex_1())
+        .child(div().flex_none().text_size(px(13.)).text_color(p.faint).child(h.label.clone()))
+}
+
+/// `text` with every place `query` is (any case) inverted: ink behind, the page's colour on it.
+fn marked(text: &str, query: &str, code: bool, mono: SharedString, p: Palette) -> Div {
+    let lower = text.to_lowercase();
+    let q = query.trim().to_lowercase();
+    let mut ranges = Vec::new();
+    // Lower-casing can change byte lengths: only mark when it did not.
+    if !q.is_empty() && lower.len() == text.len() {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(&q) {
+            let a = from + at;
+            ranges.push((
+                a..a + q.len(),
+                HighlightStyle { color: Some(p.bg), background_color: Some(p.ink), ..Default::default() },
+            ));
+            from = a + q.len();
+        }
+    }
+    div()
+        .truncate()
+        .when(code, |d| d.font_family(mono))
+        .child(StyledText::new(text.to_string()).with_highlights(ranges))
 }

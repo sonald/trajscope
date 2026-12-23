@@ -691,12 +691,15 @@ export function homeLeft(columns: number): number {
 /** A small strip in cells (design/v4 B2): per turn the model's share ▆ then the tools' (▚ a
  *  subagent's), a red ▆ where a check failed, a cell between turns (· after you were away).
  *  `width` cells for the working time; returns the column after it. */
-function cells(frame: Frame, y: number, x: number, t: Json, width: number, live: boolean, st: Styles): number {
+function cells(frame: Frame, y: number, x: number, t: Json, width: number, live: boolean, st: Styles, ticks: number[] = []): number {
   const turns: number[][] = t.turns ?? []
   const total = Math.max(1, t.ms ?? 0)
   const fails: number[] = t.fails ?? []
   if (!turns.length || width < 1) return x
+  // A search's hits: ╹ under the cell each one is in.
+  const tick = (c: number) => text(frame, c, y + 1, "╹", st.bold)
   if (turns.length * 2 > width) {
+    for (const f of ticks) tick(x + Math.max(0, Math.min(width - 1, Math.floor((f * width) / total))))
     // Too many turns: one run, the model's share first, red cells kept.
     const model = turns.reduce((a, u) => a + u[2], 0)
     const tool = turns.reduce((a, u) => a + u[3], 0)
@@ -723,6 +726,8 @@ function cells(frame: Frame, y: number, x: number, t: Json, width: number, live:
         if (subCells) text(frame, c + n - subCells, y, "▚".repeat(subCells), st.kind.subagent)
       }
       for (const f of fails) if (f >= a && f <= b) text(frame, c + Math.min(n - 1, Math.floor((f - a) * k)), y, "▆", st.kind.fail)
+      const next = turns[i + 1]?.[0] ?? Infinity
+      for (const f of ticks) if ((f >= a || i === 0) && f < next) tick(c + Math.max(0, Math.min(n - 1, Math.floor((f - a) * k))))
       c += n
     })
     x = c
@@ -920,20 +925,22 @@ function sessions(frame: Frame, r: Rect, vm: Json, st: Styles, ui: Ui) {
   else put(frame, L.x + 2, y, L.columns >= 60 ? "搜索全部会话：提问、回复、命令、文件名、输出" : "搜索全部会话", L.columns - 2, st.muted)
   y += 2
   const f = p.filters
-  const menuAt = filterBar(frame, L, y, f, keys, st)
+  const menuAt = filterBar(frame, L, y, f, keys, st, p.list ? undefined : p.status)
   y += 2
   if (p.list) sessionList(frame, { x: L.x, y, columns: L.columns, rows: r.y + r.rows - y - 1 }, vm, p.list, st, ui)
-  else found(frame, { x: L.x, y, columns: L.columns, rows: r.y + r.rows - y }, vm, p, st)
+  else found(frame, { x: L.x, y, columns: L.columns, rows: r.y + r.rows - y }, vm, p, st, ui)
   if (PW) {
     for (let yy = r.y; yy < r.y + r.rows; yy++) text(frame, L.x + L.columns + 1, yy, "│", st.kind.track)
-    preview(frame, { x: L.x + L.columns + 3, y: r.y, columns: PW, rows: r.rows - 1 }, p, keys, st, ui)
+    const pr: Rect = { x: L.x + L.columns + 3, y: r.y, columns: PW, rows: r.rows - 1 }
+    if (p.hit) hitPane(frame, pr, p, keys, st, ui)
+    else preview(frame, pr, p, keys, st, ui)
   }
   // The open menu, over the list.
   if (menuAt != null && f.menu != null) filterMenu(frame, menuAt, y - 1, f.menus[f.at], f.menu, st)
 }
 
 /** The four filters as chips, Tab 到筛选, and the count; returns where the focused chip starts. */
-function filterBar(frame: Frame, L: Rect, y: number, f: Json, keys: Json, st: Styles): number | null {
+function filterBar(frame: Frame, L: Rect, y: number, f: Json, keys: Json, st: Styles, status?: string): number | null {
   if (!f) return null
   let x = L.x
   let at: number | null = null
@@ -951,7 +958,8 @@ function filterBar(frame: Frame, L: Rect, y: number, f: Json, keys: Json, st: St
     const k = `${keys.filters ?? "Tab"} 到筛选`
     x = put2(frame, x + 1, y, k, st.muted)
   }
-  const count = f.dropped ? `${f.count} 个会话 · 筛掉了 ${f.dropped} 个 · ${keys.clear_filters ?? "Ctrl+R"} 清掉` : `${f.count} 个会话`
+  const clear = `${keys.clear_filters ?? "Ctrl+R"} 清掉`
+  const count = status ? status : f.dropped ? `${f.count} 个会话 · 筛掉了 ${f.dropped} 个 · ${clear}` : `${f.count} 个会话`
   const cw = widthOf(count)
   if (x + 2 + cw <= L.x + L.columns) put(frame, L.x + L.columns - cw, y, count, cw, st.muted)
   else if (f.dropped) put(frame, L.x + L.columns - widthOf(`${f.count} 个会话`), y, `${f.count} 个会话`, L.columns, st.muted)
@@ -1048,27 +1056,147 @@ function sessionList(frame: Frame, R: Rect, vm: Json, list: Json, st: Styles, ui
   }
 }
 
-/** What a search found (rewritten with 4c): sessions, and under each its hits. */
-function found(frame: Frame, r: Rect, vm: Json, p: Json, st: Styles) {
-  let y = r.y
-  if (!p.found.length) {
-    put(frame, r.x, y, `没有找到“${p.query}”`, r.columns, st.muted)
+/** The query's words in reverse wherever they are in `s` (any case), from column `x`. */
+function marked(frame: Frame, x: number, y: number, s: string, query: string, width: number, style: any, st: Styles): number {
+  const end = put2(frame, x, y, s, style, width)
+  const q = query.trim().toLowerCase()
+  if (!q) return end
+  const mark = st.pal ? frame.styles.style({ fg: st.pal.bg, bg: st.pal.ink }) : frame.styles.style({ inverse: true })
+  const lower = s.toLowerCase()
+  // Only where lowering kept every character's length: the columns still line up.
+  if (lower.length !== s.length) return end
+  for (let i = lower.indexOf(q); i >= 0; i = lower.indexOf(q, i + q.length)) {
+    const cx = x + widthOf(s.slice(0, i))
+    const w = Math.min(widthOf(s.slice(i, i + q.length)), x + width - cx)
+    if (w > 0) put(frame, cx, y, s.slice(i, i + q.length), w, mark)
+  }
+  return end
+}
+
+/** One line of a search's results: a session's two lines, a hit, how many more, or a blank. */
+type FoundLine = { s: number; kind: "row" | "meta" | "hit" | "more" | "blank"; hit?: number; j?: number }
+
+/** What a search found (design/v4 b2-search), most relevant first: each session as in the list,
+ *  its hits ticked under its small strip, then the hits it lists — what it is, the words in
+ *  place, how it went, where — and how many more it has. */
+function found(frame: Frame, R: Rect, vm: Json, p: Json, st: Styles, ui: Ui) {
+  const list: Json[] = p.found ?? []
+  if (!list.length) {
+    put(frame, R.x, R.y + 1, p.status ?? `没有找到“${p.query}”`, R.columns, st.muted)
     return
   }
-  put(frame, r.x, y++, `${p.found.length} 个会话 · ${p.total} 处`, r.columns, st.muted)
+  const lines: FoundLine[] = []
   let k = 0
-  for (const s of p.found) {
-    if (y >= r.y + r.rows) break
-    y++
-    line(frame, r, y++, s.title, `${s.project} · ${s.when}`, st, st.bold)
-    for (const h of s.hits) {
-      if (y >= r.y + r.rows) break
-      const on = k === vm.cursor
-      line(frame, { ...r, x: r.x + 2, columns: r.columns - 2 }, y++, h.excerpt, h.label, st, on ? st.sel : undefined, on ? st.sel : undefined)
-      k++
+  let at = 0
+  list.forEach((s, i) => {
+    if (i) lines.push({ s: i, kind: "blank" })
+    lines.push({ s: i, kind: "row" }, { s: i, kind: "meta" })
+    ;(s.hits as Json[]).forEach((_, j) => {
+      if (k === vm.cursor) at = lines.length
+      lines.push({ s: i, kind: "hit", hit: k++, j })
+    })
+    if (s.more > 0) lines.push({ s: i, kind: "more" })
+  })
+  // Scrolled so the selected hit shows, with its session's lines when they fit.
+  let top = Math.min(ui.foundTop ?? 0, Math.max(0, lines.length - 1))
+  const head = lines.findIndex((l) => l.s === lines[at].s && l.kind === "row")
+  if (at < top) top = at - head < R.rows ? head : at
+  if (at >= top + R.rows) top = at - head < R.rows ? Math.max(head, at - R.rows + 1) : at - R.rows + 1
+  if (at >= top + R.rows) top = at - R.rows + 1
+  ui.foundTop = top
+  const fixed = 14
+  const tail = 30
+  const mid = Math.max(20, R.columns - fixed - tail)
+  const titleW = Math.floor(mid * 0.58)
+  const sw = Math.max(6, mid - titleW - 3)
+  const tx = R.x + fixed
+  const sx = tx + titleW + 2
+  const x1 = R.x + R.columns
+  const query: string = p.query ?? ""
+  let y = R.y
+  for (let l = top; l < lines.length && y < R.y + R.rows; l++, y++) {
+    const ln = lines[l]
+    const row = list[ln.s]
+    if (ln.kind === "row") {
+      const today = row.day === "今天"
+      const when = today ? row.clock : `${row.day} ${row.clock}`
+      if (widthOf(when) <= fixed - 2) put(frame, R.x, y, when, fixed - 2, st.muted)
+      else put(frame, R.x, y, row.day, fixed - 2, st.muted)
+      const end = put2(frame, tx, y, row.title, st.bold, titleW - (row.corrected ? 7 : 0))
+      if (row.corrected) put(frame, end + 1, y, "你纠正", 6, st.bad)
+      const len = Math.max(3, Math.round(Math.min(1, (row.track?.ms ?? 0) / (90 * 60_000)) * (sw - 2)))
+      const e = cells(frame, y, sx, row.track ?? {}, len, !!row.live, st, row.ticks ?? [])
+      if (row.long) put(frame, e, y, "›", 1, st.muted)
+      if (row.fails) put(frame, x1 - 27, y, `✗${row.fails}`, 4, st.bad)
+      const d = row.active ?? ""
+      put(frame, x1 - 11 - widthOf(d), y, d, widthOf(d), st.muted)
+      const m = String(row.money ?? "").replace(/ ([MK]) token$/, "$1 tok")
+      put(frame, x1 - widthOf(m), y, m, widthOf(m), row.has_cost ? st.base : st.muted)
+    } else if (ln.kind === "meta") {
+      const today = row.day === "今天"
+      if (!today && widthOf(`${row.day} ${row.clock}`) > fixed - 2) put(frame, R.x, y, row.clock, fixed - 2, st.muted)
+      put(frame, tx, y, row.meta ?? "", titleW, st.muted)
+    } else if (ln.kind === "hit") {
+      const h: Json = row.hits[ln.j ?? 0]
+      const on = ln.hit === vm.cursor
+      const hx = R.x + 6
+      if (on) {
+        paint(frame, { x: hx - 1, y, columns: x1 - hx + 1, rows: 1 }, st.sel)
+        text(frame, hx - 1, y, "▌", st.selBold)
+      }
+      put(frame, hx + 1, y, h.tag ?? "", 6, on ? st.sel : st.muted)
+      const lw = widthOf(h.label ?? "")
+      const room = x1 - 2 - lw - 2 - tx
+      const out: string = h.outcome ?? ""
+      const ow = out ? widthOf(out) + 2 : 0
+      const ex = marked(frame, tx, y, h.excerpt ?? "", query, Math.max(8, room - Math.min(ow, 16)), on ? st.sel : st.base, st)
+      if (out && ex + 2 < x1 - lw - 3) put(frame, ex + 2, y, out, x1 - lw - 3 - ex - 2, h.failed ? st.bad : on ? st.sel : st.muted)
+      put(frame, x1 - 1 - lw, y, h.label ?? "", lw, on ? st.sel : st.muted)
+    } else if (ln.kind === "more") {
+      put(frame, R.x + 7, y, `还有 ${row.more} 处`, R.columns - 7, st.muted)
     }
-    if (s.more > 0 && y < r.y + r.rows) put(frame, r.x + 2, y++, `还有 ${s.more} 处`, r.columns, st.accent)
   }
+}
+
+/** The selected hit, without opening its session: where it is, the session's strip with its
+ *  turn standing out and the session's hits ticked, what it was, how it went, and its output
+ *  with the lines that say what failed in red. */
+function hitPane(frame: Frame, R: Rect, p: Json, keys: Json, st: Styles, ui: Ui) {
+  const h = p.hit
+  const end = R.y + R.rows
+  const open = `${keys.open ?? "Enter"} 在对话里打开这一处`
+  const e = put2(frame, R.x, end, open, st.muted)
+  put(frame, e + 3, end, "↓ 下一处", R.columns - (e + 3 - R.x), st.muted)
+  let y = R.y
+  put(frame, R.x, y++, h.head, R.columns, st.muted)
+  y++
+  const s = ui.strip
+  if (s?.cells && s.path === h.path) strip(frame, { x: R.x, y, columns: R.columns, rows: 3 }, s, st)
+  y += 4
+  const v = h.view
+  const tag = v?.tag ?? h.tag ?? ""
+  const tw = tag ? widthOf(tag) + 2 : 0
+  if (tag) put(frame, R.x, y, tag, tw, st.muted)
+  marked(frame, R.x + tw, y++, v?.title ?? h.excerpt ?? "", p.query ?? "", R.columns - tw, st.bold, st)
+  if (v?.outcome) put(frame, R.x, y++, v.outcome, R.columns, v.failed ? st.bad : st.muted)
+  y++
+  const out: string[] = v?.output ?? []
+  if (!v) {
+    put(frame, R.x, y, "正在读这条会话……", R.columns, st.muted)
+    return
+  }
+  if (!out.length) return
+  const bad = new Set<number>(v.bad ?? [])
+  const room = Math.max(1, end - 1 - y)
+  // The first line that says what failed shows, with what led to it.
+  const first = (v.bad ?? [])[0] ?? 0
+  const from = first >= room - 2 ? Math.max(0, Math.min(first - Math.floor(room / 2), out.length - room)) : 0
+  const shown = out.slice(from, from + room)
+  paint(frame, { x: R.x, y, columns: R.columns, rows: shown.length + 2 }, st.panel ?? st.base)
+  y++
+  shown.forEach((l, i) => {
+    put(frame, R.x + 2, y + i, l, R.columns - 4, bad.has(from + i) ? st.panelBad : st.panel)
+  })
 }
 
 /** The selected session, without opening it: where and when, what you asked, how it went, its

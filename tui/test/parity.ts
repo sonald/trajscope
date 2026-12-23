@@ -45,7 +45,10 @@ function state(vm: any, rows: any[]): any {
       const l = p.list
       const row = l && !p.query ? l.rows[vm.cursor - l.from] : null
       const f = p.filters
-      s.sessions = { selected: row ? row.title : null, at: f.at, menu: f.menu, values: f.menus.map((m: any) => m.value) }
+      // The selected hit (design/v4 b2-search): its session, where it is, what it is.
+      const hits = (p.found ?? []).flatMap((x: any) => x.hits.map((h: any) => [x.title, h.label, h.tag]))
+      const hit = p.query && p.hit ? (hits[vm.cursor] ?? null) : null
+      s.sessions = { selected: row ? row.title : null, hit, at: f.at, menu: f.menu, values: f.menus.map((m: any) => m.value) }
       break
     }
     case "datasets":

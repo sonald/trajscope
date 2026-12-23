@@ -89,7 +89,7 @@ impl AppView {
             .enumerate()
             .map(|(i, r)| {
                 let path = PathBuf::from(&r.path);
-                row_view(("recent", i), r, self.keyed && i == self.cursor, true, sw, tw, wide, p)
+                row_view(("recent", i), r, self.keyed && i == self.cursor, true, sw, tw, wide, &[], p)
                     .on_click(cx.listener(move |this, _, window, cx| this.open_session(&path, window, cx)))
             })
             .collect();
@@ -375,6 +375,7 @@ pub(super) fn row_view(
     sw: f32,
     tw: f32,
     wide: bool,
+    ticks: &[i64],
     p: Palette,
 ) -> Stateful<Div> {
     let len = (r.track.ms.min(TRACK_FULL) as f32 / TRACK_FULL as f32 * sw).max(18.);
@@ -409,7 +410,7 @@ pub(super) fn row_view(
         .flex()
         .items_center()
         .gap(px(4.))
-        .child(mini_track(&r.track, len, r.live, p))
+        .child(mini_track(&r.track, len, r.live, ticks, p))
         .when(over, |d| d.child(div().text_size(px(13.)).text_color(p.faint).child("›")));
     let fails = r.track.failed();
     div()
@@ -466,9 +467,13 @@ pub(super) fn row_view(
 /// A session's small strip, `width` px: a capsule per turn (the model's share blue, the tools'
 /// teal, a subagent's hatched), 3 px between turns and 6 px with a short line after you were
 /// away; a red line where a check did not pass. Too many turns for the width: one bar.
-pub fn mini_track(t: &Track, width: f32, live: bool, p: Palette) -> Div {
+pub fn mini_track(t: &Track, width: f32, live: bool, ticks: &[i64], p: Palette) -> Div {
     const H: f32 = 8.0;
     const TOP: f32 = 3.0;
+    // Search hits: ink ticks under the bar.
+    const TICK: f32 = 6.0;
+    let below = if ticks.is_empty() { 0.0 } else { TICK + 2.0 };
+    let ticks = ticks.to_vec();
     let t = t.clone();
     let total = t.ms.max(1) as f32;
     let one_bar = t.turns.len() as f32 * 7.0 > width;
@@ -490,11 +495,13 @@ pub fn mini_track(t: &Track, width: f32, live: bool, p: Palette) -> Div {
                 window.paint_quad(q);
             };
             let mut fail_x: Vec<f32> = Vec::new();
+            let mut tick_x: Vec<f32> = Vec::new();
             if one_bar {
                 let m = t.model_ms as f32 / (t.model_ms + t.tool_ms).max(1) as f32 * width;
                 quad(window, 0.0, m, p.model.into(), true, false);
                 quad(window, m, width - m, p.tool.into(), false, true);
                 fail_x.extend(t.fails.iter().map(|f| *f as f32 * width / total));
+                tick_x.extend(ticks.iter().map(|f| *f as f32 * width / total));
             } else {
                 let mut x = 0.0;
                 for (i, turn) in t.turns.iter().enumerate() {
@@ -521,8 +528,19 @@ pub fn mini_track(t: &Track, width: f32, live: bool, p: Palette) -> Div {
                     for f in t.fails.iter().filter(|f| turn.a <= **f && **f <= turn.b) {
                         fail_x.push(x + (*f - turn.a) as f32 * k);
                     }
+                    // A hit between turns (your prompt) sits at the next one's start.
+                    let last = i + 1 == t.turns.len();
+                    let next_a = t.turns.get(i + 1).map_or(i64::MAX, |n| n.a);
+                    for f in ticks.iter().filter(|f| (turn.a <= **f || i == 0) && (**f < next_a || last)) {
+                        tick_x.push(x + ((*f - turn.a).max(0) as f32 * k).min(tw));
+                    }
                     x += tw;
                 }
+            }
+            for tx in tick_x {
+                let tx = tx.clamp(1.0, width - 1.0);
+                let q = fill(Bounds::new(point(px(x0 + tx - 0.75), px(y0 + H + 3.0)), size(px(1.5), px(TICK))), p.ink);
+                window.paint_quad(q);
             }
             for fx in fail_x {
                 let fx = fx.clamp(3.0, width);
@@ -538,10 +556,14 @@ pub fn mini_track(t: &Track, width: f32, live: bool, p: Palette) -> Div {
     .top_0()
     .left_0()
     .w(px(width))
-    .h(px(H + 2.0 * TOP));
-    div().flex_none().relative().w(px(width + if live { 18. } else { 0. })).h(px(H + 2.0 * TOP)).child(paint).when(
-        live,
-        |d| {
+    .h(px(H + 2.0 * TOP + below));
+    div()
+        .flex_none()
+        .relative()
+        .w(px(width + if live { 18. } else { 0. }))
+        .h(px(H + 2.0 * TOP + below))
+        .child(paint)
+        .when(live, |d| {
             d.child(
                 div()
                     .absolute()
@@ -553,8 +575,7 @@ pub fn mini_track(t: &Track, width: f32, live: bool, p: Palette) -> Div {
                     .border_4()
                     .border_color(p.model.opacity(0.2)),
             )
-        },
-    )
+        })
 }
 
 /// Every day's working time: a bar a day, today in ink, the day under it.

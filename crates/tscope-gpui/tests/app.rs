@@ -133,14 +133,17 @@ fn a_hit_opens_the_reader_at_its_step(cx: &mut TestAppContext) {
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(5));
     }
-    let (titles, labels) = app.read_with(cx, |v, _| {
+    let (titles, labels, tags) = app.read_with(cx, |v, _| {
         (
             v.found.iter().map(|s| s.session.title.clone()).collect::<Vec<_>>(),
             v.found.iter().flat_map(|s| s.hits.iter().map(|h| h.label.clone())).collect::<Vec<_>>(),
+            v.found.iter().flat_map(|s| s.hits.iter().map(|h| h.tag)).collect::<Vec<_>>(),
         )
     });
     assert_eq!(titles, ["修复解析器的空行问题"]);
     assert_eq!(labels, ["第 1 回合 · 第 2 步"]);
+    // What the hit is: a search of the code, the words in it.
+    assert_eq!(tags, ["搜索"]);
 
     // Enter opens it: the reader is on turn 1 with step 2 open.
     cx.simulate_keystrokes("enter");

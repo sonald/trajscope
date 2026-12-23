@@ -105,6 +105,10 @@ test("home, search, the reader at the hit, and back", async () => {
   assert.equal(a.ui.vm.screen, "sessions")
   await a.type("parse_line")
   assert.match(a.screen(), /第 1 回合 · 第 2 步/)
+  assert.match(a.screen(), /1 处，在 1 个会话里 · 最相关的在前/)
+  // Each hit says what it is: a search of the code.
+  assert.match(a.screen(), /搜索 +.*parse_line/)
+  assert.equal(a.ui.vm.page.hit.tag, "搜索")
   await a.press("enter")
   assert.equal(a.ui.vm.screen, "reader")
   assert.equal(a.ui.vm.page.page, "convo")
@@ -115,6 +119,32 @@ test("home, search, the reader at the hit, and back", async () => {
   assert.equal(a.ui.vm.screen, "sessions")
   await a.press("escape", "escape")
   assert.equal(a.ui.vm.screen, "home")
+})
+
+test("会话 search: hits under their sessions, the selected one's output beside, failed lines in red", async () => {
+  const a = await start({ columns: 200 })
+  await a.press("s")
+  await a.type("cargo test")
+  const p = a.ui.vm.page
+  const s = p.found.find((f: any) => f.title === "修复解析器的空行问题")
+  assert.ok(s, JSON.stringify(p.found.map((f: any) => f.title)))
+  assert.equal(s.ticks.length, s.hits.length + s.more)
+  const runs = s.hits.filter((h: any) => h.tag === "测试")
+  assert.equal(runs.length, 2)
+  assert.ok(runs[0].failed && /2 项失败/.test(runs[0].outcome), JSON.stringify(runs[0]))
+  assert.equal(runs[1].outcome, "通过")
+  assert.match(a.screen(), /测试 +cargo test +✗ 2 项失败/)
+  // ↓ to the failed run: beside the list, how it went and its output.
+  const at = p.found.flatMap((f: any) => f.hits).indexOf(runs[0])
+  for (let i = 0; i < at; i++) await a.press("down")
+  const h = a.ui.vm.page.hit
+  assert.equal(h.tag, "测试")
+  assert.ok(h.view.failed)
+  assert.match(h.view.outcome, /退出码 101/)
+  assert.match(a.screen(), /Enter 在对话里打开这一处/)
+  assert.match(a.screen(), /test result: FAILED/)
+  assert.equal(a.ui.strip?.path, h.path)
+  assert.ok(a.ui.strip.dim && a.ui.strip.on != null)
 })
 
 test("会话: by day, one line each; Tab to the filters, a menu with j/k and Enter; the preview and its strip", async () => {

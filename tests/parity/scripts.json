@@ -4,6 +4,8 @@
   {"name": "search-hit", "steps": [{"keys": ["/"]}, {"type": "parse_line"}, {"keys": ["enter"]}]},
   {"name": "sessions-filters", "steps": [{"keys": ["s", "down", "down", "tab", "right", "right", "enter", "down", "space", "escape", "shift+tab", "enter", "down", "enter"]}]},
   {"name": "sessions-clear", "steps": [{"keys": ["s", "tab", "right", "right", "right", "enter", "down", "enter", "ctrl+r", "escape", "up", "down"]}]},
+  {"name": "search-hits", "steps": [{"keys": ["s"]}, {"type": "cargo test"}, {"keys": ["down", "down", "down"]}]},
+  {"name": "search-filtered", "steps": [{"keys": ["s"]}, {"type": "cargo test"}, {"keys": ["down", "tab", "right", "right", "enter", "down", "space", "escape", "escape"]}]},
   {"name": "datasets", "steps": [{"keys": ["d", "enter", "tab", "enter", "j", "enter", "]"]}]},
   {"name": "back-from-group", "steps": [{"keys": ["d", "enter", "enter", "j", "enter", "backspace", "backspace"]}]},
   {"name": "compare", "steps": [{"keys": ["d", "enter", "enter", "j", "c"]}]},

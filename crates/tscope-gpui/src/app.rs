@@ -947,6 +947,7 @@ impl AppView {
             self.found_every.clear();
             self.found_for.clear();
             self.hit_cursor = 0;
+            self.fetch_preview(cx);
             cx.notify();
             return;
         }
@@ -973,6 +974,7 @@ impl AppView {
                 v.found_for = q;
                 v.show_kept();
                 v.searching = None;
+                v.fetch_preview(cx);
                 cx.notify();
             });
         }));
@@ -1614,110 +1616,6 @@ impl AppView {
     /// The content column of a page: centred, with generous room.
     fn column(max_w: f32) -> Stateful<Div> {
         div().id("page").w_full().max_w(px(max_w)).px(px(56.)).py(px(40.)).flex().flex_col().overflow_y_scroll()
-    }
-
-    fn sessions(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let total = self.found_total;
-        let mut flat = 0usize;
-        let groups: Vec<Div> = self
-            .found
-            .iter()
-            .enumerate()
-            .map(|(gi, s)| {
-                let r = &s.session;
-                let hits: Vec<Stateful<Div>> = s
-                    .hits
-                    .iter()
-                    .map(|h| {
-                        let i = flat;
-                        flat += 1;
-                        div()
-                            .id(("hit", i))
-                            .cursor_pointer()
-                            .flex()
-                            .items_baseline()
-                            .gap(px(20.))
-                            .min_h(px(44.))
-                            .py(px(10.))
-                            .pl(px(28.))
-                            .pr(px(8.))
-                            .rounded(px(6.))
-                            .when(i == self.hit_cursor, |d| d.bg(p.sel))
-                            .hover(|d| d.bg(p.sel))
-                            .on_click(cx.listener(move |this, _, window, cx| this.open_hit_at(i, window, cx)))
-                            .child(excerpt(h, p).flex_1().min_w_0())
-                            .child(div().flex_none().text_size(px(13.5)).text_color(p.faint).child(h.label.clone()))
-                    })
-                    .collect();
-                let more = s.more;
-                let first = flat - s.hits.len();
-                div()
-                    .border_b_1()
-                    .border_color(p.line)
-                    .pb(px(6.))
-                    .child(
-                        div()
-                            .id(("session", gi))
-                            .cursor_pointer()
-                            .flex()
-                            .items_baseline()
-                            .gap(px(14.))
-                            .pt(px(16.))
-                            .pb(px(4.))
-                            .on_click(cx.listener(move |this, _, window, cx| this.open_hit_at(first, window, cx)))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(r.title.clone()),
-                            )
-                            .child(div().flex_none().text_size(px(13.5)).text_color(p.faint).child(r.project.clone()))
-                            .child(div().flex_none().text_size(px(13.5)).text_color(p.faint).child(r.when.clone())),
-                    )
-                    .children(hits)
-                    .when(more > 0, |d| {
-                        d.child(
-                            div()
-                                .id(("more", gi))
-                                .cursor_pointer()
-                                .pt(px(4.))
-                                .pb(px(8.))
-                                .pl(px(28.))
-                                .text_size(px(14.))
-                                .text_color(p.accent)
-                                .on_click(cx.listener(move |this, _, window, cx| this.open_hit_at(first, window, cx)))
-                                .child(format!("还有 {more} 处")),
-                        )
-                    })
-            })
-            .collect();
-        let filtered = self.found.len() < self.found_every.len();
-        let status = if self.found_for.is_empty() {
-            format!("{} 个会话", self.all.len())
-        } else if self.found.is_empty() && filtered {
-            format!("筛选后没有“{}”", self.found_for)
-        } else if self.found.is_empty() {
-            format!("没有找到“{}”", self.found_for)
-        } else if filtered {
-            let shown: usize = self.found.iter().map(|s| s.hits.len() + s.more).sum();
-            format!(
-                "{} 个会话 · {shown} 处（筛掉了 {} 个会话）",
-                self.found.len(),
-                self.found_every.len() - self.found.len()
-            )
-        } else if total > tscope_service::find::MAX_HITS {
-            format!("{total} 处，列出最相关的 {} 处所在的 {} 个会话", tscope_service::find::MAX_HITS, self.found.len())
-        } else {
-            format!("{} 个会话 · {total} 处", self.found.len())
-        };
-        // The hits by session (design/v4 b2-search comes with 4c).
-        div()
-            .flex()
-            .flex_col()
-            .child(div().pb(px(6.)).text_size(px(13.5)).text_color(p.faint).child(status))
-            .children(groups)
     }
 }
 
@@ -2421,28 +2319,6 @@ fn list_row(
 }
 
 /// A hit's line, the words found marked.
-fn excerpt(h: &Hit, p: Palette) -> Div {
-    let line = div().truncate().text_size(px(14.5)).text_color(p.muted);
-    let marked = h.mark.and_then(|(a, b)| {
-        // Char positions to byte positions.
-        let at = |n: usize| {
-            h.excerpt
-                .char_indices()
-                .nth(n)
-                .map(|(i, _)| i)
-                .or((n == h.excerpt.chars().count()).then_some(h.excerpt.len()))
-        };
-        Some(at(a)?..at(b)?)
-    });
-    match marked {
-        Some(range) => {
-            let style = HighlightStyle { color: Some(p.ink), background_color: Some(p.sel), ..Default::default() };
-            line.child(StyledText::new(h.excerpt.clone()).with_highlights(vec![(range, style)]))
-        }
-        None => line.child(h.excerpt.clone()),
-    }
-}
-
 impl Focusable for AppView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()

@@ -78,6 +78,8 @@ pub struct Shell {
     previews: Vec<std::sync::Arc<crate::sessions::Preview>>,
     pub query: String,
     pub found: Vec<SessionHits>,
+    /// Every session with hits, before the filters.
+    found_every: Vec<SessionHits>,
     pub found_total: usize,
     // 数据集
     pub datasets: Vec<crate::datasets::Listed>,
@@ -192,6 +194,7 @@ impl Shell {
             previews: Vec::new(),
             query: String::new(),
             found: Vec::new(),
+            found_every: Vec::new(),
             found_total: 0,
             datasets: Vec::new(),
             dataset: None,
@@ -297,9 +300,33 @@ impl Shell {
         (self.screen == Screen::Sessions && self.query.trim().is_empty()).then(|| self.all.get(self.cursor)).flatten()
     }
 
-    /// The preview of the selected session: read once, the last few kept.
+    /// The search hit under the cursor (words typed): its session, itself, and which of the
+    /// session's it is (from 0).
+    pub fn selected_hit(&self) -> Option<(&crate::find::SessionHits, &crate::find::Hit, usize)> {
+        if self.screen != Screen::Sessions || self.query.trim().is_empty() {
+            return None;
+        }
+        let mut i = self.cursor;
+        for s in &self.found {
+            if i < s.hits.len() {
+                return Some((s, &s.hits[i], i));
+            }
+            i -= s.hits.len();
+        }
+        None
+    }
+
+    /// The file the preview is of: the selected session's, or the selected hit's.
+    fn preview_path(&self) -> Option<&str> {
+        match self.selected_hit() {
+            Some((_, h, _)) => Some(&h.path),
+            None => self.selected_session().map(|r| r.path.as_str()),
+        }
+    }
+
+    /// The preview of the selected session (or hit's file): read once, the last few kept.
     fn update_preview(&mut self) {
-        let Some(path) = self.selected_session().map(|r| r.path.clone()) else { return };
+        let Some(path) = self.preview_path().map(str::to_string) else { return };
         if let Some(i) = self.previews.iter().position(|p| p.path == path) {
             let p = self.previews.remove(i);
             self.previews.insert(0, p);
@@ -313,8 +340,8 @@ impl Shell {
 
     /// The preview shown: the selected session's, once read.
     pub fn preview(&self) -> Option<&crate::sessions::Preview> {
-        let path = &self.selected_session()?.path;
-        self.previews.first().filter(|p| &p.path == path).map(|p| p.as_ref())
+        let path = self.preview_path()?;
+        self.previews.first().filter(|p| p.path == path).map(|p| p.as_ref())
     }
 
     /// Ask the index which sessions the filter keeps.
@@ -332,14 +359,11 @@ impl Shell {
         let keep = |p: &str| kept.is_none_or(|k| k.contains(p));
         self.all = self.every.iter().filter(|r| keep(&r.path)).cloned().collect();
         self.groups = crate::sessions::groups(&self.all);
-        self.found.retain(|s| keep(&s.session.path));
+        self.found = self.found_every.iter().filter(|s| keep(&s.session.path)).cloned().collect();
         if let Some((c, _)) = applied {
             self.choices = c;
         }
-        self.cursor = match was {
-            Some(p) => self.all.iter().position(|r| r.path == p).unwrap_or(0),
-            None => self.cursor.min(self.list_len().saturating_sub(1)),
-        };
+        self.cursor = was.and_then(|p| self.all.iter().position(|r| r.path == p)).unwrap_or(0);
     }
 
     /// The 会话 page's keys while Tab has them on the filters (design/v4 b3-states): ←/→ and
@@ -403,6 +427,7 @@ impl Shell {
         self.query = q.to_string();
         self.cursor = 0;
         self.found.clear();
+        self.found_every.clear();
         self.found_total = 0;
         if q.trim().is_empty() {
             return;
@@ -411,7 +436,7 @@ impl Shell {
             .and_then(|mut store| crate::find::search(&mut store, q.trim(), self.now(), self.tz_offset_min));
         match r {
             Ok(f) => {
-                self.found = f.sessions;
+                self.found_every = f.sessions;
                 self.found_total = f.total;
                 self.refilter();
                 self.notice = None;
@@ -1494,7 +1519,7 @@ impl Shell {
                 "filters": self.filters_vm(),
                 // The rows around the cursor (a list of thousands would not fit an answer).
                 "list": self.list_vm(),
-                "preview": self.preview().map(|p| {
+                "preview": self.preview().filter(|_| self.query.trim().is_empty()).map(|p| {
                     let row = self.selected_session();
                     let mut v = crate::sessions::overview_json(&p.overview, &p.strip);
                     v["meta"] = row.map(|r| r.span.clone()).into();
@@ -1511,11 +1536,23 @@ impl Shell {
                     "tick": self.keymap.hint("sessions.menu.tick"), "done": self.keymap.hint("sessions.menu.done"),
                     "next": self.keymap.hint("sessions.menu.next"),
                 },
-                "found": self.found.iter().map(|s| json!({
-                    "title": s.session.title, "project": s.session.project, "when": s.session.when, "more": s.more,
-                    "hits": s.hits.iter().map(|h| json!({"label": h.label, "excerpt": h.excerpt, "mark": h.mark})).collect::<Vec<_>>(),
-                })).collect::<Vec<_>>(),
+                "found": self.found.iter().map(|s| {
+                    let mut v = crate::sessions::row_json(&s.session);
+                    v["more"] = s.more.into();
+                    v["ticks"] = json!(s.ticks);
+                    v["hits"] = s.hits.iter().map(crate::sessions::hit_json).collect::<Vec<_>>().into();
+                    v
+                }).collect::<Vec<_>>(),
+                "hit": self.selected_hit().map(|(s, h, i)| {
+                    let view = self.preview().filter(|p| p.path == h.path).and_then(|p| p.hit(h.seq));
+                    json!({
+                        "head": format!("{} · {} · 这条会话里第 {}/{} 处", s.session.title, h.label, i + 1, s.hits.len() + s.more),
+                        "path": h.path, "tag": h.tag, "excerpt": h.excerpt, "mark": h.mark, "code": h.code,
+                        "view": view.map(|v| json!({"tag": v.tag, "title": v.title, "outcome": v.outcome, "failed": v.failed, "output": v.output, "bad": v.bad})),
+                    })
+                }),
                 "total": self.found_total,
+                "status": crate::sessions::found_status(&self.found, self.found_every.len(), self.found_total, &self.query, false),
             }),
             Screen::Datasets => json!({
                 "datasets": self.datasets.iter().map(|d| json!({"name": d.name, "preset": d.preset, "rows": d.rows, "trajectories": d.trajectories})).collect::<Vec<_>>(),
@@ -1674,14 +1711,29 @@ impl Shell {
 
     pub fn strip(&self, columns: usize) -> Value {
         if self.screen == Screen::Sessions {
-            // The preview's: the whole session, no turn standing out.
+            // The preview's: the whole session, no turn standing out; for a search hit, its
+            // turn stands out and the session's hits are ticked under it.
             let Some(p) = self.preview() else { return Value::Null };
             if p.strip.turns.is_empty() {
                 return Value::Null;
             }
             let l = p.strip.layout_in(columns.clamp(10, 2000) as f64, self.tz_offset_min, &crate::strip::CELLS);
+            let cell = |t| (l.x(t).floor() as usize).min(columns.saturating_sub(1));
+            let (on, marks) = match self.selected_hit() {
+                Some((s, h, _)) => {
+                    let marks: Vec<usize> = s
+                        .hits
+                        .iter()
+                        .filter(|x| x.path == p.path)
+                        .filter_map(|x| p.strip.time_of(x.seq))
+                        .map(cell)
+                        .collect();
+                    (crate::sessions::turn_index(&p.strip, h.seq), marks)
+                }
+                None => (None, Vec::new()),
+            };
             return json!({
-                "cells": l.cells(), "playhead": null, "marks": [], "changes": false, "on": null, "dim": false,
+                "cells": l.cells(), "playhead": null, "marks": marks, "changes": false, "on": on, "dim": on.is_some(),
                 "frame": null, "timed": p.strip.timed, "path": p.path,
             });
         }

@@ -222,6 +222,8 @@ pub struct HomeRow {
     pub clock: String,
     /// shop-api · Claude Code · 3 个回合.
     pub meta: String,
+    pub project: String,
+    pub harness: String,
     /// shop-api · Claude Code · 今天 18:02–19:01 (a preview's first line).
     pub span: String,
     /// The small strip (design/v4 B2).
@@ -449,6 +451,8 @@ pub fn session_row(
         day,
         clock: begun.map(|ts| clock(ts, tz_offset_min)).unwrap_or_default(),
         meta,
+        project: r.project.clone(),
+        harness: r.harness.to_string(),
         span: span_meta(t, now, tz_offset_min),
         active: duration_text(track.ms),
         track,

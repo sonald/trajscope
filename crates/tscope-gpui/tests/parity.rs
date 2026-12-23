@@ -210,15 +210,20 @@ fn group_results(g: Option<&tscope_service::group::Group>) -> Value {
 }
 
 /// 会话 (design/v4 B2): the selected session, where Tab put the keys, the filters as set.
+type SelectedHit<'a> = Option<(&'a tscope_service::find::SessionHits, &'a tscope_service::find::Hit, usize)>;
+
 fn sessions_state(
     selected: Option<&tscope_service::home::HomeRow>,
+    hit: SelectedHit,
     at: Option<usize>,
     menu: Option<usize>,
     f: &tscope_service::filter::Filter,
     c: &tscope_service::filter::Choices,
 ) -> Value {
     let values: Vec<String> = tscope_service::filter::menus(f, c).into_iter().map(|m| m.value).collect();
-    json!({"selected": selected.map(|r| r.title.clone()), "at": at, "menu": menu, "values": values})
+    // The selected hit (design/v4 b2-search): its session, where it is, what it is.
+    let hit = hit.map(|(s, h, _)| json!([s.session.title, h.label, h.tag]));
+    json!({"selected": selected.map(|r| r.title.clone()), "hit": hit, "at": at, "menu": menu, "values": values})
 }
 
 fn shell_state(s: &Shell) -> Value {
@@ -228,7 +233,8 @@ fn shell_state(s: &Shell) -> Value {
         tscope_service::shell::Screen::Reader => v["reader"] = s.reader.as_ref().map_or(Value::Null, reader_state),
         tscope_service::shell::Screen::Home if s.keyed => v["cursor"] = json!(s.cursor),
         tscope_service::shell::Screen::Sessions => {
-            v["sessions"] = sessions_state(s.selected_session(), s.filter_at, s.menu, &s.filter, &s.choices)
+            v["sessions"] =
+                sessions_state(s.selected_session(), s.selected_hit(), s.filter_at, s.menu, &s.filter, &s.choices)
         }
         tscope_service::shell::Screen::Datasets | tscope_service::shell::Screen::Stats => v["cursor"] = json!(s.cursor),
         tscope_service::shell::Screen::Tasks => {
@@ -276,8 +282,9 @@ fn gpui_state(app: &Entity<AppView>, cx: &mut VisualTestContext) -> Value {
         Screen::Reader => out["reader"] = reader.map_or(Value::Null, |r| r.read_with(cx, |r, _| reader_state(&r.nav))),
         Screen::Home if keyed => out["cursor"] = json!(cursor),
         Screen::Sessions => {
-            out["sessions"] = app
-                .read_with(cx, |v, _| sessions_state(v.selected_session(), v.filter_at, v.menu, &v.filter, &v.choices))
+            out["sessions"] = app.read_with(cx, |v, _| {
+                sessions_state(v.selected_session(), v.selected_hit(), v.filter_at, v.menu, &v.filter, &v.choices)
+            })
         }
         Screen::Datasets | Screen::Stats => out["cursor"] = json!(cursor),
         Screen::Tasks => {

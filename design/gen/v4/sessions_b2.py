@@ -19,13 +19,58 @@ sys.path.insert(0, os.path.dirname(__file__))
 from data_b2 import WEEK  # noqa: E402
 
 TZ = dt.timezone(dt.timedelta(hours=8))
-TEST = {'shop-api': 'cargo test', 'web-console': 'npm test', 'infra-scripts': 'make check',
-        'ml-eval': 'pytest -q', 'notes-site': 'npm test'}
 FILES = {'shop-api': ['src/orders/list.rs', 'src/config/mod.rs', 'tests/api.rs'],
          'web-console': ['src/pages/Settings.tsx', 'src/charts/index.ts', 'src/theme.css'],
          'infra-scripts': ['backup.sh', 'nginx/sites.conf', 'deploy.sh'],
          'ml-eval': ['eval/run.py', 'eval/metrics.py', 'eval/report.py'],
          'notes-site': ['src/index.astro', 'src/rss.ts', 'src/lazy.ts']}
+
+
+def test_run(proj, f, bad, n):
+    """A test command, what it printed and its exit code; a failed run names what failed."""
+    if proj == 'shop-api':
+        pkg = {'src/orders/list.rs': 'orders', 'src/config/mod.rs': 'config'}.get(f)
+        cmd = f'cargo test -p {pkg}' if pkg else 'cargo test'
+        crate = pkg or 'api'
+        names = ['list::tests::first_page', 'list::tests::cursor_roundtrip', 'list::tests::empty_table',
+                 'list::tests::cursor_after_delete', 'list::tests::page_size_cap']
+        lines = [f'   Compiling shop-{crate} v0.4.0 (/work/shop-api/crates/{crate})',
+                 '    Finished `test` profile [unoptimized + debuginfo] target(s) in 9.81s',
+                 f'     Running unittests src/lib.rs (target/debug/deps/shop_{crate}-3f9c)', '', f'running {12 + n % 5} tests']
+        lines += [f'test {t} ... ' + ('FAILED' if bad and t.endswith('after_delete') else 'ok') for t in names]
+        total = 12 + n % 5
+        if bad:
+            lines += ['', 'failures:', '', '---- list::tests::cursor_after_delete stdout ----',
+                      "thread 'list::tests::cursor_after_delete' panicked at src/list.rs:88:9:",
+                      'assertion `left == right` failed', '',
+                      f'test result: FAILED. {total - 1} passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s']
+        else:
+            lines += ['', f'test result: ok. {total} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s']
+        return cmd, '\n'.join(lines), 101
+    if proj == 'ml-eval':
+        total = 16 + n % 4
+        if bad:
+            out = ['.' * 9 + 'F' + '.' * (total - 10) + '  [100%]', '=' * 20 + ' FAILURES ' + '=' * 20, '_' * 10 + ' test_ci ' + '_' * 10,
+                   '    def test_ci():', '>       assert ci(xs) == (0.41, 0.47)', 'E       AssertionError: assert (0.40, 0.47) == (0.41, 0.47)',
+                   'eval/test_metrics.py:31: AssertionError', 'FAILED eval/test_metrics.py::test_ci - AssertionError',
+                   f'1 failed, {total - 1} passed in 2.31s']
+        else:
+            out = ['.' * total + '  [100%]', f'{total} passed in 2.07s']
+        return 'pytest -q', '\n'.join(out), 1
+    if proj == 'infra-scripts':
+        out = ['shellcheck backup.sh deploy.sh', 'bash tests/run.sh', 'ok   backup keeps 30 days',
+               ('FAIL deploy dry-run prints the plan' if bad else 'ok   deploy dry-run prints the plan')]
+        if bad:
+            out.append('make: *** [Makefile:4: check] Error 1')
+        return 'make check', '\n'.join(out), 2
+    # web-console, notes-site: vitest
+    out = [f'> {proj}@1.0.0 test', '> vitest run', '', f' ✓ src/a.test.ts ({5 + n % 3} tests) 41ms']
+    if bad:
+        out += [' × src/b.test.ts (5 tests | 1 failed) 23ms', '   × keeps the last label', "     → expected '12月' to be '12月12日'",
+                '', ' Test Files  1 failed | 1 passed (2)', f'      Tests  1 failed | {9 + n % 3} passed ({10 + n % 3})']
+    else:
+        out += [' ✓ src/b.test.ts (5 tests) 23ms', '', ' Test Files  2 passed (2)', f'      Tests  {10 + n % 3} passed ({10 + n % 3})']
+    return 'npm test', '\n'.join(out), 1
 
 
 def ms(day, sec):
@@ -64,10 +109,9 @@ def plan(s, i):
                 out.append((a + int(d * .5), 'result', (f'The file /work/{proj}/{f} has been updated.', False, None)))
             out.append((a + int(d * .6), 'text', f'第 {ri + 1} 轮：{summ}。'))
             bad = bool(verdict and verdict.startswith('✗'))
-            cmd = TEST[proj]
+            cmd, body, code = test_run(proj, f, bad, i + ti + ri)
             out.append((a + int(d * .65), 'call', ('Bash', {'command': cmd, 'description': 'Run tests'})))
-            body = ('2 failed, 31 passed' if bad else '33 passed')
-            out.append((a + int(d * .95), 'result', ((f'Exit code 1\n{body}' if bad else body), bad, {'stdout': body, 'stderr': '', 'interrupted': False})))
+            out.append((a + int(d * .95), 'result', ((f'Exit code {code}\n{body}' if bad else body), bad, {'stdout': body, 'stderr': '', 'interrupted': False})))
         out.append((ms(s['day'], t['end']), 'text', '这一回合做完了。'))
     return out
 

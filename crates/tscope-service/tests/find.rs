@@ -64,6 +64,18 @@ fn finds_a_name_in_every_harness_with_where_it_is() {
     assert_eq!(found[0].hits[0].label, "子代理 · 第 1 回合 · 第 4 步");
     assert!(found[0].hits[0].path.ends_with("agent-a5f3c2e1.jsonl"));
 
+    // A test run: what it is, how it went, and where the session's hits are on its strip.
+    let found = search(&mut store, "cargo test", 0, 0).unwrap().sessions;
+    let s = found.iter().find(|s| s.session.title == "修复解析器的空行问题").unwrap();
+    let runs: Vec<_> = s.hits.iter().filter(|h| h.tag == "测试").collect();
+    assert_eq!(runs.len(), 2, "{:?}", s.hits);
+    assert!(runs.iter().all(|h| h.code && h.excerpt.contains("cargo test")));
+    assert!(runs[0].failed && runs[0].outcome.as_deref().is_some_and(|o| o.contains("2 项失败")), "{:?}", runs[0]);
+    assert_eq!((runs[1].failed, runs[1].outcome.as_deref()), (false, Some("通过")));
+    assert!(runs[0].at.is_some_and(|a| a > 0) && runs[0].at < runs[1].at);
+    assert_eq!(s.ticks.len(), s.hits.len() + s.more);
+    assert!(s.ticks.contains(&runs[0].at.unwrap()));
+
     assert!(search(&mut store, "没有这个词组合xyzzy", 0, 0).unwrap().sessions.is_empty());
     assert!(search(&mut store, "  ", 0, 0).unwrap().sessions.is_empty());
 }
