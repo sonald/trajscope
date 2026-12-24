@@ -173,15 +173,11 @@ impl AppView {
             .text_color(p.muted)
             .children(e.lines.into_iter().map(|l| div().child(l)));
         let label = format!("加一列判定 {}", km.hint("judges.new"));
-        let mut new = button("judge-new", label, e.model_on, p);
-        if e.model_on {
-            new = new.on_click(cx.listener(|this, _, window, cx| {
-                this.judge_key("n", cx);
-                this.judge_focus(window, cx);
-            }));
-        } else {
-            new = new.text_color(p.faint).cursor_default();
-        }
+        // Written without the model too (12-24 3B): it is wanted at the trial.
+        let new = button("judge-new", label, true, p).on_click(cx.listener(|this, _, window, cx| {
+            this.judge_key("n", cx);
+            this.judge_focus(window, cx);
+        }));
         div()
             .flex_1()
             .min_h_0()

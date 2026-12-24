@@ -971,13 +971,14 @@ test("judge columns: the page, and a trial refused without enough labels (nothin
   const empty = await start()
   await empty.press("p")
   assert.equal(empty.ui.vm.screen, "judges")
-  // 一列都还没有 (v4 6e): what a column is, what it needs, and the button waiting for the model.
+  // 一列都还没有 (v4 6e): what a column is, what it needs; the column is written without the
+  // model (12-24 3B), the trial waits for it.
   assert.match(empty.screen(), /一列是一个是非问题/)
   assert.match(empty.screen(), /模型功能：没打开/)
-  assert.match(empty.screen(), /n 加一列判定 +去设置 › 模型打开/)
+  assert.match(empty.screen(), /n 加一列判定 +试跑要先打开模型（设置 › 模型）/)
   await empty.press("n")
-  assert.equal(empty.ui.vm.page.new, null)
-  assert.match(empty.ui.vm.page.failed, /模型功能没打开/)
+  assert.notEqual(empty.ui.vm.page.new, null)
+  assert.equal(empty.ui.vm.page.failed ?? null, null)
   const data = mkdtempSync(join(tmpdir(), "tscope-tui-judge-"))
   execFileSync("cp", ["-r", index, join(data, "index")])
   const bodies: string[] = []

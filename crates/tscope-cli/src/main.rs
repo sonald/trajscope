@@ -385,11 +385,16 @@ enum JudgeCmd {
         #[arg(long)]
         yes: bool,
     },
-    /// Run it on every trajectory a query picks (it must give traj_id and path); only after a
-    /// trial passed with this model. Sends; asks first.
+    /// Run it on the column's dataset (as 对全部运行 on the page), on everything with --all, or
+    /// on what a query picks (it must give traj_id and path); only after a trial passed with
+    /// this model. Sends; asks first.
     Run {
         name: String,
+        #[arg(conflicts_with = "all")]
         tql: Option<String>,
+        /// Every session and every dataset's samples, not only the column's dataset.
+        #[arg(long)]
+        all: bool,
         #[arg(long)]
         limit: Option<usize>,
         #[arg(long)]
@@ -1105,56 +1110,70 @@ fn run(cli: Cli) -> Result<ExitCode> {
             use tscope_service::llm::{Settings, SystemKeys};
             let data = data.or_else(tscope_service::index::default_root).context("找不到索引的目录，用 --data 指定")?;
             let config = tscope_service::sources::config_root().context("找不到配置目录")?;
-            let batch =
-                |name: &str, purpose: Purpose, tql: Option<String>, limit: Option<usize>, yes: bool| -> Result<()> {
-                    let st = Settings::load(&config)?;
-                    if !st.enabled {
-                        anyhow::bail!("LLM 功能没有打开（tscope llm on）");
+            let batch = |name: &str,
+                         purpose: Purpose,
+                         tql: Option<String>,
+                         all: bool,
+                         limit: Option<usize>,
+                         yes: bool|
+             -> Result<()> {
+                let st = Settings::load(&config)?;
+                if !st.enabled {
+                    anyhow::bail!("LLM 功能没有打开（tscope llm on）");
+                }
+                let j = judge::get(&data, name)?;
+                let targets = match purpose {
+                    Purpose::Trial => judge::trial_targets(&data, &j)?,
+                    Purpose::All if tql.is_some() || all => {
+                        judge::all_targets(&data, tql.as_deref().unwrap_or(judge::ALL), limit)?
                     }
-                    let j = judge::get(&data, name)?;
-                    let targets = match purpose {
-                        Purpose::Trial => judge::trial_targets(&data, &j)?,
-                        Purpose::All => judge::all_targets(&data, tql.as_deref().unwrap_or(judge::ALL), limit)?,
-                    };
-                    let p = judge::plan(&st, &data, &j, purpose, &targets)?;
-                    println!("{}", p.summary());
-                    if p.requests == 0 && p.done + p.skipped == p.targets {
-                        println!("没有要发送的");
-                    } else if !yes {
-                        // A batch is always shown first, whatever 发送前先给我看 says.
-                        print!("发送？[y/N] ");
-                        std::io::stdout().flush()?;
-                        let mut a = String::new();
-                        std::io::stdin().read_line(&mut a)?;
-                        if !a.trim().eq_ignore_ascii_case("y") {
-                            println!("没有发送");
-                            return Ok(());
-                        }
+                    Purpose::All => {
+                        let (scope, mut t) = judge::column_targets(&data, &j)?;
+                        t.truncate(limit.unwrap_or(usize::MAX));
+                        let what = scope.map_or("本机的会话".to_string(), |d| format!("数据集 {d} "));
+                        eprintln!("只对这一列的{what}运行（{} 条）；要对全部，加 --all", t.len());
+                        t
                     }
-                    let http = tscope_analysis::llm::UreqHttp::default();
-                    let stop = std::sync::atomic::AtomicBool::new(false);
-                    let d = judge::run(
-                        &http,
-                        &SystemKeys,
-                        &st,
-                        &data,
-                        &j,
-                        purpose,
-                        &targets,
-                        &|a, b| eprint!("\r{a} / {b}"),
-                        &stop,
-                    )?;
-                    eprintln!();
-                    println!(
-                        "有回答 {} 条，没判定 {} 条；这次发了 {} 条，花了约 ${:.2}",
-                        d.answered, d.undecided, d.sent, d.cost
-                    );
-                    if let Some(s) = &d.stopped {
-                        println!("{s}");
-                    }
-                    print!("{}", judge::dump(&data, &judge::get(&data, name)?)?);
-                    Ok(())
                 };
+                let p = judge::plan(&st, &data, &j, purpose, &targets)?;
+                println!("{}", p.summary());
+                if p.requests == 0 && p.done + p.skipped == p.targets {
+                    println!("没有要发送的");
+                } else if !yes {
+                    // A batch is always shown first, whatever 发送前先给我看 says.
+                    print!("发送？[y/N] ");
+                    std::io::stdout().flush()?;
+                    let mut a = String::new();
+                    std::io::stdin().read_line(&mut a)?;
+                    if !a.trim().eq_ignore_ascii_case("y") {
+                        println!("没有发送");
+                        return Ok(());
+                    }
+                }
+                let http = tscope_analysis::llm::UreqHttp::default();
+                let stop = std::sync::atomic::AtomicBool::new(false);
+                let d = judge::run(
+                    &http,
+                    &SystemKeys,
+                    &st,
+                    &data,
+                    &j,
+                    purpose,
+                    &targets,
+                    &|a, b| eprint!("\r{a} / {b}"),
+                    &stop,
+                )?;
+                eprintln!();
+                println!(
+                    "有回答 {} 条，没判定 {} 条；这次发了 {} 条，花了约 ${:.2}",
+                    d.answered, d.undecided, d.sent, d.cost
+                );
+                if let Some(s) = &d.stopped {
+                    println!("{s}");
+                }
+                print!("{}", judge::dump(&data, &judge::get(&data, name)?)?);
+                Ok(())
+            };
             match cmd {
                 None | Some(JudgeCmd::List) => {
                     let all = tscope_store::judges::Judges::read(&data)?.list()?;
@@ -1193,8 +1212,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         println!("  人工 {}  模型 {}{seqs}  {agree}  {}", yn(r.human), r.answer, r.path);
                     }
                 }
-                Some(JudgeCmd::Try { name, yes }) => batch(&name, Purpose::Trial, None, None, yes)?,
-                Some(JudgeCmd::Run { name, tql, limit, yes }) => batch(&name, Purpose::All, tql, limit, yes)?,
+                Some(JudgeCmd::Try { name, yes }) => batch(&name, Purpose::Trial, None, false, None, yes)?,
+                Some(JudgeCmd::Run { name, tql, all, limit, yes }) => batch(&name, Purpose::All, tql, all, limit, yes)?,
                 Some(JudgeCmd::Remove { name }) => {
                     if tscope_store::judges::Judges::open(&data)?.remove(&name)? {
                         println!("删掉了");

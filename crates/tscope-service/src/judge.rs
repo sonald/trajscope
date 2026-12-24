@@ -120,7 +120,54 @@ fn labelled(data: &Path, j: &Judge, now_at: &HashMap<u64, String>) -> Result<Vec
     Ok(out)
 }
 
-/// The query for 对全部运行 when none is given: every session (not subagents).
+/// Whole-trajectory labels with the judge's two codes: (said 是, said 否) by trajectory; one
+/// with both is left out (people did not agree).
+fn said_by_people(j: &Judge, labels: &[tscope_store::labels::Label]) -> HashMap<u64, (bool, bool)> {
+    let mut said: HashMap<u64, (bool, bool)> = HashMap::new();
+    for l in labels.iter().filter(|l| l.seq.is_none()) {
+        let e = said.entry(l.traj).or_default();
+        e.0 |= l.code == j.yes_code;
+        e.1 |= l.code == j.no_code;
+    }
+    said.retain(|_, (y, n)| y != n);
+    said
+}
+
+/// What a column is about: the dataset most of what people labelled for it, and it answered,
+/// is from; None: local sessions.
+fn scope_of(
+    said: &HashMap<u64, (bool, bool)>,
+    verdicts: &[tscope_store::judges::Verdict],
+    info: &HashMap<u64, Info>,
+) -> Option<String> {
+    let mut count: HashMap<Option<&str>, usize> = HashMap::new();
+    for t in said.keys().chain(verdicts.iter().map(|v| &v.traj)) {
+        if let Some(i) = info.get(t) {
+            *count.entry(i.dataset.as_deref()).or_default() += 1;
+        }
+    }
+    count.into_iter().max_by_key(|(d, n)| (*n, d.is_some())).and_then(|(d, _)| d.map(String::from))
+}
+
+/// What 对全部运行 asks when nothing else is said (12-24 4a, as on the page): every top-level
+/// trajectory of the column's dataset, or every local session when it is about sessions. The
+/// scope's name comes first (None: local sessions).
+pub fn column_targets(data: &Path, j: &Judge) -> Result<(Option<String>, Vec<Target>)> {
+    let info = infos(crate::index::open_store_reader(data)?.all_trajectories()?);
+    let labels = Labels::read(data)?.list(None)?;
+    let verdicts = Judges::read(data)?.verdicts(&j.name)?;
+    let scope = scope_of(&said_by_people(j, &labels), &verdicts, &info);
+    let mut out: Vec<Target> = info
+        .iter()
+        .filter(|(_, i)| i.top && i.dataset == scope)
+        .map(|(t, i)| Target { traj: *t, path: i.path.clone(), human: None })
+        .collect();
+    out.sort_by_key(|t| t.traj);
+    Ok((scope, out))
+}
+
+/// The query for 对全部运行 over everything (`tscope judge run --all`): every session and every
+/// dataset's samples (not subagents).
 pub const ALL: &str = "| where parent_traj_id == null | sort traj_id | select traj_id, path";
 
 /// The trajectories `tql` picks (it must give `traj_id` and `path`).
@@ -768,7 +815,7 @@ pub struct Empty {
     /// "模型功能：打开 ✓"
     pub model: String,
     pub model_on: bool,
-    /// "去设置 › 模型打开", when it is off (加一列判定 is grey then).
+    /// "试跑要先打开模型（设置 › 模型）", when it is off: a column can be written without it.
     pub off_hint: Option<String>,
 }
 
@@ -856,7 +903,7 @@ impl JudgePage {
             labelled_ok: self.labelled > 0,
             model: if model_on { "模型功能：打开 ✓".into() } else { "模型功能：没打开".into() },
             model_on,
-            off_hint: (!model_on).then(|| "去设置 › 模型打开".into()),
+            off_hint: (!model_on).then(|| OFF_HINT.into()),
         })
     }
 
@@ -871,22 +918,9 @@ impl JudgePage {
         self.judges
             .iter()
             .map(|j| {
-                let mut said: HashMap<u64, (bool, bool)> = HashMap::new();
-                for l in &labels {
-                    let e = said.entry(l.traj).or_default();
-                    e.0 |= l.code == j.yes_code;
-                    e.1 |= l.code == j.no_code;
-                }
-                said.retain(|_, (y, n)| y != n);
+                let said = said_by_people(j, &labels);
                 let verdicts = db.verdicts(&j.name).unwrap_or_default();
-                let mut count: HashMap<Option<&str>, usize> = HashMap::new();
-                for t in said.keys().chain(verdicts.iter().map(|v| &v.traj)) {
-                    if let Some(i) = self.info.get(t) {
-                        *count.entry(i.dataset.as_deref()).or_default() += 1;
-                    }
-                }
-                let scope =
-                    count.into_iter().max_by_key(|(d, n)| (*n, d.is_some())).and_then(|(d, _)| d.map(String::from));
+                let scope = scope_of(&said, &verdicts, &self.info);
                 let inside = |t: &u64| self.info.get(t).is_some_and(|i| i.top && i.dataset == scope);
                 let model = self.model_for(j);
                 let mine: Vec<_> = verdicts
@@ -962,6 +996,14 @@ impl JudgePage {
 
     fn model(&self) -> Option<String> {
         self.settings.as_ref().map(|s| provider(s).model)
+    }
+
+    /// The trial of `j` when it did not pass and trying again would change nothing: the model
+    /// set now is the one it ran with, on the question as it is (12-24 2B).
+    fn stuck(&self, j: &Judge) -> Option<Calibration> {
+        let c = calibration(j).filter(|c| !c.passed)?;
+        let same = self.model().is_none_or(|m| m == c.model) && c.prompt_version == PROMPT_VERSION;
+        same.then_some(c)
     }
 
     /// The next step for the open judge: a full run once a trial passed with this model.
@@ -1154,11 +1196,7 @@ impl JudgePage {
 
     /// 加一列: write the question first.
     pub fn start_new(&mut self) {
-        // The first column waits for the model: without it nothing could be tried.
-        if self.judges.is_empty() && self.settings.is_none() {
-            self.failed = Some("模型功能没打开：去设置 › 模型打开，再来加一列".into());
-            return;
-        }
+        // Writing a question sends nothing: it waits for the model only at the trial (12-24 3B).
         let codes = Labels::read(&self.data).and_then(|l| l.codebook()).unwrap_or_default();
         let counts = whole_counts(&self.data);
         self.new = Some(NewJudge {
@@ -1330,8 +1368,8 @@ impl JudgePage {
         if self.all_done() {
             return;
         }
-        if calibration(&j).is_some_and(|c| !c.passed) {
-            self.failed = Some("试跑没过线：先改问题（e），再在你标过的轨迹上试跑".into());
+        if self.stuck(&j).is_some() {
+            self.failed = Some(STUCK.into());
             return;
         }
         self.failed = None;
@@ -1491,8 +1529,11 @@ impl JudgePage {
             };
         };
         let agree = crate::dataset_view::percent(c.agree, c.n);
+        if !c.passed && self.stuck(j).is_some() {
+            return (format!("试跑一致 {agree}，{}，先改问题或换模型", short_why(&c)), true);
+        }
         if !c.passed {
-            return (format!("试跑一致 {agree}，{}，先改问题", short_why(&c)), true);
+            return (format!("{} 试跑没过线，换了模型，可以再试跑", c.model), false);
         }
         if self.model().is_some_and(|m| m != c.model) || c.prompt_version != PROMPT_VERSION {
             return (format!("试跑过线的是 {}，换了模型要重新试跑", c.model), false);
@@ -1736,10 +1777,13 @@ impl JudgePage {
                 ..CardVm::default()
             };
         };
-        if let Some(c) = cal.filter(|c| !c.passed) {
+        if let Some(c) = cal.filter(|_| self.stuck(j).is_some()) {
             return CardVm {
-                title: "先改问题，再试跑".into(),
-                lines: vec![format!("没过线：{}", c.why), "问题改了以后，在你标过的轨迹上重新试跑".into()],
+                title: "先改问题或换模型，再试跑".into(),
+                lines: vec![
+                    format!("没过线：{}", c.why),
+                    "改了问题，或在设置里换了模型，就能在你标过的轨迹上重新试跑".into(),
+                ],
                 warn: true,
                 edit: true,
                 ..CardVm::default()
@@ -2107,6 +2151,13 @@ impl Default for JudgeVm {
 }
 
 /// What a judge column is, under the page's title.
+/// Beside 加一列判定 while the model is off (12-24 3B): the column can be written now.
+pub const OFF_HINT: &str = "试跑要先打开模型（设置 › 模型）";
+
+/// A trial that did not pass, with the model set now and the question as it is (12-24 2B):
+/// both the same, another trial would answer the same (the answers are kept by model).
+pub const STUCK: &str = "试跑没过线：先改问题（e）或在设置里换模型，再在你标过的轨迹上试跑";
+
 pub const ABOUT: &str = "一列是一个是非问题，让模型对每条轨迹回答。先在你标过的轨迹上试跑，和你一致才对全部运行；结果是题目表和查询里的一列。";
 
 #[cfg(test)]
@@ -2115,17 +2166,17 @@ mod tests {
     use tscope_analysis::judge::{Bar, calibrate};
 
     #[test]
-    fn no_column_yet_says_what_one_is_and_waits_for_the_model() {
+    fn no_column_yet_says_what_one_is_and_what_needs_the_model() {
         let dir = tempfile::tempdir().unwrap();
         let mut off = JudgePage::open(dir.path(), None, 0, 0);
         let e = off.empty().unwrap();
         assert_eq!(e.lines.len(), 3);
         assert!(!e.model_on && !e.labelled_ok);
         assert_eq!(e.labelled, "还没标过轨迹：试跑要和你标的比");
-        assert_eq!(e.off_hint.as_deref(), Some("去设置 › 模型打开"));
+        assert_eq!(e.off_hint.as_deref(), Some(OFF_HINT));
+        // The column is written without the model (12-24 3B); the trial waits for it.
         off.start_new();
-        assert!(off.new.is_none());
-        assert!(off.failed.as_deref().unwrap().starts_with("模型功能没打开"));
+        assert!(off.new.is_some() && off.failed.is_none());
         let on = Settings { enabled: true, key_set: true, ..Default::default() };
         let mut on = JudgePage::open(dir.path(), Some(on), 0, 0);
         let e = on.empty().unwrap();

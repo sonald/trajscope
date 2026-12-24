@@ -713,7 +713,7 @@ function judges(frame: Frame, r: Rect, vm: Json, st: Styles) {
     }
     y += 2
     const button = `${keys.new ?? "n"} 加一列判定`
-    put(frame, r.x, y, button, widthOf(button), e && !e.model_on ? st.muted : st.bold)
+    put(frame, r.x, y, button, widthOf(button), st.bold)
     if (e?.off_hint) put(frame, r.x + widthOf(button) + 4, y, e.off_hint, r.columns - widthOf(button) - 4, st.muted)
     y += 2
     if (p?.failed) put(frame, r.x, y++, p.failed, r.columns, st.bad)

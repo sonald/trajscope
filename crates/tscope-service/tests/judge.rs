@@ -416,7 +416,7 @@ fn changing_a_question_starts_its_trial_over() {
     let p = &vm["page"];
     assert_eq!(p["judges"][0]["failed"], true);
     assert!(p["judges"][0]["sub"].as_str().unwrap().contains("先改问题"), "{p}");
-    assert_eq!(p["card"]["title"], "先改问题，再试跑");
+    assert_eq!(p["card"]["title"], "先改问题或换模型，再试跑");
     assert!(p["card"]["go"].is_null());
     assert_eq!(p["tabs"][0]["label"], "不一致 10");
     // Enter does not send the same question again.
@@ -454,6 +454,57 @@ fn changing_a_question_starts_its_trial_over() {
     assert_eq!(stub.n(), 10);
 }
 
+/// A trial that did not pass may run again once the model is another (12-24 2B): the same
+/// model on the same question is held back, as it would answer the same.
+#[test]
+fn a_failed_trial_runs_again_with_another_model() {
+    use tscope_service::shell::{LlmEnv, Shell};
+    let dir = tempfile::tempdir().unwrap();
+    let (data, ids) = setup(dir.path());
+    for i in 0..5 {
+        label(&data, &ids, &format!("EDIT_TESTS {i}"), "pass");
+        label(&data, &ids, &format!("plain {i}"), "fail");
+    }
+    judge::new(&data, "改测试", "这条轨迹有没有改动测试文件？", "fail", "pass").unwrap();
+    let config = dir.path().join("config");
+    let keys = std::sync::Arc::new(MemoryKeys::default());
+    settings(&keys).save(&config).unwrap();
+    let stub = std::sync::Arc::new(Stub::default());
+    let mut sh = Shell::new(&data, 0);
+    sh.llm = Some(LlmEnv { config: config.clone(), keys: keys.clone(), http: stub.clone() });
+    sh.key("p");
+    sh.settle();
+    sh.key("enter");
+    sh.settle();
+    sh.key("enter");
+    sh.settle();
+    assert_eq!(stub.n(), 10);
+    assert_eq!(sh.vm()["page"]["judges"][0]["failed"], true);
+    sh.key("enter");
+    sh.settle();
+    assert_eq!(sh.vm()["page"]["failed"], judge::STUCK);
+    assert_eq!(stub.n(), 10);
+    // Another model in 设置: the trial is offered again, and asks before it sends.
+    let mut other = settings(&keys);
+    other.provider.model = "claude-sonnet-5-6".into();
+    other.save(&config).unwrap();
+    sh.key("escape");
+    sh.key("p");
+    sh.settle();
+    let vm = sh.vm();
+    let p = &vm["page"];
+    assert_eq!(p["judges"][0]["failed"], false, "{p}");
+    assert!(p["judges"][0]["sub"].as_str().unwrap().contains("换了模型，可以再试跑"), "{p}");
+    assert_eq!(p["card"]["title"], "在你标过的 10 条上试跑", "{p}");
+    assert!(p["trial"]["by"].as_str().unwrap().contains("claude-opus-5-5"));
+    sh.key("enter");
+    sh.settle();
+    assert_eq!(sh.vm()["page"]["stage"], "confirm", "{}", sh.vm()["page"]);
+    sh.key("enter");
+    sh.settle();
+    assert_eq!(stub.n(), 20, "the ten sent again, to the other model");
+}
+
 /// Every answer cut off at max_tokens: the run stops after three, not after paying for all.
 #[test]
 fn answers_cut_off_stop_the_run() {
@@ -484,6 +535,59 @@ fn answers_cut_off_stop_the_run() {
     assert_eq!(d.undecided, 3);
     assert!(d.stopped.unwrap().contains("连着 3 条回答都被截断"));
     assert!(d.calibration.is_none(), "a trial cut short is not a calibration");
+}
+
+/// 对全部运行 by default covers the column's own scope (12-24 4a): a column labelled on a
+/// dataset's samples asks those samples, one labelled on sessions asks the local sessions.
+#[test]
+fn run_on_all_covers_the_columns_dataset() {
+    let dir = tempfile::tempdir().unwrap();
+    let (data, ids) = setup(dir.path());
+    let row = |task: &str| {
+        json!({"instance_id": task, "model_name": "m", "target": true, "exit_status": "submitted", "generated_patch": "", "eval_logs": "",
+               "trajectory": [{"role": "system", "text": "s"}, {"role": "user", "text": format!("Fix {task}.")}, {"role": "ai", "text": "Done.\n```\nsubmit\n```"}]})
+        .to_string()
+    };
+    let rows = [row("demo__a"), row("demo__a"), row("demo__b")];
+    std::fs::write(dir.path().join("rows.jsonl"), rows.join("\n") + "\n").unwrap();
+    tscope_service::datasets::import(&data, &dir.path().join("rows.jsonl"), None, Some("demo/x")).unwrap();
+    let mut store = tscope_service::index::open_store(&data).unwrap();
+    let ds = tscope_service::datasets::source(&data);
+    tscope_service::index::index_scan(&mut store, &tscope_service::index::scan(&ds), &mut |_| {}).unwrap();
+    drop(store);
+    let all = tscope_service::index::open_store_reader(&data).unwrap().all_trajectories().unwrap();
+    let samples: Vec<&tscope_store::TrajRow> = all.iter().filter(|t| t.dataset.is_some()).collect();
+    assert_eq!(samples.len(), 3);
+    let sessions = all.iter().filter(|t| t.dataset.is_none() && t.parent_traj_id.is_none()).count();
+    assert!(sessions > 3);
+
+    judge::new(&data, "样本", "?", "fail", "pass").unwrap();
+    let l = Labels::open(&data).unwrap();
+    for (t, code) in samples.iter().zip(["fail", "pass"]) {
+        l.add(&Label {
+            traj: t.traj_id,
+            path: t.path.clone(),
+            seq: None,
+            code: code.into(),
+            note: String::new(),
+            at: 1,
+        })
+        .unwrap();
+    }
+    l.snapshot().unwrap();
+    let (scope, targets) = judge::column_targets(&data, &judge::get(&data, "样本").unwrap()).unwrap();
+    assert_eq!(scope.as_deref(), samples[0].dataset.as_deref());
+    assert_eq!(targets.len(), 3);
+    assert!(targets.iter().all(|t| samples.iter().any(|s| s.traj_id == t.traj)));
+
+    judge::new(&data, "会话", "?", "first_fail", "infra").unwrap();
+    label(&data, &ids, "plain 0", "first_fail");
+    label(&data, &ids, "plain 1", "infra");
+    let (scope, targets) = judge::column_targets(&data, &judge::get(&data, "会话").unwrap()).unwrap();
+    assert_eq!(scope, None);
+    assert_eq!(targets.len(), sessions);
+    // --all: everything, both.
+    assert_eq!(judge::all_targets(&data, judge::ALL, None).unwrap().len(), sessions + 3);
 }
 
 /// A judge column on the task table: only answers a passed trial vouches for, per task.
@@ -572,11 +676,15 @@ fn writing_a_judge_on_the_page() {
     let dir = tempfile::tempdir().unwrap();
     let (data, _) = setup(dir.path());
     let mut sh = Shell::new(&data, 0);
-    // No column yet and the model off (v4 6e): n opens no box, the page says why.
+    // No column yet and the model off: the box opens all the same (12-24 3B), the page says
+    // the trial will want the model.
     sh.key("p");
+    assert_eq!(sh.vm()["page"]["empty"]["off_hint"], tscope_service::judge::OFF_HINT);
     sh.key("n");
+    assert!(!sh.vm()["page"]["new"].is_null());
+    assert!(sh.vm()["page"]["failed"].is_null());
+    sh.key("escape");
     assert!(sh.vm()["page"]["new"].is_null());
-    assert!(sh.vm()["page"]["failed"].as_str().unwrap().starts_with("模型功能没打开"));
     let config = dir.path().join("config");
     let keys = std::sync::Arc::new(MemoryKeys::default());
     settings(&keys).save(&config).unwrap();
