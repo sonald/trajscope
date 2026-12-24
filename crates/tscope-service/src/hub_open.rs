@@ -432,6 +432,7 @@ impl HubOpen {
                     Some(Item::Field(f)) => e.cycle(f),
                     Some(Item::Shape) => e.next_shape(),
                     Some(Item::Command) => self.note = Some("现在只认 ``` 代码块里的命令".into()),
+                    Some(Item::Errors) => e.toggle_guess(),
                     Some(Item::More) => self.more = true,
                     None => {}
                 }
@@ -708,6 +709,7 @@ impl HubOpen {
                         Item::Field(_) => "column",
                         Item::Shape => "shape",
                         Item::Command => "info",
+                        Item::Errors => "shape",
                         Item::More => "more",
                     };
                     json!({"label": label, "value": value, "note": note, "kind": kind, "at": at, "typing": typing})

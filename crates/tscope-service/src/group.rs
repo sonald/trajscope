@@ -31,8 +31,8 @@ pub struct Sample {
     pub ending: String,
     /// This sample's step where the samples part (its title), if it has one.
     pub at_split: Option<String>,
-    /// Per step (tool call), whether it failed: the one-step-a-cell bar.
-    pub errors: Vec<bool>,
+    /// The one-step-a-cell bar, a [`cell`] a step (tool call).
+    pub cells: String,
     /// Every step: its command and what came back, in a line each (design/v4 b3-group).
     pub lines: Vec<StepLine>,
     /// The files its edits changed, by name, in the order it first changed them.
@@ -172,6 +172,17 @@ pub fn edited_file(c: &ToolCall) -> Option<String> {
     Some(path.rsplit('/').next().unwrap_or(&path).to_string()).filter(|n| !n.is_empty())
 }
 
+/// A step as a cell of the one-step-a-cell bars: `.` a tool call, `x` one that reported an
+/// error, `~` one whose output says it failed where the record says nothing (12-24 1C: drawn
+/// light red and hatched, 按输出认出来的).
+pub fn cell(c: &ToolCall) -> char {
+    match &c.result {
+        Some(r) if r.is_error && r.guessed => '~',
+        Some(r) if r.is_error => 'x',
+        _ => '.',
+    }
+}
+
 /// Every step of `t` in a line.
 pub fn step_lines(t: &Trajectory) -> Vec<StepLine> {
     t.events
@@ -243,7 +254,7 @@ pub fn group_of(
                 steps: cs.len(),
                 ending: e.exit_status.as_deref().map(ending).unwrap_or_default(),
                 at_split: at_column.get(i).copied().flatten().and_then(|j| cs.get(j)).map(|c| title(c)),
-                errors: cs.iter().map(|c| c.result.as_ref().is_some_and(|r| r.is_error)).collect(),
+                cells: cs.iter().map(|c| cell(c)).collect(),
                 lines: step_lines(t),
                 edited: cs.iter().filter_map(|c| edited_file(c)).fold(Vec::new(), |mut v, f| {
                     if !v.contains(&f) {

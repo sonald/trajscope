@@ -569,8 +569,18 @@ impl Builder {
         });
         let head = head_lines(&text, 6, 600);
         let tail = if text.lines().count() > 6 { tail_lines(&text, 6, 600) } else { String::new() };
-        let result =
-            ToolResult { ts, span, is_error, exit_code, interrupted, len: text.len() as u32, head, tail, agent_id };
+        let result = ToolResult {
+            ts,
+            span,
+            is_error,
+            guessed: false,
+            exit_code,
+            interrupted,
+            len: text.len() as u32,
+            head,
+            tail,
+            agent_id,
+        };
         // Without a patch the call's own counts stand (as when the call is in this part).
         let (added, removed) = patch_counts.map_or(pending.lines, |(a, r)| (Some(a), Some(r)));
         let here = call_seq.checked_sub(self.t.first_seq).and_then(|i| self.t.events.get_mut(i as usize));

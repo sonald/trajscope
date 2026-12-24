@@ -409,6 +409,7 @@ impl Builder {
                     ts,
                     span,
                     is_error: m.get("isError").and_then(Value::as_bool).unwrap_or(false),
+                    guessed: false,
                     exit_code: None,
                     interrupted: false,
                     len: text.len() as u32,

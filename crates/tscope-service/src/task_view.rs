@@ -119,7 +119,8 @@ pub struct PreviewSample {
     /// "通过", "没通过", "未评测", "环境问题", "改判为通过".
     pub result: String,
     pub passed: Option<bool>,
-    /// One character a step: `.` a tool call, `x` one that failed.
+    /// One character a step: `.` a tool call, `x` one that failed, `~` one whose output says it
+    /// failed (按输出认出来的, [`crate::group::cell`]).
     pub cells: String,
     /// Its reward, "0.75"; empty when it has none.
     pub reward: String,
@@ -424,7 +425,7 @@ pub fn preview_of(g: &crate::group::Group, n: usize) -> Preview {
                     _ => s.result.clone(),
                 },
                 passed: s.passed,
-                cells: s.errors.iter().map(|e| if *e { 'x' } else { '.' }).collect(),
+                cells: s.cells.clone(),
                 reward: s.reward.filter(|_| rewards).map_or(String::new(), |r| format!("{r:.2}")),
             })
             .collect(),

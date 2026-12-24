@@ -443,7 +443,27 @@ fn the_group_and_pair_pages() {
     assert_eq!(page.after_first, "走岔之后：第 3 步各自做了什么");
     assert_eq!(page.ticks, [1, 5]);
     let s0 = &page.samples[0];
-    assert_eq!((s0.result.as_str(), s0.cells.as_str(), s0.steps.as_str()), ("没通过", ".x..x.", "6 步"));
+    // SWE-agent records no errors: the two are read off the output, `~` (12-24 1C).
+    assert_eq!((s0.result.as_str(), s0.cells.as_str(), s0.steps.as_str()), ("没通过", ".~..~.", "6 步"));
+    // The reader's strip of the sample (one step a cell) draws them apart too: hatched.
+    {
+        use tscope_service::strip::Kind;
+        let path = page.samples[0].path.clone();
+        let n =
+            tscope_service::nav::ReaderNav::new(tscope_service::open(std::path::Path::new(&path)).unwrap(), false, 0);
+        let st = tscope_service::strip::build(&n.model, &n.traj);
+        assert!(!st.timed);
+        let kinds: Vec<Kind> = st.turns.iter().flat_map(|t| &t.rounds).flat_map(|r| &r.parts).map(|p| p.kind).collect();
+        assert_eq!(kinds.iter().filter(|k| **k == Kind::Guess).count(), 2, "{kinds:?}");
+        assert!(!kinds.contains(&Kind::Fail));
+        let c = st.layout_in(200.0, 0, &tscope_service::strip::CELLS).cells();
+        assert!(c.runs.iter().any(|r| r.kind == Some(Kind::Guess)));
+        // The ✗ of a round that failed sits on a hatched cell, as on a red one.
+        assert!(!c.fails.is_empty());
+        for x in &c.fails {
+            assert!(c.runs.iter().any(|r| r.x0 <= *x && *x < r.x1 && r.kind == Some(Kind::Guess)), "{c:?}");
+        }
+    }
     let results: Vec<_> = s0.lines.iter().map(|l| (l.result.as_str(), l.failed)).collect();
     assert_eq!(
         results,
@@ -629,8 +649,8 @@ fn the_task_page_and_its_preview() {
     assert_eq!(v.split, "前 2 步都一样，从第 3 步开始走岔");
     assert_eq!(v.same, 2);
     let cells: Vec<&str> = v.samples.iter().map(|s| s.cells.as_str()).collect();
-    // pytest's "1 failed" counts as a step that failed (v4 5c).
-    assert_eq!(cells, [".x.", ".xx", ".x"]);
+    // pytest's "1 failed" counts as a step that failed (v4 5c), read off the output (12-24 1C).
+    assert_eq!(cells, [".~.", ".~~", ".~"]);
     assert_eq!(v.samples[1].result, "没通过");
     assert!(v.samples.iter().all(|s| s.reward.is_empty()), "0 and 1 beside the verdict say nothing more");
     assert_eq!(v.at_title, "第 3 步各自做了什么");

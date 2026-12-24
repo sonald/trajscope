@@ -541,6 +541,7 @@ fn result(ts: Option<Millis>, span: Span, text: &str, w: &Work) -> ToolResult {
         ts,
         span,
         is_error: w.failed,
+        guessed: false,
         exit_code: w.exit_code,
         interrupted: false,
         len: text.len() as u32,

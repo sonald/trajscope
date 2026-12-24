@@ -2477,9 +2477,13 @@ pub(crate) fn mini_strip(st: tscope_service::strip::Turn, longest: i64, p: Palet
                         Kind::Tool => p.tool.into(),
                         Kind::Subagent => pattern_slash(p.tool, 1.5, 3.0),
                         Kind::Fail => p.fail.into(),
+                        Kind::Guess => crate::strip::guess_hatch(&p, 1.0),
                     };
-                    let mut q =
-                        fill(Bounds::new(point(px(a), px(y0)), size(px(z - a), px(b.size.height.as_f32()))), bg);
+                    let bounds = Bounds::new(point(px(a), px(y0)), size(px(z - a), px(b.size.height.as_f32())));
+                    if part.kind == Kind::Guess {
+                        window.paint_quad(fill(bounds, crate::strip::guess_under(&p, 1.0)));
+                    }
+                    let mut q = fill(bounds, bg);
                     let l = if i == 0 { px(3.) } else { px(0.) };
                     let rr = if i + 1 == r.parts.len() || z >= rx1 - 0.5 { px(3.) } else { px(0.) };
                     q.corner_radii = Corners { top_left: l, bottom_left: l, top_right: rr, bottom_right: rr };
@@ -2550,8 +2554,13 @@ fn row_track(tr: &tscope_service::nav::Track, round: bool, p: Palette) -> Div {
                         Kind::Tool => p.tool.into(),
                         Kind::Subagent => pattern_slash(p.tool, 1.5, 3.0),
                         Kind::Fail => p.fail.into(),
+                        Kind::Guess => crate::strip::guess_hatch(&p, 1.0),
                     };
-                    let mut q = fill(Bounds::new(point(px(x0 + l), px(y0)), size(px(z - l), px(h))), bg);
+                    let bounds = Bounds::new(point(px(x0 + l), px(y0)), size(px(z - l), px(h)));
+                    if kind == Kind::Guess {
+                        window.paint_quad(fill(bounds, crate::strip::guess_under(&p, 1.0)));
+                    }
+                    let mut q = fill(bounds, bg);
                     let left = if i == 0 { px(4.) } else { px(0.) };
                     let right = if i + 1 == parts.len() { px(4.) } else { px(0.) };
                     q.corner_radii =

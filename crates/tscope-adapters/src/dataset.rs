@@ -141,6 +141,7 @@ pub fn parse(path: &Path, bytes: &[u8]) -> Trajectory {
                     ts: None,
                     span,
                     is_error: r.get("is_error").and_then(Value::as_bool).unwrap_or(false),
+                    guessed: r.get("guessed").and_then(Value::as_bool).unwrap_or(false),
                     exit_code: EXIT_CODE.captures(&output).and_then(|c| c[1].parse().ok()),
                     interrupted: false,
                     len: output.len() as u32,

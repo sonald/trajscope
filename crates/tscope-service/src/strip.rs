@@ -24,6 +24,16 @@ pub enum Kind {
     Subagent,
     /// A test or check that did not pass; on a step axis, a tool that reported an error.
     Fail,
+    /// On a step axis, a tool whose output says it failed where the record says nothing (a
+    /// dataset of text actions, 12-24 1C): a failure all the same, drawn light red and hatched.
+    Guess,
+}
+
+impl Kind {
+    /// A failure, stated or read off the output.
+    pub fn failed(self) -> bool {
+        matches!(self, Kind::Fail | Kind::Guess)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -61,7 +71,7 @@ impl Turn {
 
 impl Round {
     pub fn failed(&self) -> bool {
-        self.parts.iter().any(|p| p.kind == Kind::Fail)
+        self.parts.iter().any(|p| p.kind.failed())
     }
 }
 
@@ -240,9 +250,12 @@ fn steps(m: &ReaderModel, t: &Trajectory) -> Strip {
     for e in &t.events {
         let (kind, place) = match &e.kind {
             EventKind::ToolCall(c) => {
-                let fail = c.result.as_ref().is_some_and(|r| r.is_error);
-                let p = places.calls.get(&e.seq).map(|&(pos, round, _, _)| (pos, round));
-                (if fail { Kind::Fail } else { Kind::Tool }, p)
+                let kind = match &c.result {
+                    Some(r) if r.is_error && r.guessed => Kind::Guess,
+                    Some(r) if r.is_error => Kind::Fail,
+                    _ => Kind::Tool,
+                };
+                (kind, places.calls.get(&e.seq).map(|&(pos, round, _, _)| (pos, round)))
             }
             EventKind::AgentText { .. } => (Kind::Model, places.round_of(e.seq)),
             _ => continue,
@@ -487,14 +500,14 @@ impl Strip {
                     match parts.last_mut() {
                         Some(last) if last.0 == p.kind || b - a < m.join => {
                             last.2 = b;
-                            if p.kind == Kind::Fail {
-                                last.0 = Kind::Fail;
+                            if p.kind == Kind::Fail || (p.kind == Kind::Guess && last.0 != Kind::Fail) {
+                                last.0 = p.kind;
                             }
                         }
                         _ => parts.push((p.kind, a, b)),
                     }
                 }
-                let fail_x = r.parts.iter().rev().find(|p| p.kind == Kind::Fail).map(|p| (l.x(p.a) + l.x(p.b)) / 2.0);
+                let fail_x = r.parts.iter().rev().find(|p| p.kind.failed()).map(|p| (l.x(p.a) + l.x(p.b)) / 2.0);
                 match l.rounds.last_mut() {
                     // Rounds too narrow to draw apart become one.
                     Some(last) if last.turn == t.index && (rx1 - rx0 < m.merge || last.x1 - last.x0 < m.merge) => {
@@ -564,7 +577,7 @@ pub struct TurnCells {
 pub struct Cells {
     pub width: usize,
     pub runs: Vec<Run>,
-    /// Where a ✗ goes; the cell is always a [`Kind::Fail`] one.
+    /// Where a ✗ goes; the cell is always a [`Kind::Fail`] or [`Kind::Guess`] one.
     pub fails: Vec<usize>,
     pub turns: Vec<TurnCells>,
     /// (x, width, text).
@@ -579,10 +592,11 @@ fn slot(k: Kind) -> usize {
         Kind::Tool => 1,
         Kind::Subagent => 2,
         Kind::Fail => 3,
+        Kind::Guess => 4,
     }
 }
 
-const KINDS: [Kind; 4] = [Kind::Model, Kind::Tool, Kind::Subagent, Kind::Fail];
+const KINDS: [Kind; 5] = [Kind::Model, Kind::Tool, Kind::Subagent, Kind::Fail, Kind::Guess];
 
 /// Each cell `a..b` covers, with how much of it.
 fn each_cell(a: f64, b: f64, n: usize, mut f: impl FnMut(usize, f64)) {
@@ -604,7 +618,7 @@ impl Layout {
     /// failure anywhere in a cell makes it a failed one (a ✗ is never under another colour).
     pub fn cells(&self) -> Cells {
         let n = self.width.floor().max(0.0) as usize;
-        let mut weight = vec![[0f64; 4]; n];
+        let mut weight = vec![[0f64; 5]; n];
         let mut owner: Vec<Option<(usize, f64)>> = vec![None; n];
         for r in &self.rounds {
             each_cell(r.x0, r.x1, n, |c, o| {
@@ -622,6 +636,8 @@ impl Layout {
             let w = weight[c];
             let kind = if w[3] > 0.0 {
                 Some(Kind::Fail)
+            } else if w[4] > 0.0 {
+                Some(Kind::Guess)
             } else {
                 (0..3).filter(|&i| w[i] > 0.0).max_by(|&i, &j| w[i].total_cmp(&w[j])).map(|i| KINDS[i])
             };

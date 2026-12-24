@@ -110,6 +110,10 @@ pub struct ToolResult {
     pub ts: Option<Millis>,
     pub span: Span,
     pub is_error: bool,
+    /// The error is not in the record: it was read off the output (a dataset of text actions,
+    /// 12-24 1C). Counted as an error all the same; drawn apart.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub guessed: bool,
     /// Exit code when the harness records one or the output states it.
     pub exit_code: Option<i32>,
     pub interrupted: bool,

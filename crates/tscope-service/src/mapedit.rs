@@ -149,6 +149,13 @@ impl MapEdit {
         self.redo();
     }
 
+    /// 按输出认报错 on or off (text actions).
+    pub fn toggle_guess(&mut self) {
+        self.own();
+        self.mapping.steps.guess_errors = !self.mapping.steps.guess_errors;
+        self.redo();
+    }
+
     /// Save it as one of yours.
     pub fn save(&mut self, config: &Path) -> Result<PathBuf> {
         let path = save_mapping(config, &self.mapping)?;
@@ -231,16 +238,20 @@ pub enum Item {
     Shape,
     /// Where a text action's command is: only ``` blocks are read now.
     Command,
+    /// Text actions: whether a step whose output says it failed counts as an error (12-24 1C;
+    /// Enter turns it on and off).
+    Errors,
     /// The rows not shown yet (Enter shows them).
     More,
 }
 
 /// The dialog's rows, in order, with their names.
-pub const ITEMS: [(Item, &str); 8] = [
+pub const ITEMS: [(Item, &str); 9] = [
     (Item::Field(Field::Task), "题目"),
     (Item::Field(Field::Steps), "轨迹"),
     (Item::Shape, "一步的样子"),
     (Item::Command, "命令在"),
+    (Item::Errors, "按输出认报错"),
     (Item::Field(Field::Resolved), "结果"),
     (Item::Field(Field::Reward), "奖励"),
     (Item::Field(Field::Ending), "结束方式"),
@@ -281,7 +292,9 @@ impl MapEdit {
     pub fn items(&self, more: bool) -> Vec<(Item, &'static str)> {
         let mut out: Vec<(Item, &'static str)> = ITEMS
             .iter()
-            .filter(|(i, _)| *i != Item::Command || self.mapping.steps.shape == Shape::TextActions)
+            .filter(|(i, _)| {
+                !matches!(i, Item::Command | Item::Errors) || self.mapping.steps.shape == Shape::TextActions
+            })
             .copied()
             .collect();
         let shown: Vec<(Item, &'static str)> =
@@ -316,6 +329,11 @@ impl MapEdit {
             }
             Item::Shape => (self.shape_name().into(), shape_hint(&self.mapping).into()),
             Item::Command => ("``` 代码块里".into(), "现在只认这一种".into()),
+            Item::Errors if self.mapping.steps.guess_errors => (
+                "认".into(),
+                "输出里有 Traceback、XxxError:、command not found、pytest 的 failed 就算报错，画成浅红斜纹".into(),
+            ),
+            Item::Errors => ("不认".into(), "这类数据没有出错标记，不画报错".into()),
             Item::More => (
                 MORE.iter().filter(|(f, _)| self.get(*f).is_empty()).map(|(_, n)| *n).collect::<Vec<_>>().join("、"),
                 String::new(),
@@ -443,4 +461,37 @@ fn shape_hint(m: &Mapping) -> &'static str {
 
 fn own_name(dataset: &str) -> String {
     format!("我的/{dataset}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// 按输出认报错 (12-24 1C): a row only for text actions; Enter turns it off, the mapping
+    /// becomes one of yours, and the first row reads with no failure.
+    #[test]
+    fn reading_failures_off_the_output_is_a_row_that_turns_off() {
+        let row = json!({"instance_id": "a__b-1", "target": false, "exit_status": "submitted", "generated_patch": "",
+        "trajectory": [
+            {"role": "system", "text": "s"},
+            {"role": "user", "text": "Fix it."},
+            {"role": "ai", "text": "Run it.\n```\npython reproduce.py\n```"},
+            {"role": "user", "text": "Traceback (most recent call last):\nAssertionError: 2 != 1"},
+        ]});
+        let columns: Vec<String> = row.as_object().unwrap().keys().cloned().collect();
+        let mut e = MapEdit::new("nebius/SWE-agent-trajectories", vec![row], columns, None);
+        assert_eq!(e.mapping.steps.shape, Shape::TextActions);
+        let items = e.items(false);
+        assert!(items.iter().any(|(i, n)| *i == Item::Errors && *n == "按输出认报错"));
+        assert_eq!(e.item_text(Item::Errors).0, "认");
+        assert!(e.first_read().unwrap().steps[0].failed);
+        e.toggle_guess();
+        assert_eq!(e.item_text(Item::Errors).0, "不认");
+        assert!(!e.first_read().unwrap().steps[0].failed);
+        assert!(e.mapping.name.starts_with("我的/"));
+        // Not a row for the other shapes.
+        e.next_shape();
+        assert!(!e.items(false).iter().any(|(i, _)| *i == Item::Errors));
+    }
 }

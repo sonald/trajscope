@@ -26,7 +26,8 @@ pub struct GroupSample {
     pub passed: Option<bool>,
     /// "通过", "没通过", "未评测", "环境问题", "改判为通过".
     pub result: String,
-    /// One character a step: `.` a tool call, `x` one that failed.
+    /// One character a step: `.` a tool call, `x` one that failed, `~` one whose output says it
+    /// failed (按输出认出来的, [`crate::group::cell`]).
     pub cells: String,
     /// "16 步".
     pub steps: String,
@@ -209,7 +210,7 @@ pub fn page_of(g: &Group, place: usize, total: usize) -> GroupPage {
                     Some(false) if !s.result.starts_with("改判") => "没通过".into(),
                     _ => s.result.clone(),
                 },
-                cells: s.errors.iter().map(|e| if *e { 'x' } else { '.' }).collect(),
+                cells: s.cells.clone(),
                 steps: if stepped { format!("{} 步", s.steps) } else { "—".into() },
                 ending: s.ending.clone(),
                 judged: String::new(),
@@ -336,7 +337,7 @@ pub fn pair_of(g: &Group, left: usize, right: usize, c: &Compare) -> PairPage {
             Some(false) if !s.result.starts_with("改判") => "没通过".into(),
             _ => s.result.clone(),
         },
-        cells: s.errors.iter().map(|e| if *e { 'x' } else { '.' }).collect(),
+        cells: s.cells.clone(),
         steps: [format!("{} 步", s.steps), s.ending.clone()]
             .into_iter()
             .filter(|x| !x.is_empty())

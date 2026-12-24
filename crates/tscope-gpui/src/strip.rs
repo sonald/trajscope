@@ -50,7 +50,18 @@ fn kind_bg(kind: Kind, p: &Palette, a: f32) -> Background {
         Kind::Tool => p.tool.opacity(a).into(),
         Kind::Subagent => pattern_slash(p.tool.opacity(a), 1.5, 3.0),
         Kind::Fail => p.fail.opacity(a).into(),
+        Kind::Guess => guess_hatch(p, a),
     }
+}
+
+/// A failure read off the output (12-24 1C): red stripes over [`guess_under`].
+pub fn guess_hatch(p: &Palette, a: f32) -> Background {
+    pattern_slash(p.fail.opacity(0.9 * a), 1.5, 3.5)
+}
+
+/// Under [`guess_hatch`]: a light red.
+pub fn guess_under(p: &Palette, a: f32) -> Hsla {
+    p.fail.opacity(0.22 * a)
 }
 
 impl StripView {
@@ -85,16 +96,23 @@ impl StripView {
                         let outside = frame.is_some_and(|(f0, f1)| z <= f0 || a >= f1);
                         let alpha = if dim || ahead || outside { DIM } else { 1.0 };
                         let bounds = Bounds::new(point(px(px0), px(y0 + Y_TRACK)), size(px(px1 - px0), px(H_TRACK)));
-                        let bg = if left.contains(&r.turn) {
+                        let gone = left.contains(&r.turn);
+                        let bg = if gone {
                             pattern_slash(pp.muted.opacity(0.6 * alpha), 1.5, 3.0)
                         } else {
                             kind_bg(kind, &pp, alpha)
                         };
-                        let mut q = fill(bounds, bg);
                         let left = if i == 0 { px(4.) } else { px(0.) };
                         let right = if i + 1 == n || px1 >= bx + w - 0.5 { px(4.) } else { px(0.) };
-                        q.corner_radii =
+                        let corners =
                             Corners { top_left: left, bottom_left: left, top_right: right, bottom_right: right };
+                        if kind == Kind::Guess && !gone {
+                            let mut u = fill(bounds, guess_under(&pp, alpha));
+                            u.corner_radii = corners;
+                            window.paint_quad(u);
+                        }
+                        let mut q = fill(bounds, bg);
+                        q.corner_radii = corners;
                         window.paint_quad(q);
                     }
                 }
@@ -263,7 +281,8 @@ impl StripView {
                     }),
             );
         }
-        d = d.child(legend(p, small, self.timed));
+        let guess = l.rounds.iter().any(|r| r.parts.iter().any(|x| x.0 == Kind::Guess));
+        d = d.child(legend(p, small, self.timed, guess));
         match self.sweep_id {
             // Drawn from left to right once, in 0.8 s (design/v4 motion).
             Some(id) => d.child(div().absolute().top_0().right_0().h(px(HEIGHT - 26.)).bg(p.bg).with_animation(
@@ -277,8 +296,9 @@ impl StripView {
 }
 
 /// What the colours mean, at the right end of the clock-time row. Without clock times each
-/// cell is a step: the model's, a tool's, a tool that reported an error.
-fn legend(p: Palette, small: f32, timed: bool) -> Div {
+/// cell is a step: the model's, a tool's, a tool that reported an error (and one whose output
+/// says it failed, `guess`).
+fn legend(p: Palette, small: f32, timed: bool, guess: bool) -> Div {
     let sw = |bg: Background| div().flex_none().size(px(12.)).rounded(px(3.)).bg(bg);
     let item = |sw: Div, name: &'static str| div().flex().items_center().gap(px(6.)).child(sw).child(name);
     div()
@@ -302,6 +322,16 @@ fn legend(p: Palette, small: f32, timed: bool) -> Div {
             d.child(item(sw(p.model.into()), "模型的一步"))
                 .child(item(sw(p.tool.into()), "工具的一步"))
                 .child(item(sw(p.fail.into()), "工具报错"))
+                .when(guess, |d| {
+                    let hatched = div()
+                        .flex_none()
+                        .size(px(12.))
+                        .rounded(px(3.))
+                        .overflow_hidden()
+                        .bg(guess_under(&p, 1.0))
+                        .child(div().size_full().bg(guess_hatch(&p, 1.0)));
+                    d.child(item(hatched, "按输出认出来的报错"))
+                })
         })
 }
 

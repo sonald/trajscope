@@ -102,6 +102,8 @@ function kinds(frame: Frame, c: Json, bg: string | undefined, o: object = {}) {
     tool: st(c.tool),
     subagent: st(c.tool),
     fail: st(c.fail),
+    // A failure read off the output (12-24 1C): red too, drawn ▚ (GUESS).
+    guess: st(c.fail),
     track: st(c.line2),
     tool2: st(c.tool2),
     bgtask: st(c.bgtask),
@@ -110,7 +112,7 @@ function kinds(frame: Frame, c: Json, bg: string | undefined, o: object = {}) {
     ink: st(c.add_bar),
     light: st(c.del_bar),
   }
-  const faint = { model: away(c.model), tool: away(c.tool), subagent: away(c.tool), fail: away(c.fail), track: st(c.line) }
+  const faint = { model: away(c.model), tool: away(c.tool), subagent: away(c.tool), fail: away(c.fail), guess: away(c.fail), track: st(c.line) }
   return { kind, faint }
 }
 
@@ -124,6 +126,7 @@ function ownKinds(frame: Frame) {
       tool: st(6),
       subagent: st(6),
       fail: st(1),
+      guess: st(1),
       track: frame.theme.muted,
       tool2: st(6, true),
       bgtask: st(2, true),
@@ -132,7 +135,7 @@ function ownKinds(frame: Frame) {
       ink: frame.styles.style({}),
       light: frame.theme.muted,
     },
-    faint: { model: st(4, true), tool: st(6, true), subagent: st(6, true), fail: st(1, true), track: frame.theme.muted },
+    faint: { model: st(4, true), tool: st(6, true), subagent: st(6, true), fail: st(1, true), guess: st(1, true), track: frame.theme.muted },
   }
 }
 
@@ -2265,9 +2268,7 @@ function taskPreview(frame: Frame, R: Rect, v: Json, keys: Json, st: Styles) {
     const fit = R.x + R.columns - cx - 1
     for (let i = 0; i < Math.min(cells.length, fit); i++) {
       const shared = i < v.same
-      const bad = cells[i] === "x"
-      const style = bad ? (shared ? st.faint.fail : st.kind.fail) : shared ? st.kind.tool2 : st.kind.tool
-      text(frame, cx + i + (i >= v.same && v.same > 0 ? 1 : 0), y, "▆", style)
+      text(frame, cx + i + (i >= v.same && v.same > 0 ? 1 : 0), y, cellGlyph(cells[i]), cellStyle(cells[i], shared, st))
     }
     y += gap
   }
@@ -2275,8 +2276,10 @@ function taskPreview(frame: Frame, R: Rect, v: Json, keys: Json, st: Styles) {
   y += 2 - gap
   if (samples.some((s) => String(s.cells).length)) {
     let lx = R.x
-    for (const [style, what] of [[st.kind.tool, "一步"], [st.kind.fail, "报错"], [st.kind.tool2, "几条都一样"]] as [any, string][]) {
-      text(frame, lx, y, "▆", style)
+    const guess = samples.some((s) => String(s.cells).includes("~"))
+    const items = [["▆", st.kind.tool, "一步"], ["▆", st.kind.fail, "报错"], ...(guess ? [["▚", st.kind.guess, "按输出认出来的报错"]] : []), ["▆", st.kind.tool2, "几条都一样"]]
+    for (const [glyph, style, what] of items as [string, any, string][]) {
+      text(frame, lx, y, glyph, style)
       lx = put2(frame, lx + 1, y, what, st.muted) + 3
     }
     y += 2
@@ -2293,15 +2296,25 @@ function taskPreview(frame: Frame, R: Rect, v: Json, keys: Json, st: Styles) {
   if (y < R.y + R.rows) put(frame, R.x, y, `${keys.open ?? "Enter"} ${v.open}`, R.columns, st.bold)
 }
 
+/** A step's cell (`group::cell`): ▆, or ▚ for a failure read off the output (12-24 1C). */
+function cellGlyph(c: string): string {
+  return c === "~" ? "▚" : "▆"
+}
+
+/** A step's cell colour: a tool call teal, a failure red, the ones all share fainter. */
+function cellStyle(c: string, shared: boolean, st: Styles): any {
+  if (c === "x") return shared ? st.faint.fail : st.kind.fail
+  if (c === "~") return shared ? st.faint.guess : st.kind.guess
+  return shared ? st.kind.tool2 : st.kind.tool
+}
+
 /** A sample's steps one a cell (design/v4 B3, tui-group): `w` columns a step ("▆ " at 2), the
- *  ones all share darker, a failed one red. */
+ *  ones all share darker, a failed one red (▚ when read off the output). */
 function stepCells(frame: Frame, x: number, y: number, cells: string, same: number, w: number, st: Styles, room = 9999) {
   const n = Math.min(cells.length, Math.floor(room / w))
   for (let i = 0; i < n; i++) {
     const shared = i < same
-    const bad = cells[i] === "x"
-    const style = bad ? (shared ? st.faint.fail : st.kind.fail) : shared ? st.kind.tool2 : st.kind.tool
-    text(frame, x + i * w, y, "▆", style)
+    text(frame, x + i * w, y, cellGlyph(cells[i]), cellStyle(cells[i], shared, st))
   }
 }
 
@@ -2914,7 +2927,7 @@ function strip(frame: Frame, r: Rect, s: Json, st: Styles) {
       text(frame, r.x + run.x0, r.y + 1, "╱".repeat(run.x1 - run.x0), st.muted)
       continue
     }
-    const glyph = k === "subagent" ? "▚" : k === "track" ? "▁" : "▆"
+    const glyph = k === "subagent" || k === "guess" ? "▚" : k === "track" ? "▁" : "▆"
     if (frameAt) {
       for (let x = run.x0; x < run.x1; x++) {
         const inside = x >= frameAt[0] && x < frameAt[1]
@@ -2933,7 +2946,7 @@ function strip(frame: Frame, r: Rect, s: Json, st: Styles) {
   // 3: ✗, the marks (a file's changes, the line on the 原文 page), clock times, the legend —
   // which goes to the foot line when there are marks of a file's changes (legendBelow).
   const below = legendBelow(s)
-  const legend = below ? 0 : LEGEND.reduce((w, [, , name]) => w + widthOf(name) + 4, 0)
+  const legend = below ? 0 : legendItems(s.timed === false, hasGuess(s)).reduce((w, [, , name]) => w + widthOf(name) + 4, 0)
   const legendX = r.x + r.columns - legend
   const taken: [number, number][] = []
   // The subagent's stretch, framed from below: ╰──╯.
@@ -2960,7 +2973,7 @@ function strip(frame: Frame, r: Rect, s: Json, st: Styles) {
     put(frame, r.x + x, r.y + 2, t, w, st.muted)
     taken.push([x, x + w])
   }
-  if (!below) legendAt(frame, legendX, r.y + 2, st, undefined, s.timed === false)
+  if (!below) legendAt(frame, legendX, r.y + 2, st, undefined, s.timed === false, hasGuess(s))
 }
 
 /** On the 改动 page the strip's marks are the file's changes: the legend goes to the foot line,
@@ -2976,9 +2989,22 @@ const LEGEND_STEPS: [string, string, string][] = [
   ["fail", "▆", "工具报错"],
 ]
 
-function legendAt(frame: Frame, x: number, y: number, st: Styles, extra?: string, steps = false) {
+/** A step that failed by what its output says, where the record says nothing (12-24 1C). */
+const GUESS: [string, string, string] = ["guess", "▚", "按输出认出来的报错"]
+
+/** Whether a strip in cells has a failure read off the output. */
+function hasGuess(s: Json): boolean {
+  return ((s?.cells?.runs ?? []) as Json[]).some((r) => r.kind === "guess")
+}
+
+/** What the strip's legend says: clock times, or steps (and a failure read off the output). */
+function legendItems(steps: boolean, guess: boolean): [string, string, string][] {
+  return steps ? [...LEGEND_STEPS, ...(guess ? [GUESS] : [])] : LEGEND
+}
+
+function legendAt(frame: Frame, x: number, y: number, st: Styles, extra?: string, steps = false, guess = false) {
   let lx = x
-  for (const [k, glyph, name] of steps ? LEGEND_STEPS : LEGEND) {
+  for (const [k, glyph, name] of legendItems(steps, guess)) {
     text(frame, lx, y, glyph, st.kind[k])
     put(frame, lx + 1, y, name, widthOf(name), st.muted)
     lx += widthOf(name) + 4

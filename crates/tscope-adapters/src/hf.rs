@@ -87,7 +87,7 @@ pub struct Fields {
     pub infra: Vec<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Steps {
     /// Default `openai_messages`.
@@ -101,6 +101,33 @@ pub struct Steps {
     /// `multi_sample`: the prompt, and the list of each sample's verdict (true / false / null).
     pub prompt: Option<String>,
     pub verdicts: Option<String>,
+    /// `text_actions`: whether a step whose output says it failed (a traceback, `XxxError:`, …)
+    /// counts as one that reported an error. Such errors are marked `guessed` (12-24 1C: drawn
+    /// apart from errors the record states). On unless turned off; written only when off.
+    #[serde(default = "on", skip_serializing_if = "is_on")]
+    pub guess_errors: bool,
+}
+
+impl Default for Steps {
+    fn default() -> Steps {
+        Steps {
+            shape: Shape::default(),
+            column: String::new(),
+            text: None,
+            role: None,
+            prompt: None,
+            verdicts: None,
+            guess_errors: true,
+        }
+    }
+}
+
+fn on() -> bool {
+    true
+}
+
+fn is_on(b: &bool) -> bool {
+    *b
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -322,7 +349,9 @@ pub fn convert(row: &Value, m: &Mapping, dataset: &str, row_idx: u64) -> Vec<Nor
             prompt_completion(prompt.as_ref().unwrap_or(&Value::Null), &steps)
         }
         Shape::Events => events(&steps),
-        Shape::TextActions => text_actions(&steps, m.steps.text.as_deref(), m.steps.role.as_deref()),
+        Shape::TextActions => {
+            text_actions(&steps, m.steps.text.as_deref(), m.steps.role.as_deref(), m.steps.guess_errors)
+        }
         Shape::MultiSample | Shape::Episodes => unreachable!("handled above"),
     });
     records.extend(evaluation);
@@ -543,7 +572,9 @@ fn pytest_failed(l: &str) -> bool {
         && parts.iter().any(|(n, w)| *n != "0" && (*w == "failed" || w.starts_with("error")))
 }
 
-fn text_actions(steps: &Value, text_key: Option<&str>, role_key: Option<&str>) -> Vec<Value> {
+/// `guess`: a command's output that says it failed ([`looks_failed`]) marks the step as one
+/// that reported an error, `guessed` (the dataset has no exit codes).
+fn text_actions(steps: &Value, text_key: Option<&str>, role_key: Option<&str>, guess: bool) -> Vec<Value> {
     let (tk, rk) = (text_key.unwrap_or("content"), role_key.unwrap_or("role"));
     let mut out = Vec::new();
     let mut pending: Option<String> = None;
@@ -558,8 +589,13 @@ fn text_actions(steps: &Value, text_key: Option<&str>, role_key: Option<&str>) -
             }
             "user" | "human" => {
                 let id = pending.take().expect("checked above");
-                let failed = looks_failed(&text);
-                out.push(json!({"type": "tool_result", "id": id, "output": text, "is_error": failed}));
+                if guess && looks_failed(&text) {
+                    out.push(
+                        json!({"type": "tool_result", "id": id, "output": text, "is_error": true, "guessed": true}),
+                    );
+                } else {
+                    out.push(json!({"type": "tool_result", "id": id, "output": text, "is_error": false}));
+                }
             }
             _ => {
                 if let Some(id) = pending.take() {
@@ -775,6 +811,38 @@ mod tests {
         assert!(!looks_failed("12 passed in 0.31s"));
         assert!(!looks_failed("src/errors.py:12: class ParseError(Exception):"));
         assert!(!looks_failed("Found 3 matches for \"Error\""));
+    }
+
+    /// A failure read off the output is marked as such (12-24 1C), and the mapping can turn
+    /// the reading off; the switch is written only when off.
+    #[test]
+    fn failures_read_off_the_output_are_marked_and_can_be_turned_off() {
+        let row = json!({"instance_id": "a__b-1", "target": false, "exit_status": "submitted", "generated_patch": "",
+        "trajectory": [
+            {"role": "system", "text": "s"},
+            {"role": "user", "text": "Fix it."},
+            {"role": "ai", "text": "Run it.\n```\npython reproduce.py\n```"},
+            {"role": "user", "text": "Traceback (most recent call last):\nAssertionError: 2 != 1"},
+            {"role": "ai", "text": "Look.\n```\nls\n```"},
+            {"role": "user", "text": "setup.py"},
+        ]});
+        let mut m = sniff(&row).unwrap();
+        let results = |m: &Mapping| -> Vec<(bool, bool)> {
+            convert(&row, m, "d", 0)[0]
+                .records
+                .iter()
+                .filter(|r| r["type"] == "tool_result")
+                .map(|r| (r["is_error"] == true, r.get("guessed") == Some(&json!(true))))
+                .collect()
+        };
+        assert!(m.steps.guess_errors);
+        assert_eq!(results(&m), [(true, true), (false, false)]);
+        assert!(!toml::to_string(&m).unwrap().contains("guess_errors"));
+        m.steps.guess_errors = false;
+        assert_eq!(results(&m), [(false, false), (false, false)]);
+        let text = toml::to_string(&m).unwrap();
+        assert!(text.contains("guess_errors = false"), "{text}");
+        assert_eq!(toml::from_str::<Mapping>(&text).unwrap(), m);
     }
 
     #[test]

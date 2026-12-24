@@ -437,16 +437,8 @@ impl AppView {
         };
         let line_x = pv.same as f32 * (cell + gap) - gap / 2.0;
         let rows = pv.samples.iter().map(|s| {
-            let cells = s.cells.chars().enumerate().map(|(i, c)| {
-                let shared = i < pv.same;
-                let color = match (c == 'x', shared) {
-                    (true, false) => p.bad,
-                    (true, true) => p.bad.opacity(0.45),
-                    (false, false) => p.tool,
-                    (false, true) => p.tool2,
-                };
-                div().flex_none().w(px(cell)).h(px(13.)).rounded(px(1.5)).bg(color)
-            });
+            let cells =
+                s.cells.chars().enumerate().map(|(i, c)| super::group::step_cell(c, i < pv.same, cell, 13.0, 1.5, p));
             div()
                 .h(px(40.))
                 .flex()
@@ -491,6 +483,16 @@ impl AppView {
             .text_color(p.muted)
             .child(legend(p.tool, "一步（一次工具调用）"))
             .child(legend(p.bad, "这一步报错"))
+            .when(pv.samples.iter().any(|s| s.cells.contains('~')), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(super::group::step_cell('~', false, 9.0, 9.0, 1.5, p))
+                        .child("按输出认出来的报错"),
+                )
+            })
             .child(legend(p.tool2, "几条都一样的步"));
         let at = (!pv.at.is_empty()).then(|| {
             div()

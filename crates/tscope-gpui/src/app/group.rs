@@ -14,18 +14,25 @@ use tscope_service::group_view::GroupPage;
 use super::{AppView, Screen, button, kbd};
 use crate::theme::Palette;
 
-/// A sample's steps, a cell each: a tool call teal, one that failed red, the ones all share
-/// lighter; `ring` (the chosen sample's first step after they part) outlined.
+/// A step's cell ([`tscope_service::group::cell`]): a tool call teal, one that failed red, one
+/// whose output says it failed light red and hatched (12-24 1C); the ones all share lighter.
+pub(super) fn step_cell(c: char, shared: bool, w: f32, h: f32, radius: f32, p: Palette) -> Div {
+    let d = div().flex_none().w(px(w)).h(px(h)).rounded(px(radius));
+    match c {
+        'x' => d.bg(if shared { p.bad.opacity(0.45) } else { p.bad }),
+        '~' => d
+            .overflow_hidden()
+            .bg(p.bad.opacity(if shared { 0.1 } else { 0.2 }))
+            .child(div().size_full().bg(pattern_slash(p.bad.opacity(if shared { 0.45 } else { 0.9 }), 1.5, 3.5))),
+        _ => d.bg(if shared { p.tool2 } else { p.tool }),
+    }
+}
+
+/// A sample's steps, a cell each ([`step_cell`]); `ring` (the chosen sample's first step after
+/// they part) outlined.
 fn cells_row(cells: &str, same: usize, ring: Option<usize>, cell: f32, gap: f32, h: f32, p: Palette) -> Div {
     div().flex().flex_none().items_center().gap(px(gap)).children(cells.chars().enumerate().map(|(i, c)| {
-        let shared = i < same;
-        let color = match (c == 'x', shared) {
-            (true, false) => p.bad,
-            (true, true) => p.bad.opacity(0.45),
-            (false, false) => p.tool,
-            (false, true) => p.tool2,
-        };
-        let fill = div().flex_none().w(px(cell)).h(px(h)).rounded(px(2.)).bg(color);
+        let fill = step_cell(c, i < same, cell, h, 2.0, p);
         if ring == Some(i) {
             div().flex_none().m(px(-3.)).p(px(1.)).border_2().border_color(p.ink).rounded(px(4.)).child(fill)
         } else {
