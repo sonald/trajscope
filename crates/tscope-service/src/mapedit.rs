@@ -329,10 +329,9 @@ impl MapEdit {
             }
             Item::Shape => (self.shape_name().into(), shape_hint(&self.mapping).into()),
             Item::Command => ("``` 代码块里".into(), "现在只认这一种".into()),
-            Item::Errors if self.mapping.steps.guess_errors => (
-                "认".into(),
-                "输出里有 Traceback、XxxError:、command not found、pytest 的 failed 就算报错，画成浅红斜纹".into(),
-            ),
+            Item::Errors if self.mapping.steps.guess_errors => {
+                ("认".into(), "输出里有 Traceback、XxxError 之类就算报错".into())
+            }
             Item::Errors => ("不认".into(), "这类数据没有出错标记，不画报错".into()),
             Item::More => (
                 MORE.iter().filter(|(f, _)| self.get(*f).is_empty()).map(|(_, n)| *n).collect::<Vec<_>>().join("、"),
